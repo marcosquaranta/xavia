@@ -803,9 +803,21 @@ export async function emitirNotaCredito(args: {
     puntoVenta: { ID: args.esA ? PV_ID_A : PV_ID_B },
     condicionDePago: 1,
     deposito: { codigo: 'DEPOSITO_UNIVERSAL' },
-    // La asociación formal, la que ARCA exige. Solo se manda si se encontró: un campo con
-    // 0 o null es peor que no mandarlo — Xubio podría rechazar la nota entera.
-    ...(facturaId ? { comprobanteAsociado: facturaId } : {}),
+    // ── La asociación formal, la que ARCA exige ───────────────────────────
+    //
+    // El transaccionid de la factura va en `comprobante`, NO en `comprobanteAsociado`.
+    // Estábamos mandando el id en el campo equivocado y por eso las notas salían sueltas
+    // sin que nada fallara: Xubio aceptaba el bean e ignoraba el campo.
+    //
+    // Se confirmó leyendo la NC A-00002-00000072, que Marcos había vinculado a mano
+    // (30-nov-2026). Su bean dice, textual:
+    //
+    //     "comprobante": 100388147,     ← el transaccionid de la factura A-00002-00001040
+    //     "comprobanteAsociado": 1      ← el TIPO del comprobante asociado, no su id
+    //
+    // Los dos campos se mandan juntos o ninguno: un id con 0 o null es peor que no
+    // mandarlo, porque Xubio podría rechazar la nota entera.
+    ...(facturaId ? { comprobante: facturaId, comprobanteAsociado: 1 } : {}),
     descripcion: `NC por la factura ${args.facturaOriginal}`,
     transaccionProductoItems: args.items.map((it) => ({
       producto: { nombre: it.codigo },
@@ -835,17 +847,12 @@ export async function emitirNotaCredito(args: {
   if (facturaId && idNC > 0) {
     const bean = await leerComprobante(idNC).catch(() => null);
     if (bean) {
-      const valores = Object.entries(bean)
-        .filter(([k]) => /asoc|relac|origen|referen/i.test(k))
-        .map(([, v]) => v);
-      verificado = valores.some((v) => {
-        if (v === null || v === undefined || v === '' || v === 0) return false;
-        if (typeof v === 'object') return Object.keys(v as any).length > 0;
-        return true;
-      });
+      // Se mira EXACTAMENTE el campo que lleva el id, y que sea el de esta factura. Mirar
+      // `comprobanteAsociado` daría por buena cualquier nota: ese campo vale 1 siempre.
+      verificado = Number(bean?.comprobante) === facturaId;
       if (!verificado) {
-        console.error(`[xubio] NC ${res.data?.numeroDocumento}: se mandó comprobanteAsociado=${facturaId} `
-          + `y la nota volvió sin vínculo. Claves: ${Object.keys(bean).join(', ')}`);
+        console.error(`[xubio] NC ${res.data?.numeroDocumento}: se mandó comprobante=${facturaId} `
+          + `y la nota volvió con comprobante=${bean?.comprobante}. Claves: ${Object.keys(bean).join(', ')}`);
       }
     }
   }
