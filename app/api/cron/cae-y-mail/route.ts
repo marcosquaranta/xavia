@@ -1,0 +1,153 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { isAdmin } from '@/lib/auth';
+import { readSheet } from '@/lib/sheets';
+import type { ClienteVenta, ConfigItem } from '@/lib/types';
+import { getComprobantes, solicitarCae, enviarComprobantePorMail } from '@/lib/xubio';
+import { mailDelCliente } from '@/lib/remitos';
+import { fechaArgentinaHoy } from '@/lib/ocupacion';
+import { destinatariosDe } from '@/lib/avisosConfig';
+
+export const dynamic = 'force-dynamic';
+export const maxDuration = 300;
+
+// ══ Sacar el CAE y mandarle la factura al cliente ═════════════════════════════════════
+//
+// Lo que reemplaza: Marcos entraba a Xubio los lunes y los jueves a las 9 de la mañana a
+// apretar, factura por factura, "Obtener Comp. Electrónico" y "Enviar por email". Eso no
+// podía automatizarse porque en el código estaba anotado que la API de Xubio no lo
+// permitía. Era falso: los dos endpoints existen (ver lib/xubio.ts).
+//
+// Corre TODOS los días y no dos veces por semana. El motivo de los lunes y jueves era que
+// esos días Marcos entraba, no que las facturas lo necesitaran: una factura sin CAE no
+// existe para AFIP, y cuanto más se acumula peor, porque pasado un tiempo la numeración
+// correlativa ya no deja autorizar una vieja sin tocar las posteriores.
+//
+// ── Las dos protecciones que tiene ──
+//
+//  · `ver=1` muestra qué haría —qué facturas y a qué direcciones— sin tocar nada.
+//  · El mail va SOLO a la dirección de la ficha del cliente. Si no tiene, no se manda y se
+//    informa: mandar la factura de un cliente a la casilla de otro es peor que no mandarla.
+const DIAS_ATRAS = 10;
+
+// Hasta cuántas por corrida. Es un tope de seguridad: si algún día se acumularan cien, es
+// preferible que salgan en varias vueltas a que una corrida larga se corte por la mitad
+// sin que nadie sepa dónde quedó.
+const TOPE = 40;
+
+export async function GET(req: NextRequest) {
+  const authHeader = req.headers.get('authorization');
+  const cronSecret = process.env.CRON_SECRET;
+  const esCron = !cronSecret || authHeader === `Bearer ${cronSecret}`;
+  if (!esCron && !(await isAdmin())) {
+    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  }
+
+  const url = new URL(req.url);
+  const soloVer = url.searchParams.get('ver') === '1';
+  // `sinMail=1` saca el CAE y no manda nada. Sirve para el día que haya que autorizar algo
+  // viejo sin volver a mandarle la factura al cliente.
+  const sinMail = url.searchParams.get('sinMail') === '1';
+  const dias = Math.min(60, Math.max(1, Number(url.searchParams.get('dias')) || DIAS_ATRAS));
+
+  try {
+    const hoy = fechaArgentinaHoy();
+    const desde = new Date(Date.parse(`${hoy}T12:00:00Z`) - dias * 86400000).toISOString().slice(0, 10);
+
+    const [comps, clientes, config] = await Promise.all([
+      getComprobantes(desde, hoy),
+      readSheet<ClienteVenta>('Clientes').catch(() => [] as ClienteVenta[]),
+      readSheet<ConfigItem>('Configuracion').catch(() => [] as ConfigItem[]),
+    ]);
+
+    // La ficha del cliente, buscada por el nombre con el que se factura en Xubio: sin
+    // acentos, sin mayúsculas y sin espacios de más, que es como varía escrito entre la
+    // planilla y Xubio.
+    const norm = (x: string) => String(x || '').trim().toUpperCase()
+      .normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ');
+    const porNombre = new Map(clientes.map((c) => [norm(String(c.nombre_xubio || c.nombre_display || '')), c]));
+
+    const sinCae = comps
+      .filter((c: any) => !String(c?.cae || c?.CAE || '').trim())
+      .sort((a: any, b: any) => String(a?.fecha).localeCompare(String(b?.fecha)))
+      .slice(0, TOPE);
+
+    const plan = sinCae.map((c: any) => {
+      const cli = porNombre.get(norm(String(c?.cliente?.nombre || '')));
+      const m = mailDelCliente(cli);
+      return {
+        transaccionid: Number(c?.transaccionid) || 0,
+        numero: String(c?.numeroDocumento || ''),
+        fecha: String(c?.fecha || '').slice(0, 10),
+        tipo: Number(c?.tipo) || 0,
+        cliente: String(c?.cliente?.nombre || ''),
+        importe: Math.round(Number(c?.importetotal) || 0),
+        mail: m.email,
+        mailDe: m.de,
+      };
+    });
+
+    if (soloVer) {
+      return NextResponse.json({
+        ok: true, simulacion: true, desde, hasta: hoy,
+        comprobantesLeidos: comps.length,
+        sinCae: plan.length,
+        sinMailCargado: plan.filter((p) => !p.mail).map((p) => `${p.numero} — ${p.cliente}`),
+        plan,
+      });
+    }
+
+    const hechos: any[] = [];
+    const errores: string[] = [];
+    for (const p of plan) {
+      if (!p.transaccionid) { errores.push(`${p.numero}: sin transaccionid, no se puede autorizar.`); continue; }
+
+      const cae = await solicitarCae(p.transaccionid);
+      if (!cae.ok) { errores.push(`${p.numero} (${p.cliente}): ${cae.error}`); continue; }
+
+      // El mail va DESPUÉS del CAE y solo si el CAE salió: mandarle al cliente un PDF sin
+      // autorizar es mandarle algo que no es una factura.
+      let mail: { ok: boolean; error?: string } = { ok: false, error: 'no se intentó' };
+      if (!sinMail && p.mail) {
+        mail = await enviarComprobantePorMail({ transaccionid: p.transaccionid, destinatarios: [p.mail] });
+        if (!mail.ok) errores.push(`${p.numero} (${p.cliente}): CAE OK pero el mail falló — ${mail.error}`);
+      } else if (!sinMail && !p.mail) {
+        errores.push(`${p.numero} (${p.cliente}): CAE OK pero el cliente no tiene mail cargado.`);
+      }
+
+      hechos.push({ numero: p.numero, cliente: p.cliente, cae: cae.cae, mail: mail.ok ? p.mail : null });
+    }
+
+    // Un aviso solo si hubo algo. Lo que importa de este mail no es que anduvo: es la lista
+    // de lo que NO se pudo autorizar, que es lo único que necesita una persona.
+    if ((hechos.length || errores.length) && process.env.RESEND_API_KEY) {
+      const para = destinatariosDe('email_cuentas_por_cobrar', config as any);
+      await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          from: 'Xavia App <ventas@xavia.com.ar>',
+          to: para,
+          subject: errores.length
+            ? `Facturas: ${hechos.length} autorizadas y ${errores.length} con problema`
+            : `Facturas: ${hechos.length} autorizadas y enviadas`,
+          html: `<div style="font-family:system-ui,Arial,sans-serif;color:#111;max-width:620px">
+            <h2 style="margin:0 0 10px;font-size:18px">CAE y envío de facturas — ${hoy}</h2>
+            ${errores.length ? `<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:12px 14px;margin-bottom:14px">
+              <div style="font-size:14px;font-weight:800;color:#b91c1c;margin-bottom:6px">${errores.length} para mirar</div>
+              <ul style="margin:0;padding-left:18px;font-size:12.5px;color:#7f1d1d;line-height:1.6">${errores.map((e) => `<li>${e}</li>`).join('')}</ul>
+            </div>` : ''}
+            ${hechos.length ? `<p style="margin:0 0 6px;font-size:13px;color:#374151">Autorizadas y enviadas:</p>
+            <ul style="margin:0;padding-left:18px;font-size:12.5px;color:#374151;line-height:1.6">
+              ${hechos.map((h) => `<li>${h.numero} — ${h.cliente}${h.mail ? ` → ${h.mail}` : ' <span style="color:#b45309">(sin mail)</span>'}</li>`).join('')}
+            </ul>` : '<p style="margin:0;font-size:13px;color:#6b7280">No se autorizó ninguna.</p>'}
+          </div>`,
+        }),
+      }).catch((e) => console.error('[cron/cae-y-mail] no se pudo avisar:', e));
+    }
+
+    return NextResponse.json({ ok: true, hoy, autorizadas: hechos.length, errores, hechos });
+  } catch (err: any) {
+    console.error('[cron/cae-y-mail]', err);
+    return NextResponse.json({ error: err?.message || 'server_error' }, { status: 500 });
+  }
+}

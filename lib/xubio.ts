@@ -895,3 +895,71 @@ export async function getVentasMensuales(meses = 6): Promise<VentaMes[]> {
   out.push(...resultados);
   return out;
 }
+
+// ══ El CAE y el mail al cliente, por API ══════════════════════════════════════════════
+//
+// Acá decía —en lib/caePendientes.ts— que el plan de Xubio no permitía pedir el CAE ni
+// mandar la factura por correo desde la API, y que esos dos pasos había que hacerlos a
+// mano. Era falso, y costó caro: Marcos entraba a Xubio los lunes y los jueves a las 9 a
+// apretar dos botones, factura por factura.
+//
+// El swagger público (https://xubio.com/API/1.1/swagger.json) tiene los dos endpoints:
+//
+//   POST /solicitarCAE               { transaccionId }  → SolicitarCAEBean
+//   POST /enviarTransaccionPorMail   { transaccionId, destinatarios, asunto, cuerpo }
+//
+// Es la segunda vez que una conclusión sacada de lo que la API DEVUELVE resulta equivocada
+// sobre lo que la API ACEPTA (la primera fue `comprobanteAsociado`). Cuando no se encuentra
+// algo, la pregunta correcta no es "¿se podrá?" sino "¿qué dice la especificación?".
+
+export interface ResultadoCae {
+  ok: boolean;
+  cae?: string;
+  vencimiento?: string;
+  error?: string;
+}
+
+// Pide el CAE de un comprobante ya creado. Es lo que en la pantalla de Xubio hace el botón
+// "Obtener Comp. Electrónico": hasta que no se aprieta, el comprobante existe en Xubio pero
+// no en AFIP.
+export async function solicitarCae(transaccionid: number): Promise<ResultadoCae> {
+  if (!(transaccionid > 0)) return { ok: false, error: 'Falta el transaccionid del comprobante.' };
+  const res = await xubioPost<any>('solicitarCAE', { transaccionId: transaccionid });
+  if (!res.ok) {
+    const err = res.data?.description || res.data?.error || res.crudo?.slice(0, 300) || `HTTP ${res.status}`;
+    return { ok: false, error: String(err) };
+  }
+  const cae = String(res.data?.CAE || res.data?.cae || '').trim();
+  // Un 200 sin CAE no es un éxito: AFIP puede haber rechazado y Xubio contestar igual. Si
+  // esto se diera por bueno, la factura quedaría marcada como autorizada sin estarlo.
+  if (!cae) return { ok: false, error: `Xubio contestó OK pero sin CAE: ${res.crudo?.slice(0, 200) || 'respuesta vacía'}` };
+  return { ok: true, cae, vencimiento: String(res.data?.CAEFechaVto || res.data?.caefechaVto || '') };
+}
+
+export interface ResultadoMailXubio { ok: boolean; error?: string }
+
+// Manda el comprobante por mail desde Xubio, con el PDF adjunto como lo arma Xubio. Se
+// manda desde allá y no desde la app a propósito: el PDF oficial es el de Xubio, y armar
+// otro sería tener dos facturas distintas del mismo comprobante dando vueltas.
+export async function enviarComprobantePorMail(args: {
+  transaccionid: number;
+  destinatarios: string[];
+  asunto?: string;
+  cuerpo?: string;
+}): Promise<ResultadoMailXubio> {
+  const destinos = (args.destinatarios || []).map((x) => String(x || '').trim()).filter((x) => x.includes('@'));
+  if (!(args.transaccionid > 0)) return { ok: false, error: 'Falta el transaccionid del comprobante.' };
+  if (!destinos.length) return { ok: false, error: 'El cliente no tiene ninguna dirección de mail válida.' };
+  const res = await xubioPost<any>('enviarTransaccionPorMail', {
+    transaccionId: args.transaccionid,
+    // Coma: es como Xubio separa varios destinatarios en su propia pantalla.
+    destinatarios: destinos.join(','),
+    ...(args.asunto ? { asunto: args.asunto } : {}),
+    ...(args.cuerpo ? { cuerpo: args.cuerpo } : {}),
+  });
+  if (!res.ok) {
+    const err = res.data?.description || res.data?.error || res.crudo?.slice(0, 300) || `HTTP ${res.status}`;
+    return { ok: false, error: String(err) };
+  }
+  return { ok: true };
+}
