@@ -541,21 +541,10 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       if(j.cargadas){
         const yaFact=(j.facturadosAlCargar||[]) as string[];
         const errFact=(j.errores||[]) as any[];
-        setResumenCarga(`OK — ${j.clientes} cliente(s) cargados
-${resumenCarga(todasLineas, ARTS_UNIDAD)}`
-          + (yaFact.length?`
-
-✓ Facturado y enviado al cliente en el momento:
-${yaFact.map((x)=>`• ${x}`).join('
-')}`:'')
-          + (errFact.length?`
-
-⚠ No se pudo facturar:
-${errFact.map((e:any)=>`• ${e.cliente}: ${e.error}`).join('
-')}`:'')
-          + `
-
-El resto se factura cuando el reparto confirme la entrega. Lo que nadie confirme, a las 14.`);
+        setResumenCarga(`OK — ${j.clientes} cliente(s) cargados\n${resumenCarga(todasLineas, ARTS_UNIDAD)}`
+          + (yaFact.length ? `\n\n✓ Facturado y enviado al cliente en el momento:\n${yaFact.map((x) => `• ${x}`).join('\n')}` : '')
+          + (errFact.length ? `\n\n⚠ No se pudo facturar:\n${errFact.map((e: any) => `• ${e.cliente}: ${e.error}`).join('\n')}` : '')
+          + `\n\nEl resto se factura cuando el reparto confirme la entrega. Lo que nadie confirme, a las 14.`);
         setMsg(null);
         setCtds({});setEsts({});setCtdsKg({});ctdsKgLive.current={};setFc({});
         cargarVentasSemana();
