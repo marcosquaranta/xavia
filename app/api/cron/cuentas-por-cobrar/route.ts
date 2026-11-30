@@ -149,45 +149,26 @@ export async function GET(req: NextRequest) {
       </tr>`;
     }).join('');
 
+    // Breve a propósito (Marcos, 30-nov-2026): la tabla, el total y el link. El mail se
+    // mira el domingo a la noche para saber a quién llamar el lunes, no para leer cómo se
+    // calcula — eso está en la pantalla de Cobranzas, que es a donde lleva el botón.
     const html = `
       <div style="font-family:system-ui,Arial,sans-serif;color:#111;max-width:680px">
-        <h2 style="margin:0 0 4px">Cuentas por cobrar — ${fmtDia(hoy)}</h2>
-        <p style="margin:0 0 16px;color:#6b7280;font-size:13px">
-          <strong style="color:#111">${fmt$(total)}</strong> en ${facturas} ${facturas === 1 ? 'factura' : 'facturas'},
-          repartidos en ${filas.length} ${filas.length === 1 ? 'cliente' : 'clientes'}. Del que más debe al que menos.
-        </p>
-
-        ${viejos.length ? `
-        <div style="margin:0 0 16px;padding:10px 12px;background:#fef2f2;border:1px solid #fecaca;border-radius:7px">
-          <p style="margin:0 0 3px;font-size:13px;font-weight:800;color:#b91c1c">
-            ${viejos.length} ${viejos.length === 1 ? 'cliente arrastra' : 'clientes arrastran'} una factura de más de ${DIAS_ALERTA} días
-          </p>
-          <p style="margin:0;font-size:12.5px;color:#7f1d1d">
-            ${viejos.slice(0, 8).map((f) => `${f.cliente} (${f.dias} d · ${fmt$(f.monto)})`).join(' · ')}${viejos.length > 8 ? ` y ${viejos.length - 8} más` : ''}
-          </p>
-        </div>` : ''}
+        <h2 style="margin:0 0 10px;font-size:18px">Deuda por cliente — ${fmt$(total)}</h2>
 
         <table style="border-collapse:collapse;width:100%;font-size:13px">
           <thead><tr style="background:#f5f5f5">
             <th style="padding:6px 10px;text-align:left">Cliente</th>
             <th style="padding:6px 10px;text-align:right">Debe</th>
-            <th style="padding:6px 10px;text-align:right">Facturas</th>
+            <th style="padding:6px 10px;text-align:right">Fact.</th>
             <th style="padding:6px 10px;text-align:right">La más vieja</th>
           </tr></thead>
           <tbody>${filasHtml}</tbody>
         </table>
 
-        <p style="margin:14px 0 0;font-size:11px;color:#9ca3af;line-height:1.5">
-          Impaga = ni imputada desde la app, ni cubierta por los cobros que el cliente tiene en Xubio, ni dada por
-          saldada a mano. Es el mismo criterio de la pantalla de Cobranzas, así que los números coinciden.
-          Las notas de crédito ya están descontadas.
-          <br>Tocá el nombre de un cliente para abrir su cuenta corriente y mandarle el recordatorio de pago desde ahí.
-          <br>Llega todos los ${NOMBRE_DIA}s a la noche.
-        </p>
-
-        <p style="margin:18px 0 0">
+        <p style="margin:14px 0 0">
           <a href="${URL_COBRANZAS}" style="background:#166534;color:white;text-decoration:none;padding:9px 16px;border-radius:6px;font-weight:700;display:inline-block">
-            Ver el detalle factura por factura
+            Ver factura por factura
           </a>
         </p>
       </div>`;
