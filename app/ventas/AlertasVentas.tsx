@@ -2,7 +2,8 @@ import Link from 'next/link';
 import type { AlertaCajon } from '@/lib/cajones';
 import type { ClienteSinPedir } from '@/lib/clientesSinPedir';
 import { DIAS_MAX_ALERTA, type PendienteSinFacturar } from '@/lib/alertasVentas';
-import { queHacerConLaRepetida, type VentaRepetida, type FacturaRepetida } from '@/lib/duplicadosVenta';
+import { queHacerConLaRepetida, claveAlertaFacturaDoble, claveAlertaVentaRepetida, type VentaRepetida, type FacturaRepetida } from '@/lib/duplicadosVenta';
+import DescartarAlerta from '@/components/DescartarAlerta';
 
 // ── Las alertas de Ventas, en un solo lugar ──────────────────────────────────────────
 //
@@ -61,6 +62,7 @@ export default function AlertasVentas({ cajones, sinFacturar, sinFacturarViejas 
       plegada: false,
       filas: facturasDobles.slice(0, 6).map((f) => ({
         clave: `${f.fecha}__${f.cliente}__${f.importe}`,
+        descarte: claveAlertaFacturaDoble(f),
         principal: `${f.cliente} · ${fmtFecha(f.fecha)}`,
         secundario: `${f.numeros.join(' y ')} — las dos por $${f.importe.toLocaleString('es-AR')}`,
         grave: true,
@@ -79,6 +81,7 @@ export default function AlertasVentas({ cajones, sinFacturar, sinFacturarViejas 
       plegada: false,
       filas: repetidas.slice(0, 6).map((r) => ({
         clave: `${r.fecha}__${r.id_control}__${r.sucursal}`,
+        descarte: claveAlertaVentaRepetida(r),
         principal: `${r.cliente}${r.sucursal ? ` (${r.sucursal})` : ''} · ${fmtFecha(r.fecha)}`,
         secundario: queHacerConLaRepetida(r),
         grave: r.forma !== 'por_facturar',
@@ -158,7 +161,7 @@ export default function AlertasVentas({ cajones, sinFacturar, sinFacturarViejas 
   ].filter(Boolean) as {
     clave: string; color: string; fondo: string; borde: string; titulo: string;
     href: string; verTexto: string; plegada?: boolean;
-    filas: { clave: string; principal: string; secundario: string; grave: boolean }[];
+    filas: { clave: string; principal: string; secundario: string; grave: boolean; descarte?: string }[];
     resto: number;
     pie: string | null;
   }[];
@@ -210,9 +213,16 @@ export default function AlertasVentas({ cajones, sinFacturar, sinFacturarViejas 
             </div>
             <div style={{ marginTop: '6px', display: 'flex', flexDirection: 'column', gap: '3px' }}>
               {b.filas.map((f) => (
-                <div key={f.clave} style={{ fontSize: '12px', lineHeight: 1.4 }}>
-                  <span style={{ fontWeight: f.grave ? 700 : 600, color: '#374151' }}>{f.principal}</span>
-                  <span style={{ color: '#6b7280' }}> — {f.secundario}</span>
+                // La cruz solo donde la alerta describe un HECHO cerrado (una factura que
+                // ya salió dos veces). Ahí "ya lo vi" es una respuesta válida y el descarte
+                // no caduca. En las otras —cajones sin volver, ventas sin facturar— la
+                // alerta describe algo que sigue abierto, y taparla sería esconderlo.
+                <div key={f.clave} style={{ fontSize: '12px', lineHeight: 1.4, display: 'flex', alignItems: 'flex-start', gap: '6px' }}>
+                  <span style={{ flex: 1, minWidth: 0 }}>
+                    <span style={{ fontWeight: f.grave ? 700 : 600, color: '#374151' }}>{f.principal}</span>
+                    <span style={{ color: '#6b7280' }}> — {f.secundario}</span>
+                  </span>
+                  {f.descarte && <DescartarAlerta clave={f.descarte} anio={0} mes={0} siempre color={b.color} />}
                 </div>
               ))}
               {b.resto > 0 && (

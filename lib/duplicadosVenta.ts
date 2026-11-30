@@ -217,3 +217,17 @@ export function yaFacturadoEnLaFecha(
     }))
     .sort((a, b) => a.cliente.localeCompare(b.cliente));
 }
+
+// ── Las claves con las que se descartan estas alertas ───────────────────────
+//
+// Viven acá y no en la pantalla porque las usan DOS lugares: el botón que descarta y el
+// filtro que después las saca de la lista. Si cada uno armara la suya, descartar una alerta
+// la haría desaparecer un segundo y volver al recargar.
+//
+// La clave es el HECHO, no la fila: mismo cliente, misma fecha, mismo importe. Así el
+// descarte sobrevive a que se recalculen las alertas.
+export const claveAlertaFacturaDoble = (f: FacturaRepetida) =>
+  `ventas_facturadoble__${f.fecha}__${f.cliente}__${Math.round(f.importe)}`;
+
+export const claveAlertaVentaRepetida = (r: VentaRepetida) =>
+  `ventas_repetida__${r.fecha}__${r.id_control}__${r.sucursal}`;

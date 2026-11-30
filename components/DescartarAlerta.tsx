@@ -6,8 +6,11 @@ import { useRouter } from 'next/navigation';
 // desaparece en el acto y si el guardado falla vuelve con el mensaje de error, porque hacer
 // esperar medio segundo para que se vaya un cartel es peor que reintentar en el raro caso
 // de que falle.
-export default function DescartarAlerta({ clave, anio, mes, color = '#991b1b' }: {
+export default function DescartarAlerta({ clave, anio, mes, color = '#991b1b', siempre = false }: {
   clave: string; anio: number; mes: number; color?: string;
+  // `siempre`: la alerta describe un hecho puntual (una factura que salió dos veces), no la
+  // situación de un mes. Descartarla por un mes la haría volver sola en diciembre.
+  siempre?: boolean;
 }) {
   const router = useRouter();
   const [oculta, setOculta] = useState(false);
@@ -18,7 +21,7 @@ export default function DescartarAlerta({ clave, anio, mes, color = '#991b1b' }:
     try {
       const res = await fetch('/api/alertas/descartar', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ clave, anio, mes }),
+        body: JSON.stringify({ clave, anio, mes, siempre }),
       });
       if (!res.ok) throw new Error();
       router.refresh();
@@ -31,7 +34,7 @@ export default function DescartarAlerta({ clave, anio, mes, color = '#991b1b' }:
   return (
     <button
       onClick={descartar}
-      title={error ? 'No se pudo descartar — probá de nuevo' : 'No mostrar más esta alerta este mes'}
+      title={error ? 'No se pudo descartar — probá de nuevo' : siempre ? 'No mostrar más esta alerta' : 'No mostrar más esta alerta este mes'}
       style={{
         background: 'none', border: 'none', cursor: 'pointer', padding: '0 2px',
         color: error ? '#dc2626' : color, opacity: error ? 1 : 0.5, fontSize: '14px',

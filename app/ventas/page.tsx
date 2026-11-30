@@ -16,7 +16,8 @@ import AlertasVentas from './AlertasVentas';
 import { saldoPorCliente, alertasCajones, type AlertaCajon } from '@/lib/cajones';
 import { clientesSinPedir, DIAS_AVISO, DIAS_DESCARTE, type ClienteSinPedir } from '@/lib/clientesSinPedir';
 import { ventasSinFacturar, DIAS_MAX_ALERTA, type PendienteSinFacturar } from '@/lib/alertasVentas';
-import { ventasRepetidas, facturasRepetidas, type VentaRepetida, type FacturaRepetida } from '@/lib/duplicadosVenta';
+import { ventasRepetidas, facturasRepetidas, claveAlertaFacturaDoble, claveAlertaVentaRepetida, type VentaRepetida, type FacturaRepetida } from '@/lib/duplicadosVenta';
+import { leerDescartesPermanentes, sinDescartadasSiempre } from '@/lib/alertasDescartadas';
 import { clavesDeVenta } from '@/lib/clavesVenta';
 import { leerComprobantesCache } from '@/lib/xubioCache';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
@@ -141,7 +142,13 @@ export default async function VentasPage({ searchParams }: { searchParams: { fec
     // tarea de esta pantalla — y una lista que crece para siempre se deja de mirar.
     const claves = await clavesDeVenta().catch(() => [] as string[]);
     const desdeDup = new Date(Date.parse(`${hoyISO}T12:00:00Z`) - 30 * 86400000).toISOString().slice(0, 10);
-    alertaRepetidas = ventasRepetidas(ventas, clientes, claves).filter((r) => r.fecha >= desdeDup);
+    // Las que alguien ya miró y descartó no vuelven: estas alertas describen un hecho
+    // cerrado, no la situación de un mes (ver lib/alertasDescartadas.ts).
+    const descartadas = await leerDescartesPermanentes().catch(() => new Set<string>());
+    alertaRepetidas = sinDescartadasSiempre(
+      ventasRepetidas(ventas, clientes, claves).filter((r) => r.fecha >= desdeDup),
+      descartadas, claveAlertaVentaRepetida,
+    );
 
     // ── Por qué del caché y no de Xubio directo ──────────────────────────────────
     //
@@ -151,7 +158,7 @@ export default async function VentasPage({ searchParams }: { searchParams: { fec
     // cubren los otros dos controles, que sí son en vivo: el freno al emitir y el acuse
     // que sale al terminar la carga. Esta alerta es la vigilancia de lo que ya pasó.
     const comps = await leerComprobantesCache(desdeDup, hoyISO).catch(() => [] as any[]);
-    alertaFacturasDobles = facturasRepetidas(comps);
+    alertaFacturasDobles = sinDescartadasSiempre(facturasRepetidas(comps), descartadas, claveAlertaFacturaDoble);
   } catch {
     // Una alerta que no se puede calcular no puede tirar abajo la pantalla de carga: cargar
     // la venta del día es para lo que se entra acá.
