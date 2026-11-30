@@ -200,6 +200,7 @@ function ClienteRow({ c, precios, cambios, onSaved, todos = [], extrasUnidad = [
     cuit: String((c as any).cuit || ''),
     email: String((c as any).email || ''),
     email_cobranza: String((c as any).email_cobranza || ''),
+    factura_al_cargar: String((c as any).factura_al_cargar || ''),
     recordatorio_cobro: (c as any).recordatorio_cobro === 'SI' ? 'SI' : 'NO',
     retencion_ganancias_pct: String((c as any).retencion_ganancias_pct || ''),
   });
@@ -437,6 +438,15 @@ Esto NO se puede deshacer. ¿Confirmás?`;
                     </select>
                   </div>
                 )}
+                <div>
+                  <label style={{ fontSize: '11px' }} title="Normalmente la factura sale cuando el reparto confirma la entrega, y lo que nadie confirma se factura a las 14. Este cliente es la excepción: se le factura al cargar la venta, con CAE y mail en el momento, porque necesita la factura cuando le bajan la mercadería. Si después se entregó otra cosa, va una nota de crédito.">
+                    ¿Cuándo se le factura?
+                  </label>
+                  <select value={fields.factura_al_cargar} onChange={e => setFields(f => ({ ...f, factura_al_cargar: e.target.value }))} disabled={saving}>
+                    <option value="">Cuando el reparto confirma la entrega (lo normal)</option>
+                    <option value="SI">Al cargar la venta, sin esperar el remito</option>
+                  </select>
+                </div>
                 <div>
                   <label style={{ fontSize: '11px' }}>Unidad de venta</label>
                   <select value={fields.unidad} onChange={e => setFields(f => ({ ...f, unidad: e.target.value }))} disabled={saving}>

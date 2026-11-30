@@ -539,10 +539,23 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       // Con `soloCargar` no hay emision ni acuse: la venta queda cargada esperando que el
       // reparto confirme el remito. Que se facturo y que no se ve en Ventas cargadas.
       if(j.cargadas){
+        const yaFact=(j.facturadosAlCargar||[]) as string[];
+        const errFact=(j.errores||[]) as any[];
         setResumenCarga(`OK — ${j.clientes} cliente(s) cargados
-${resumenCarga(todasLineas, ARTS_UNIDAD)}
+${resumenCarga(todasLineas, ARTS_UNIDAD)}`
+          + (yaFact.length?`
 
-Las facturas salen cuando el reparto confirme la entrega. Lo que nadie confirme se factura solo a las 14.`);
+✓ Facturado y enviado al cliente en el momento:
+${yaFact.map((x)=>`• ${x}`).join('
+')}`:'')
+          + (errFact.length?`
+
+⚠ No se pudo facturar:
+${errFact.map((e:any)=>`• ${e.cliente}: ${e.error}`).join('
+')}`:'')
+          + `
+
+El resto se factura cuando el reparto confirme la entrega. Lo que nadie confirme, a las 14.`);
         setMsg(null);
         setCtds({});setEsts({});setCtdsKg({});ctdsKgLive.current={};setFc({});
         cargarVentasSemana();

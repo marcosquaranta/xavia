@@ -122,8 +122,51 @@ export async function POST(req: NextRequest) {
     // toca nada — 'PENDIENTE' es la cola de emisión, y una venta que espera el remito no
     // está en ninguna cola: está esperando que alguien la entregue.
     if (soloCargar) {
+      // ── Los que se facturan al cargar, sin esperar el remito ─────────────────
+      //
+      // La Gallega necesita la factura en la mano cuando le bajan la mercadería, a las 7 de
+      // la mañana. Esperar a que el reparto confirme el remito no sirve ahí: para cuando
+      // alguien confirma, el camión ya descargó.
+      //
+      // Decisión de Marcos (30-nov-2026): para estos clientes se factura primero y, si
+      // después se entregó otra cosa, va una nota de crédito. Es al revés que el resto, y
+      // es a propósito.
+      //
+      // Se marca por cliente en Admin → Clientes de venta, columna `factura_al_cargar`.
+      // Sin la marca, nadie se factura acá: el botón dice "Cargar" y eso hace.
+      const alCargar = new Set(
+        (await readSheet<ClienteVenta>('Clientes').catch(() => [] as ClienteVenta[]))
+          .filter((c) => String((c as any).factura_al_cargar || '').trim().toUpperCase() === 'SI')
+          .map((c) => String(c.id_control)),
+      );
+      const paraFacturar = aCargar.filter((v) => alCargar.has(String(v.id_control)));
+      let emitidasYa: any[] = [];
+      let erroresYa: any[] = [];
+      if (paraFacturar.length) {
+        await batchUpdateRows('Ventas', 'id_venta', paraFacturar.map((v) => ({
+          keyValue: v.id_venta, fila: filaDe(v), updates: { exportado: 'PENDIENTE' },
+        })));
+        const ids = Array.from(new Set(paraFacturar.map((v) => String(v.id_control))));
+        try {
+          // emitirPendientes saca el CAE y le manda la factura al cliente (ver
+          // lib/facturacionEmitir.ts): no hay un paso posterior que haya que esperar.
+          const r = await emitirPendientes(ids, {
+            pares: ids.map((id) => ({ id_control: id, fecha })),
+            permitirDuplicados: Array.isArray(permitirDuplicados) ? permitirDuplicados.map(String) : [],
+          });
+          emitidasYa = r.emitidas; erroresYa = r.errores;
+        } catch (e: any) {
+          console.error('[ventas/cargar] al facturar los de factura_al_cargar:', e);
+          erroresYa = [{ cliente: ids.join(', '), error: e?.message || 'excepción al emitir' }];
+        }
+      }
+
       const clientes = new Set(aCargar.map((v) => String(v.id_control))).size;
-      return NextResponse.json({ ok: true, cargadas: true, clientes, lineas: aCargar.length });
+      return NextResponse.json({
+        ok: true, cargadas: true, clientes, lineas: aCargar.length,
+        emitidas: emitidasYa, errores: erroresYa,
+        facturadosAlCargar: emitidasYa.map((e: any) => `${e.cliente}: ${e.numero}`),
+      });
     }
 
     await batchUpdateRows('Ventas', 'id_venta', aCargar.map(v => ({

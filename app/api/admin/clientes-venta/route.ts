@@ -46,6 +46,7 @@ export async function PATCH(req: NextRequest) {
     }
     if ('orden' in fields) await asegurarColumna('Clientes', 'orden');
     if ('facturar_por_sucursal' in fields) await asegurarColumna('Clientes', 'facturar_por_sucursal');
+    if ('factura_al_cargar' in fields) await asegurarColumna('Clientes', 'factura_al_cargar');
     // Datos de cobranza, editables desde la ficha del cliente además de desde Cobranzas: es
     // la misma columna de la misma hoja, así que no hay dos verdades posibles.
     const columnasCobranza = ['email', 'email_cobranza', 'recordatorio_cobro', 'retencion_ganancias_pct'].filter((k) => k in fields);

@@ -225,6 +225,11 @@ export interface ClienteVenta {
   // sucursal aunque compartan CUIT. '' o 'NO' = comportamiento de siempre (combinado).
   // Ver emitirPendientes() en lib/facturacionEmitir.ts.
   facturar_por_sucursal: 'SI' | 'NO' | '';
+  // 'SI' = se le factura al CARGAR la venta, sin esperar a que el reparto confirme el
+  // remito. Es para el cliente que necesita la factura en la mano cuando le bajan la
+  // mercaderia (La Gallega, 7 de la manana): ahi se factura primero y, si despues se
+  // entrego otra cosa, va una nota de credito. Para todos los demas es al reves.
+  factura_al_cargar: 'SI' | 'NO' | '';
   // Porcentaje de retención de ganancias que este cliente aplica al pagar. Vacío o 0 = no
   // retiene. Con esto la app propone sola cuánto retuvo en cada cobro, en vez de que haya
   // que sacar la cuenta cada vez — y es una cuenta que se saca mal seguido (ver
