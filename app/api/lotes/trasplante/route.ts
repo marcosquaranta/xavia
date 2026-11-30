@@ -124,7 +124,16 @@ if (nuevoId !== lote.id_lote) {
     const idPadreCompleto = /^N[12][LRA]-/.test(lote.id_lote)
       ? lote.id_lote
       : completarIdEnTrasplante(lote.id_lote, cultivo);
-    const idNuevo = await generarIdDivision(idPadreCompleto, todosLosIds.filter((id: string) => id !== lote.id_lote));
+    // ── El padre NO se saca de la lista de ids ocupados ─────────────────────
+    //
+    // Acá estaba el bug que encontró Leo (30-nov-2026): se filtraba `id !== lote.id_lote`.
+    // Si el lote que se divide YA era un hijo —N1L-066B—, generarIdDivision parte de la
+    // base N1L-066 y prueba el sufijo B… que acababa de sacarse de la lista. Resultado: una
+    // SEGUNDA fila N1L-066B. Dos lotes distintos con el mismo número, uno cosechado y otro
+    // vivo, y cada pantalla mostrando el que encontró primero.
+    //
+    // Por eso los seis ids repetidos de la planilla terminaban todos en B.
+    const idNuevo = await generarIdDivision(idPadreCompleto, todosLosIds);
 
     // Si el padre queda en plantinera (fase_actual sigue 'plantin'), la cantidad real
     // vive en plantines_iniciales — NO escribir plantas_estimadas_actual ahí (esa
