@@ -37,12 +37,15 @@ const CAMPOS = [
 
 // Editor inline de una venta puntual ya facturada — corrige el registro interno de Xavia
 // (no anula la factura real ya emitida en Xubio) sin salir de esta página.
-function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra = [], onGuardado, onFilaEliminada, onCerrar }: {
+function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra = [], modoInicial = 'app', onGuardado, onFilaEliminada, onCerrar }: {
   idExportacion: string; idControl: string; fecha: string;
   // Los articulos dados de alta desde la app. Llegan del servidor porque no estan en el
   // codigo del navegador, y tienen que entrar al editor como cualquier otro: ver el
   // comentario de `campos` abajo.
   camposExtra?: { key: string; label: string }[];
+  // En qué modo abre. 'importe' es la nota de crédito por un monto: se usa desde el botón
+  // NC de la lista, para no obligar a abrir el editor y después elegir la pestaña.
+  modoInicial?: 'app' | 'nc' | 'importe';
   onGuardado: () => void; onFilaEliminada: () => void; onCerrar: () => void;
 }) {
   // ── Todos los articulos, no una lista escrita a mano ────────────────────────────
@@ -82,7 +85,7 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
   // comercial. Las cantidades están bien —se entregó lo que dice la factura— y aun así hay
   // que cobrarle menos. Con la NC por cantidades habría que inventar que se entregó de
   // menos, y la factura pasaría a decir algo que no pasó.
-  const [modo, setModo] = useState<'app' | 'nc' | 'importe'>('app');
+  const [modo, setModo] = useState<'app' | 'nc' | 'importe'>(modoInicial);
   const [impFinal, setImpFinal] = useState('');
   const [impMotivo, setImpMotivo] = useState('');
   const [impBase, setImpBase] = useState<{ importe: number } | null>(null);
@@ -252,6 +255,13 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
     filas.map((f) => String((f as any).exportado || '').trim()).filter((x) => x && x !== 'PENDIENTE'),
   ));
   const numeroFactura = numerosFactura.length === 1 ? numerosFactura[0] : '';
+
+  // Abriendo directo en 'importe' nadie tocó la pestaña, así que la base hay que pedirla
+  // acá o el formulario sale vacío y parece roto.
+  useEffect(() => {
+    if (modo === 'importe' && numeroFactura && !impBase) cargarBaseImporte(numeroFactura);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [modo, numeroFactura]);
 
   async function emitirNC() {
     const lineas = filas.flatMap((f) => campos
@@ -620,6 +630,8 @@ export default function HistorialManager() {
   const [eliminandoTodosPend, setEliminandoTodosPend] = useState(false);
   const [eliminando, setEliminando] = useState<string | null>(null);
   const [editando, setEditando] = useState<string | null>(null);
+  // Cuál fila se abrió con el botón NC, para que el editor arranque en esa pestaña.
+  const [abrirEnNC, setAbrirEnNC] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   // Las que quedaron sueltas de un cliente que ese mismo día SÍ se facturó. No se muestran
   // en la lista: casi siempre son la misma venta guardada dos veces, y tenerlas mezcladas con
@@ -971,7 +983,11 @@ export default function HistorialManager() {
         ) : (
           <div style={{ overflowX: 'auto' }}>
             <table style={{ fontSize: '13px', width: '100%' }}>
+              {/* Las acciones van PRIMERO: la tabla es ancha y en el celular la última
+                  columna queda fuera de la pantalla, así que el botón de editar no existía
+                  para quien la mira desde el teléfono. */}
               <thead><tr style={{ background: '#eff6ff', borderBottom: '1px solid #bfdbfe' }}>
+                <th style={{ padding: '6px 10px' }}></th>
                 <th style={{ textAlign: 'left', padding: '6px 10px' }}>Fecha</th>
                 <th style={{ textAlign: 'left', padding: '6px 10px' }}>N° exportación</th>
                 <th style={{ textAlign: 'left', padding: '6px 10px' }}>Cliente</th>
@@ -980,7 +996,6 @@ export default function HistorialManager() {
                 <th style={{ textAlign: 'right', padding: '6px 10px' }}>Rúcula kg</th>
                 <th style={{ textAlign: 'right', padding: '6px 10px' }}>Lechuga kg</th>
                 {colsExp.map(a => <th key={a.key} style={{ textAlign: 'right', padding: '6px 10px' }}>{a.label}</th>)}
-                <th style={{ padding: '6px 10px' }}></th>
               </tr></thead>
               <tbody>
                 {expPagina.map(h => {
@@ -989,6 +1004,19 @@ export default function HistorialManager() {
                   return (
                   <Fragment key={key}>
                     <tr style={{ borderBottom: abierto ? 'none' : '1px solid #f3f4f6', background: abierto ? '#eff6ff' : undefined }}>
+                      <td style={{ padding: '7px 10px', whiteSpace: 'nowrap' }}>
+                        <span style={{ display: 'flex', gap: '5px' }}>
+                          <button onClick={() => { setAbrirEnNC(null); setEditando(abierto ? null : key); }} className="btn secondary small">
+                            {abierto ? '▲' : '✏️ Editar'}
+                          </button>
+                          {/* Directo a la nota de crédito: es lo que más se busca acá y
+                              estaba a dos clicks adentro del editor. */}
+                          <button onClick={() => { setAbrirEnNC(key); setEditando(key); }}
+                            style={{ background: 'white', border: '1px solid #fca5a5', borderRadius: '6px', padding: '5px 9px', fontSize: '11px', fontWeight: 700, cursor: 'pointer', color: '#b91c1c' }}>
+                            NC
+                          </button>
+                        </span>
+                      </td>
                       <td style={{ padding: '7px 10px', fontWeight: 600, whiteSpace: 'nowrap' }}>{h.fecha}</td>
                       <td style={{ padding: '7px 10px', fontFamily: 'monospace', color: '#1e40af', fontWeight: 600, whiteSpace: 'nowrap' }}>{h.id_exportacion}</td>
                       <td style={{ padding: '7px 10px', color: '#374151' }}>
@@ -1006,10 +1034,7 @@ export default function HistorialManager() {
                       {colsExp.map(a => (
                         <td key={a.key} style={{ textAlign: 'right', padding: '7px 10px', color: '#0f766e' }}>{celdaOtro(h, a.key)}</td>
                       ))}
-                      <td style={{ padding: '7px 10px', textAlign: 'right', display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
-                        <button onClick={() => setEditando(abierto ? null : key)} className="btn secondary small">
-                          {abierto ? '▲ Cerrar' : '✏️ Editar'}
-                        </button>
+                      <td style={{ padding: '7px 10px', textAlign: 'right', whiteSpace: 'nowrap' }}>
                         <button onClick={() => eliminarFacturado(h.id_exportacion, h.id_control, h.cliente)} disabled={eliminando === key}
                           style={{ background: 'none', border: '1px solid #fca5a5', borderRadius: '6px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', color: '#dc2626' }}>
                           {eliminando === key ? 'Eliminando…' : '🗑 Eliminar'}
@@ -1020,6 +1045,7 @@ export default function HistorialManager() {
                       <tr style={{ borderBottom: '1px solid #f3f4f6', background: '#eff6ff' }}>
                         <td colSpan={8 + colsExp.length} style={{ padding: '0 10px 12px' }}>
                           <EditorFacturadoDetalle idExportacion={h.id_exportacion} idControl={h.id_control} fecha={h.fecha} camposExtra={articulos}
+                            modoInicial={abrirEnNC === key ? 'importe' : 'app'}
                             onGuardado={() => { setEditando(null); cargar(); }} onFilaEliminada={cargar} onCerrar={() => setEditando(null)} />
                         </td>
                       </tr>
