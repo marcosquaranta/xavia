@@ -91,8 +91,11 @@ function movimientoPropio(l: Lote, movs: MovimientoPlan[]): MovimientoPlan | nul
     const f = soloDia(l.fecha_cosecha) || soloDia(l.fecha_ult_movimiento);
     return movs.find((m) => m.fecha === f && (m.tipo === 'cosecha' || m.tipo === 'descarte')) || null;
   }
+  // Se acepta también 'division', no solo 'trasplante': cuando un lote se parte, la fila
+  // que SE QUEDA no tiene un trasplante propio — su movimiento es el de la división, con
+  // la cantidad que le quedó. Pedir siempre un trasplante dejaba afuera justo esas filas.
   const f = soloDia(l.fecha_ult_movimiento);
-  const candidatos = movs.filter((m) => m.fecha === f && m.tipo === 'trasplante');
+  const candidatos = movs.filter((m) => m.fecha === f && (m.tipo === 'trasplante' || m.tipo === 'division'));
   return candidatos.find((m) => m.plantas === plantas)
     || candidatos.find((m) => m.a === String(l.ubicacion_actual || ''))
     || null;
@@ -141,19 +144,34 @@ export function planDeDuplicados(
 
     const planFilas = filas.map((l) => aFilaPlan(l, filaDeLote(l), movimientoPropio(l, movs)));
 
-    // Con más de dos filas, o sin poder identificar el movimiento de alguna, no se decide
-    // solo: se muestra todo y lo resuelve una persona.
-    const sePuede = planFilas.length === 2 && planFilas.every((f) => f.propio);
+    // ── Cuándo se puede decidir solo ───────────────────────────────────
+    //
+    // Dos filas, y que se pueda identificar el movimiento de LA QUE SE RENOMBRA — que es la
+    // única que se toca. Antes se pedía el de las dos, y eso dejaba a mano casos en los que
+    // no hacía falta: a la fila que se queda con el número no se le mueve nada.
+    //
+    // Con una cerrada y una viva, la que se renombra es la cerrada: su historia terminó y
+    // la viva tiene que volver a ser operable con el número de siempre.
+    //
+    // Con las dos vivas sí hacen falta los dos movimientos, porque ahí lo que hay que
+    // decidir es cuál nació después.
     let renombrar: FilaPlan | null = null;
     let queda: FilaPlan | null = null;
-    if (sePuede) {
+    if (planFilas.length === 2) {
       const [a, b] = planFilas;
-      const masNueva = a.propio!.fecha !== b.propio!.fecha
-        ? (a.propio!.fecha > b.propio!.fecha ? a : b)
-        : (a.plantas <= b.plantas ? a : b);
-      renombrar = masNueva;
-      queda = masNueva === a ? b : a;
+      const cerradas = planFilas.filter((f) => f.estado !== 'activo');
+      if (cerradas.length === 1 && cerradas[0].propio) {
+        renombrar = cerradas[0];
+        queda = cerradas[0] === a ? b : a;
+      } else if (cerradas.length === 0 && a.propio && b.propio) {
+        const masNueva = a.propio.fecha !== b.propio.fecha
+          ? (a.propio.fecha > b.propio.fecha ? a : b)
+          : (a.plantas <= b.plantas ? a : b);
+        renombrar = masNueva;
+        queda = masNueva === a ? b : a;
+      }
     }
+    const sePuede = !!renombrar;
 
     const vivas = planFilas.filter((f) => f.estado === 'activo').length;
     out.push({
