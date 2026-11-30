@@ -53,6 +53,22 @@ export interface RecordatorioCobro {
   usuario: string;        // 'cron' o el mail del admin que lo mandó a mano
 }
 
+export const COPIA_INTERNA = ['administracion@xavia.com.ar'];
+
+// ── Una dirección nuestra NO es una dirección del cliente ──────────────────────
+//
+// Pasó con La Esperanza (30-nov-2026): el recordatorio salió y llegó únicamente a
+// administración. La ficha tenía cargada una dirección NUESTRA en el campo de mail, así
+// que el \`to\` y la copia interna eran la misma casilla: el cliente no recibió nada y desde
+// acá se veía un envío exitoso, que es la peor combinación posible.
+//
+// Una ficha sin mail ya se detectaba y se avisaba. Una ficha con NUESTRO mail no, y es el
+// mismo caso: no hay a dónde mandarlo. Se trata igual — no se manda y se avisa.
+export function esDireccionNuestra(mail: string): boolean {
+  const m = String(mail || '').trim().toLowerCase();
+  return m.endsWith('@xavia.com.ar') || COPIA_INTERNA.some((x) => x.toLowerCase() === m);
+}
+
 // Columnas nuevas en la hoja Clientes (se agregan solas con asegurarColumna).
 export const COL_ACTIVO = 'recordatorio_cobro';   // 'SI' para prender el recordatorio
 export const COL_EMAIL = 'email_cobranza';        // si está vacío cae al `email` de siempre
@@ -145,8 +161,17 @@ export function clientesConRecordatorio(clientes: ClienteVenta[]): { activos: Cl
     const prendido = String((c as any)[COL_ACTIVO] || '').trim().toUpperCase() === 'SI';
     if (!prendido) continue;
     const nombre = c.nombre_display || c.nombre_xubio || c.id_control;
-    const destinos = direccionesDeMail((c as any)[COL_EMAIL] || c.email);
-    if (!destinos.length) { sinEmail.push(nombre); continue; }
+    // El fallback mira el RESULTADO, no si el campo tiene texto: un `email_cobranza` con
+    // algo escrito que no es una dirección válida dejaba al cliente sin mail sin caer nunca
+    // al general, porque el campo era "truthy".
+    const propias = direccionesDeMail((c as any)[COL_EMAIL]);
+    const destinos = (propias.length ? propias : direccionesDeMail(c.email))
+      .filter((m) => !esDireccionNuestra(m));
+    if (!destinos.length) {
+      const teniaAlgo = direccionesDeMail((c as any)[COL_EMAIL] || c.email).length > 0;
+      sinEmail.push(teniaAlgo ? `${nombre} (la ficha tiene una dirección nuestra, no la del cliente)` : nombre);
+      continue;
+    }
     const email = destinos.join(', ');
     const ant = Number((c as any)[COL_ANTIGUEDAD]);
     const antHasta = Number((c as any)[COL_ANTIGUEDAD_HASTA]);
@@ -482,15 +507,15 @@ async function enviarMail(args: { to: string[]; cc?: string[]; asunto: string; h
   }
 }
 
-export const COPIA_INTERNA = ['administracion@xavia.com.ar'];
-
 export interface ResultadoCorrida {
   ok: boolean;
   enviados: number;
   omitidos: EnvioOmitido[];
   sinEmail: string[];
   errores: string[];
-  detalle: { cliente: string; comprobantes: string; total: number }[];
+  // `email` para poder VER a dónde va cada uno antes de mandar, que es lo único que
+  // habría mostrado el problema de La Esperanza sin tener que abrir el mail.
+  detalle: { cliente: string; email: string; comprobantes: string; total: number }[];
   // Facturas que quedaron afuera por haberse reclamado antes. Permite decir con precisión
   // por qué no sale nada, en vez del ambiguo "o ya se reclamaron todas".
   yaReclamadas: number;
@@ -682,7 +707,7 @@ export async function correrRecordatoriosCobro(
     let seq = previos.reduce((acc, r) => Math.max(acc, parseInt(String(r.id_recordatorio).replace(/\D/g, ''), 10) || 0), 0);
     for (const envio of envios) {
       const numeros = envio.facturas.map((f) => f.numero).join(', ');
-      base.detalle.push({ cliente: envio.cliente.nombre, comprobantes: numeros, total: envio.total });
+      base.detalle.push({ cliente: envio.cliente.nombre, email: envio.cliente.email, comprobantes: numeros, total: envio.total });
       if (soloSimular) continue;
 
       const r = await enviarMail({

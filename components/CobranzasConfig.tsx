@@ -388,6 +388,7 @@ export function ProbarRecordatorios() {
           {(res.detalle || []).map((d: any, i: number) => (
             <p key={i} style={{ margin: '0 0 3px', color: '#111827' }}>
               <strong>{d.cliente}</strong> — {d.comprobantes} — ${Math.round(d.total).toLocaleString('es-AR')}
+              {d.email && <span style={{ display: 'block', fontSize: '11px', color: '#6b7280' }}>→ {d.email}</span>}
             </p>
           ))}
           {(res.omitidos || []).map((o: any, i: number) => (
