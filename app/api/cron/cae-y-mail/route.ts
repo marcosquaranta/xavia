@@ -48,6 +48,14 @@ export async function GET(req: NextRequest) {
   // viejo sin volver a mandarle la factura al cliente.
   const sinMail = url.searchParams.get('sinMail') === '1';
   const dias = Math.min(60, Math.max(1, Number(url.searchParams.get('dias')) || DIAS_ATRAS));
+  // `numero=A-00002-00001055` hace UNA sola. Es para probar: la primera vez que la app le
+  // escribe a un cliente conviene elegir a cuál, no enterarse después.
+  const soloNumero = String(url.searchParams.get('numero') || '').trim();
+  // `mailA=` manda la prueba a UNA dirección nuestra en vez de a la del cliente. Desde
+  // Xubio le dijeron a Marcos que por API no se puede mandar el comprobante por mail, y el
+  // swagger público dice que sí (POST /enviarTransaccionPorMail). Una de las dos cosas es
+  // falsa y se averigua con UNA llamada — pero no a costa de un cliente.
+  const mailA = String(url.searchParams.get('mailA') || '').trim();
 
   try {
     const hoy = fechaArgentinaHoy();
@@ -66,10 +74,20 @@ export async function GET(req: NextRequest) {
       .normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ');
     const porNombre = new Map(clientes.map((c) => [norm(String(c.nombre_xubio || c.nombre_display || '')), c]));
 
-    const sinCae = comps
-      .filter((c: any) => !String(c?.cae || c?.CAE || '').trim())
+    const claveNum = (x: any) => String(x || '').replace(/[\s-]/g, '').replace(/0+(\d)/g, '$1').toUpperCase();
+    const sinCae = (soloNumero
+      // Con un número puntual se agarra ese aunque YA tenga CAE: así se puede usar para
+      // (re)mandar una factura por mail sin esperar a que falte algo.
+      ? comps.filter((c: any) => claveNum(c?.numeroDocumento) === claveNum(soloNumero))
+      : comps.filter((c: any) => !String(c?.cae || c?.CAE || '').trim()))
       .sort((a: any, b: any) => String(a?.fecha).localeCompare(String(b?.fecha)))
-      .slice(0, TOPE);
+      .slice(0, soloNumero ? 1 : TOPE);
+    if (soloNumero && !sinCae.length) {
+      return NextResponse.json({
+        ok: false,
+        error: `No se encontró ${soloNumero} en los últimos ${dias} días. Probá con &dias=60.`,
+      }, { status: 404 });
+    }
 
     const plan = sinCae.map((c: any) => {
       const cli = porNombre.get(norm(String(c?.cliente?.nombre || '')));
@@ -101,20 +119,25 @@ export async function GET(req: NextRequest) {
     for (const p of plan) {
       if (!p.transaccionid) { errores.push(`${p.numero}: sin transaccionid, no se puede autorizar.`); continue; }
 
-      const cae = await solicitarCae(p.transaccionid);
+      // Si ya lo tiene —caso de una prueba puntual— no se vuelve a pedir: pedir un CAE dos
+      // veces es pedirle a AFIP que autorice algo que ya autorizó.
+      const yaTiene = String((comps.find((c: any) => Number(c?.transaccionid) === p.transaccionid) as any)?.cae
+        || (comps.find((c: any) => Number(c?.transaccionid) === p.transaccionid) as any)?.CAE || '').trim();
+      const cae = yaTiene ? { ok: true as const, cae: yaTiene } : await solicitarCae(p.transaccionid);
       if (!cae.ok) { errores.push(`${p.numero} (${p.cliente}): ${cae.error}`); continue; }
 
       // El mail va DESPUÉS del CAE y solo si el CAE salió: mandarle al cliente un PDF sin
       // autorizar es mandarle algo que no es una factura.
+      const destino = mailA || p.mail;
       let mail: { ok: boolean; error?: string } = { ok: false, error: 'no se intentó' };
-      if (!sinMail && p.mail) {
-        mail = await enviarComprobantePorMail({ transaccionid: p.transaccionid, destinatarios: [p.mail] });
+      if (!sinMail && destino) {
+        mail = await enviarComprobantePorMail({ transaccionid: p.transaccionid, destinatarios: [destino] });
         if (!mail.ok) errores.push(`${p.numero} (${p.cliente}): CAE OK pero el mail falló — ${mail.error}`);
-      } else if (!sinMail && !p.mail) {
+      } else if (!sinMail && !destino) {
         errores.push(`${p.numero} (${p.cliente}): CAE OK pero el cliente no tiene mail cargado.`);
       }
 
-      hechos.push({ numero: p.numero, cliente: p.cliente, cae: cae.cae, mail: mail.ok ? p.mail : null });
+      hechos.push({ numero: p.numero, cliente: p.cliente, cae: cae.cae, mail: mail.ok ? destino : null, errorMail: mail.ok ? null : mail.error });
     }
 
     // Un aviso solo si hubo algo. Lo que importa de este mail no es que anduvo: es la lista
