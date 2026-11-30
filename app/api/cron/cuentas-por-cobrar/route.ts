@@ -18,17 +18,22 @@ import { fechaArgentinaHoy } from '@/lib/ocupacion';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
 
-// ── Cuentas por cobrar, cada 15 días ─────────────────────────────────────────────────
+// ── Cuentas por cobrar, los domingos a la noche ──────────────────────────────────────
 //
 // Qué debe cada cliente, cuántas facturas y hace cuánto que está la más vieja. Es la foto
 // que se mira para decidir a quién llamar, y hasta ahora había que entrar a Cobranzas y
 // pedir el resumen de impagas a mano — que es justo lo que no se hace cuando nadie lo
 // reclama.
 //
-// Sale los días 8 y 21. No lleva marca de "ya se mandó" como el reporte de precios: con un
-// día exacto el cron no puede repetirse, porque corre una sola vez por día. El costo es que
-// si justo ese día falla, se pierde esa vuelta y la siguiente llega en 15 días — a cambio
-// de no poder mandarlo once veces, que es lo que pasó con el otro.
+// Sale los DOMINGOS a la noche (Marcos, 30-nov-2026). Antes salía el 8 y el 21: cada 15
+// días es mucho para una foto que cambia todos los días, y la pregunta "quién me debe" se
+// terminaba respondiendo abriendo mail por mail. El domingo a la noche es el momento en que
+// sirve: la semana ya cerró y el lunes se llama.
+//
+// No lleva marca de "ya se mandó" como el reporte de precios: con un día exacto el cron no
+// puede repetirse, porque corre una sola vez por día. El costo es que si justo ese día
+// falla, se pierde esa vuelta — a cambio de no poder mandarlo once veces, que es lo que
+// pasó con el otro.
 //
 // El cálculo es el MISMO que el de la pantalla de Cobranzas, importado: impaga = ni
 // imputada desde la app, ni cubierta por los cobros de Xubio, ni dada por saldada a mano.
@@ -39,9 +44,11 @@ const DIAS_VENTANA = 365;
 // A partir de cuántos días la factura más vieja se marca. No es una regla de cobranza: es
 // dónde cortar para que el mail empiece por algo y no por los treinta clientes.
 const DIAS_ALERTA = 45;
-// Qué días del mes sale. Dos fechas fijas y no "cada 15 días desde la última": con un día
-// exacto el cron no puede repetirse, porque corre una sola vez por día.
-const DIAS_DEL_MES = [8, 21];
+// Qué día de la semana sale: 0 = domingo. Se mira contra la fecha ARGENTINA y no la del
+// servidor: el cron corre a las 00:00 UTC, que en Argentina son las 21 del domingo. Si se
+// mirara la fecha del servidor, ya sería lunes y el mail no saldría nunca.
+const DIA_SEMANA = 0;
+const NOMBRE_DIA = 'domingo';
 const URL_COBRANZAS = 'https://xavia-self.vercel.app/cobranzas?ver=impagas';
 
 const fmtDia = (f: string) => { const [y, m, d] = String(f || '').split('-'); return d ? `${d}/${m}/${y}` : String(f || ''); };
@@ -67,8 +74,9 @@ export async function GET(req: NextRequest) {
 
   const hoy = fechaArgentinaHoy();
   const dia = Number(hoy.slice(8, 10));
-  if (!soloVer && !forzar && !DIAS_DEL_MES.includes(dia)) {
-    return NextResponse.json({ ok: true, enviado: false, hoy, motivo: `es el día ${dia}: sale el ${DIAS_DEL_MES.join(' y el ')}` });
+  const diaSemana = new Date(`${hoy}T12:00:00Z`).getUTCDay();
+  if (!soloVer && !forzar && diaSemana !== DIA_SEMANA) {
+    return NextResponse.json({ ok: true, enviado: false, hoy, motivo: `sale los ${NOMBRE_DIA}s a la noche` });
   }
 
   try {

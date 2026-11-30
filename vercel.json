@@ -62,7 +62,7 @@
     },
     {
       "path": "/api/cron/cuentas-por-cobrar",
-      "schedule": "0 12 * * *"
+      "schedule": "0 0 * * 1"
     },
     {
       "path": "/api/cron/protocolo-semanal",
