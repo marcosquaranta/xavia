@@ -743,12 +743,45 @@ export async function comprobantesAsociables(clienteId: number, tipoComprobante 
 export async function idDeFacturaParaAsociar(clienteId: number, numeroFactura: string): Promise<number | null> {
   const clave = claveComprobante(numeroFactura);
   if (!clave) return null;
+
+  // ── Primero por la lista de comprobantes, que sabemos que funciona ────────────
+  //
+  // `comprobantesAsociados` es el endpoint que Xubio documenta para esto, pero en nuestra
+  // cuenta vino vacío y las notas salían sin vincular sin que nadie supiera por qué
+  // (30-nov-2026). La lista de comprobantes trae `transaccionid` y `numeroDocumento`, que
+  // es exactamente lo que hace falta — se confirmó leyendo A-00002-00001055, que devolvió
+  // transaccionid 101090117.
+  //
+  // Se busca acá primero y el endpoint documentado queda de respaldo: el que anda manda.
+  const hoy = new Date();
+  const desde = fmtDia(new Date(hoy.getTime() - 365 * 86_400_000));
+  const porLista = await getComprobantes(desde, fmtDia(hoy)).catch((e) => {
+    console.error('[xubio] no se pudo leer la lista de comprobantes para asociar:', e);
+    return [] as any[];
+  });
+  const enLista = porLista.find((c: any) => claveComprobante(c?.numeroDocumento) === clave);
+  const idEnLista = Number(enLista?.transaccionid) || 0;
+  if (idEnLista > 0) return idEnLista;
+
   const lista = await comprobantesAsociables(clienteId, 1).catch((e) => {
     console.error('[xubio] no se pudieron leer los comprobantes asociables:', e);
     return [] as ComprobanteAsociable[];
   });
   const f = lista.find((c) => claveComprobante(c.numeroComprobante) === clave);
   return f ? f.idComprobante : null;
+}
+
+// Un comprobante entero por su transaccionid. La LISTA viene resumida y no trae el campo
+// que vincula una NC con su factura: para verlo hay que pedir el documento solo.
+export async function leerComprobante(transaccionid: number): Promise<any | null> {
+  for (const path of [`comprobanteVentaBean/${transaccionid}`, `comprobanteVentaBean?transaccionid=${transaccionid}`]) {
+    try {
+      const r = await xubioGet<any>(path);
+      const uno = Array.isArray(r) ? r[0] : r;
+      if (uno && typeof uno === 'object') return uno;
+    } catch { /* se prueba la otra forma */ }
+  }
+  return null;
 }
 
 export async function emitirNotaCredito(args: {
@@ -789,6 +822,34 @@ export async function emitirNotaCredito(args: {
     const err = res.data?.description || res.data?.error || res.crudo?.slice(0, 300) || `HTTP ${res.status}`;
     return { ok: false, error: String(err) };
   }
+  // ── ¿Quedó vinculada de verdad? ─────────────────────────────────────
+  //
+  // Hasta ahora `sinAsociar` decía si habíamos ENCONTRADO la factura, no si Xubio guardó el
+  // vínculo. Son dos cosas distintas, y la diferencia la pagaba ARCA: la app decía que
+  // estaba bien y el comprobante salía suelto igual.
+  //
+  // Ahora se relee la nota recién emitida y se mira si alguna clave la ata a otro
+  // comprobante. Si la lectura falla, no se afirma nada: se informa lo que se sabe.
+  let verificado: boolean | null = null;
+  const idNC = Number(res.data?.transaccionid) || 0;
+  if (facturaId && idNC > 0) {
+    const bean = await leerComprobante(idNC).catch(() => null);
+    if (bean) {
+      const valores = Object.entries(bean)
+        .filter(([k]) => /asoc|relac|origen|referen/i.test(k))
+        .map(([, v]) => v);
+      verificado = valores.some((v) => {
+        if (v === null || v === undefined || v === '' || v === 0) return false;
+        if (typeof v === 'object') return Object.keys(v as any).length > 0;
+        return true;
+      });
+      if (!verificado) {
+        console.error(`[xubio] NC ${res.data?.numeroDocumento}: se mandó comprobanteAsociado=${facturaId} `
+          + `y la nota volvió sin vínculo. Claves: ${Object.keys(bean).join(', ')}`);
+      }
+    }
+  }
+
   return {
     ok: true,
     numeroDocumento: res.data?.numeroDocumento,
@@ -796,7 +857,10 @@ export async function emitirNotaCredito(args: {
     transaccionid: res.data?.transaccionid,
     // Se emitió pero sin la asociación formal: hay que vincularla a mano en Xubio antes de
     // presentarla. Decirlo es la diferencia entre arreglarlo hoy y descubrirlo en ARCA.
-    sinAsociar: !facturaId,
+    //
+    // `verificado === false` quiere decir que la mandamos y Xubio no la guardó: eso también
+    // es una nota sin asociar, aunque de nuestro lado estuviera todo bien.
+    sinAsociar: !facturaId || verificado === false,
   };
 }
 
