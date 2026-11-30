@@ -16,9 +16,10 @@
 // cobra. Restarlas haría que el stock, el rendimiento de los lotes y las estadísticas de
 // venta digan que salió menos mercadería de la que salió.
 
-import { appendRowObj, asegurarHoja, readSheet, updateRow } from './sheets';
+import { appendRowObj, asegurarHoja, asegurarColumnas, readSheet, updateRow } from './sheets';
 import { emitirNotaCredito, getClientesXubio, matchClienteXubio } from './xubio';
 import { precioFinal } from './estadisticasVentas';
+import { completarComprobante } from './completarComprobante';
 import { PRODUCTO_XUBIO } from './articulos';
 import { claveComprobante } from './comprobantes';
 import { fechaArgentinaHoy } from './ocupacion';
@@ -185,7 +186,24 @@ export async function emitirNCPorImporte(args: {
   const r = await emitirNotaCredito({ clienteId, esA: !!base.esA, fecha: hoy, items, facturaOriginal: numeroFactura });
   if (!r.ok) return { ok: false, error: r.error || 'Xubio rechazó la nota de crédito.' };
 
+  // ── La nota de crédito tampoco está terminada hasta que llegó al cliente ──────────
+  //
+  // Pedido de Marcos (30-nov-2026): CAE y mail en el MOMENTO en que se confecciona, igual
+  // que las facturas. Antes la NC salía a Xubio y el envío lo terminaba haciendo la red de
+  // seguridad de la mañana siguiente —sin querer: barre por letra A y las NC también son A—,
+  // así que al cliente le llegaba un día tarde y anotada como si fuera una factura.
+  //
+  // Si esto falla la NC igual existe y la deuda ya bajó: queda anotado y no se corta nada.
+  const completado = await completarComprobante({
+    transaccionid: r.transaccionid, numero: r.numeroDocumento || '', esA: !!base.esA, cae: r.cae,
+    cliente: base.cliente, etiqueta: 'nota de crédito',
+  });
+
   await asegurarHoja(HOJA_NOTAS, HEADERS_NOTAS);
+  // La hoja ya existía cuando se agregó esta columna, y `asegurarHoja` no toca una hoja que
+  // ya está: sin esto `appendRowObj` descarta el dato en silencio —mapea contra el header
+  // que hay— y la red de seguridad volvería a mandarle la nota al cliente mañana.
+  await asegurarColumnas(HOJA_NOTAS, ['mail_enviado']).catch(() => null);
   await appendRowObj(HOJA_NOTAS, {
     numero_nc: r.numeroDocumento || '',
     numero_factura: numeroFactura,
@@ -193,7 +211,8 @@ export async function emitirNCPorImporte(args: {
     cliente: String(base.cliente.nombre_display || base.cliente.nombre_xubio || ''),
     fecha: hoy,
     importe: Math.round(rep.importe),
-    cae: r.cae || '',
+    cae: completado.cae || '',
+    mail_enviado: completado.mailEnviado,
     transaccionid: r.transaccionid || '',
     detalle: `${rep.porcentaje}% de la factura — ${motivo}`,
     usuario: args.usuario,
@@ -222,12 +241,16 @@ export async function emitirNCPorImporte(args: {
     automatica: false,
     sinAsociar: r.sinAsociar,
     motivo,
+    mailEnviado: completado.mailEnviado,
+    problemas: completado.problemas,
   });
 
   return {
     ok: true,
     numeroNC: r.numeroDocumento,
-    cae: r.cae,
+    cae: completado.cae,
+    mailEnviado: completado.mailEnviado,
+    problemas: completado.problemas,
     importe: Math.round(rep.importe),
     porcentaje: rep.porcentaje,
     importeOriginal: Math.round(base.total),

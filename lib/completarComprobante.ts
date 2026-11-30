@@ -1,0 +1,78 @@
+import { solicitarCae, enviarComprobantePorMail } from './xubio';
+import { mailDelCliente } from './remitos';
+import type { ClienteVenta } from './types';
+
+// ══ Un comprobante no esta terminado hasta que tiene CAE y llego al cliente ═══════════
+//
+// Esto vivia adentro de la facturacion. Lo saque afuera porque Marcos pidio lo mismo para
+// las notas de credito (30-nov-2026) y copiarlo habria sido tener dos versiones de la
+// misma regla: el dia que cambie una —otra condicion para el mail, otro orden— la otra
+// queda vieja y nadie se entera hasta que un cliente no recibe algo.
+//
+// Vale igual para facturas y para notas de credito: son el mismo comprobante electronico
+// visto desde AFIP. Las dos se autorizan, las dos se le mandan al cliente.
+//
+// ── Las reglas, en un solo lugar ──
+//
+//  · Solo las A. Las B salen por un punto de venta que no es electronico: no llevan CAE ni
+//    se le mandan al cliente (Marcos, 30-nov-2026).
+//  · Primero el CAE, despues el mail, y el mail SOLO si el CAE salio: mandarle al cliente
+//    un PDF sin autorizar es mandarle algo que no es un comprobante.
+//  · No se vuelve a pedir un CAE que ya esta. Pedirlo dos veces es pedirle a AFIP que
+//    autorice algo que ya autorizo.
+//  · El mail va UNICAMENTE a la direccion de la ficha del cliente. Mandarle el comprobante
+//    de un cliente a la casilla de otro es peor que no mandarlo.
+//  · No tira error hacia afuera NUNCA. Cuando esto corre, el comprobante ya existe en AFIP
+//    y eso no se deshace: abortar dejaria el comprobante emitido y nuestra planilla sin
+//    marcar, que es el peor de los dos mundos. Lo que falla queda anotado y lo levanta la
+//    red de seguridad (ver api/cron/cae-y-mail).
+export interface ComprobanteCompletado {
+  cae: string;
+  mailEnviado: string;   // la direccion, si se envio; '' si no
+  problemas: string[];   // lo que no se pudo hacer, dicho en castellano
+}
+
+export async function completarComprobante(args: {
+  transaccionid?: number;
+  numero: string;
+  esA: boolean;
+  cae?: string;                      // el que ya vino de la emision, si vino
+  cliente: ClienteVenta | undefined;
+  etiqueta?: string;                 // 'factura' | 'nota de credito', solo para los logs
+}): Promise<ComprobanteCompletado> {
+  const etiqueta = args.etiqueta || 'comprobante';
+  const numero = String(args.numero || '');
+  let cae = String(args.cae || '').trim();
+  let mailEnviado = '';
+  const problemas: string[] = [];
+
+  if (!args.esA) return { cae, mailEnviado, problemas };
+  if (!args.transaccionid) {
+    problemas.push(`${numero}: Xubio no devolvio el numero de transaccion, no se puede autorizar.`);
+    return { cae, mailEnviado, problemas };
+  }
+
+  try {
+    if (!cae) {
+      const c = await solicitarCae(args.transaccionid);
+      if (c.ok) cae = String(c.cae || '').trim();
+      else problemas.push(`${numero}: no se pudo sacar el CAE — ${c.error}`);
+    }
+
+    const destino = mailDelCliente(args.cliente);
+    if (!cae) {
+      // Ya quedo anotado arriba por que. No se manda nada sin CAE.
+    } else if (!destino.email) {
+      problemas.push(`${numero}: autorizado pero el cliente no tiene mail cargado, no se envio.`);
+    } else {
+      const m = await enviarComprobantePorMail({ transaccionid: args.transaccionid, destinatarios: [destino.email] });
+      if (m.ok) mailEnviado = destino.email;
+      else problemas.push(`${numero}: CAE OK pero el mail fallo — ${m.error}`);
+    }
+  } catch (e: any) {
+    problemas.push(`${numero}: error completando el comprobante — ${e?.message || e}`);
+  }
+
+  for (const p of problemas) console.error(`[completarComprobante] ${etiqueta} ${p}`);
+  return { cae, mailEnviado, problemas };
+}

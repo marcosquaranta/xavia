@@ -1,6 +1,7 @@
-import { appendRowObj, asegurarHoja, readSheet, updateRow, batchUpdateRows } from './sheets';
+import { appendRowObj, asegurarHoja, asegurarColumnas, readSheet, updateRow, batchUpdateRows } from './sheets';
 import { emitirNotaCredito, getClientesXubio, matchClienteXubio } from './xubio';
 import { precioFinal } from './estadisticasVentas';
+import { completarComprobante } from './completarComprobante';
 import { PRODUCTO_XUBIO } from './articulos';
 import { claveComprobante } from './comprobantes';
 import { HOJA_AJUSTES, type AjusteFactura } from './ajusteFactura';
@@ -25,7 +26,7 @@ import type { VentaDia, PrecioVenta, ClienteVenta } from './types';
 export const HOJA_NOTAS = 'NotasCredito';
 export const HEADERS_NOTAS = [
   'numero_nc', 'numero_factura', 'id_control', 'cliente', 'fecha', 'importe',
-  'cae', 'transaccionid', 'detalle', 'usuario', 'fecha_carga', 'estado',
+  'cae', 'mail_enviado', 'transaccionid', 'detalle', 'usuario', 'fecha_carga', 'estado',
 ];
 
 export interface NotaCreditoRegistrada {
@@ -36,6 +37,7 @@ export interface NotaCreditoRegistrada {
   fecha: string;
   importe: number | string;
   cae: string;
+  mail_enviado: string;
   transaccionid: number | string;
   detalle: string;
   usuario: string;
@@ -77,6 +79,9 @@ export interface ResultadoNC {
   // —el comprobante existe y la deuda bajó— pero ARCA no la deja presentar así: hay que
   // entrar a la nota en Xubio y elegir la factura a mano.
   sinAsociar?: boolean;
+  // A qué dirección se le mandó la nota al cliente, y qué no se pudo hacer.
+  mailEnviado?: string;
+  problemas?: string[];
 }
 
 export async function emitirNCDeFactura(args: {
@@ -161,6 +166,19 @@ export async function emitirNCDeFactura(args: {
   const r = await emitirNotaCredito({ clienteId, esA, fecha: hoy, items, facturaOriginal: numeroFactura });
   if (!r.ok) return { ok: false, error: r.error || 'Xubio rechazó la nota de crédito.' };
 
+  // ── La nota de crédito tampoco está terminada hasta que llegó al cliente ──────────
+  //
+  // Pedido de Marcos (30-nov-2026): CAE y mail en el MOMENTO en que se confecciona, igual
+  // que las facturas. Antes la NC salía a Xubio y el envío lo terminaba haciendo la red de
+  // seguridad de la mañana siguiente —sin querer: barre por letra A y las NC también son A—,
+  // así que al cliente le llegaba un día tarde y anotada como si fuera una factura.
+  //
+  // Si esto falla la NC igual existe y la deuda ya bajó: queda anotado y no se corta nada.
+  const completado = await completarComprobante({
+    transaccionid: r.transaccionid, numero: r.numeroDocumento || '', esA: esA, cae: r.cae,
+    cliente: cli, etiqueta: 'nota de crédito',
+  });
+
   // ── Recién con la NC emitida se toca lo nuestro ────────────────────────────────────
   //
   // En este orden a propósito, el mismo que usa el registro de cobros: si Xubio falla, no
@@ -177,6 +195,10 @@ export async function emitirNCDeFactura(args: {
   if (updates.length) await batchUpdateRows('Ventas', 'id_venta', updates);
 
   await asegurarHoja(HOJA_NOTAS, HEADERS_NOTAS);
+  // La hoja ya existía cuando se agregó esta columna, y `asegurarHoja` no toca una hoja que
+  // ya está: sin esto `appendRowObj` descarta el dato en silencio —mapea contra el header
+  // que hay— y la red de seguridad volvería a mandarle la nota al cliente mañana.
+  await asegurarColumnas(HOJA_NOTAS, ['mail_enviado']).catch(() => null);
   await appendRowObj(HOJA_NOTAS, {
     numero_nc: r.numeroDocumento || '',
     numero_factura: numeroFactura,
@@ -184,7 +206,8 @@ export async function emitirNCDeFactura(args: {
     cliente: String(cli.nombre_display || cli.nombre_xubio || ''),
     fecha: hoy,
     importe: Math.round(importe),
-    cae: r.cae || '',
+    cae: completado.cae || '',
+    mail_enviado: completado.mailEnviado,
     transaccionid: r.transaccionid || '',
     detalle: items.map((i) => `${i.cantidad} ${i.codigo}`).join(' · '),
     usuario: args.usuario,
@@ -212,9 +235,11 @@ export async function emitirNCDeFactura(args: {
     detalle: items.map((i) => `${i.cantidad} ${i.codigo}`).join(' · '),
     automatica: false,
     sinAsociar: r.sinAsociar,
+    mailEnviado: completado.mailEnviado,
+    problemas: completado.problemas,
   });
 
-  return { ok: true, numeroNC: r.numeroDocumento, cae: r.cae, importe: Math.round(importe), sinAsociar: r.sinAsociar };
+  return { ok: true, numeroNC: r.numeroDocumento, cae: completado.cae, importe: Math.round(importe), sinAsociar: r.sinAsociar, mailEnviado: completado.mailEnviado, problemas: completado.problemas };
 }
 
 // ── La nota de crédito que sale sola al corregir una factura ─────────────────────────
@@ -308,8 +333,25 @@ export async function emitirNCPorCorreccion(args: {
   const r = await emitirNotaCredito({ clienteId, esA, fecha: hoy, items, facturaOriginal: numeroFactura });
   if (!r.ok) return { ok: false, error: r.error || 'Xubio rechazó la nota de crédito.' };
 
+  // ── La nota de crédito tampoco está terminada hasta que llegó al cliente ──────────
+  //
+  // Pedido de Marcos (30-nov-2026): CAE y mail en el MOMENTO en que se confecciona, igual
+  // que las facturas. Antes la NC salía a Xubio y el envío lo terminaba haciendo la red de
+  // seguridad de la mañana siguiente —sin querer: barre por letra A y las NC también son A—,
+  // así que al cliente le llegaba un día tarde y anotada como si fuera una factura.
+  //
+  // Si esto falla la NC igual existe y la deuda ya bajó: queda anotado y no se corta nada.
+  const completado = await completarComprobante({
+    transaccionid: r.transaccionid, numero: r.numeroDocumento || '', esA: esA, cae: r.cae,
+    cliente: cli, etiqueta: 'nota de crédito',
+  });
+
   // Las filas de Ventas NO se tocan: ya están corregidas, ese fue el disparador.
   await asegurarHoja(HOJA_NOTAS, HEADERS_NOTAS);
+  // La hoja ya existía cuando se agregó esta columna, y `asegurarHoja` no toca una hoja que
+  // ya está: sin esto `appendRowObj` descarta el dato en silencio —mapea contra el header
+  // que hay— y la red de seguridad volvería a mandarle la nota al cliente mañana.
+  await asegurarColumnas(HOJA_NOTAS, ['mail_enviado']).catch(() => null);
   await appendRowObj(HOJA_NOTAS, {
     numero_nc: r.numeroDocumento || '',
     numero_factura: numeroFactura,
@@ -317,7 +359,8 @@ export async function emitirNCPorCorreccion(args: {
     cliente: String(cli.nombre_display || cli.nombre_xubio || ''),
     fecha: hoy,
     importe: Math.round(importe),
-    cae: r.cae || '',
+    cae: completado.cae || '',
+    mail_enviado: completado.mailEnviado,
     transaccionid: r.transaccionid || '',
     detalle: items.map((i) => `${i.cantidad} ${i.codigo}`).join(' · '),
     usuario: args.usuario,
@@ -345,10 +388,12 @@ export async function emitirNCPorCorreccion(args: {
     detalle: items.map((i) => `${i.cantidad} ${i.codigo}`).join(' · '),
     automatica: true,
     sinAsociar: r.sinAsociar,
+    mailEnviado: completado.mailEnviado,
+    problemas: completado.problemas,
     motivo: 'Se corrigieron las cantidades de la venta después de facturar',
   });
 
-  return { ok: true, numeroNC: r.numeroDocumento, cae: r.cae, importe: Math.round(importe) };
+  return { ok: true, numeroNC: r.numeroDocumento, cae: completado.cae, importe: Math.round(importe), mailEnviado: completado.mailEnviado, problemas: completado.problemas };
 }
 
 // ── El mail de la nota de crédito ────────────────────────────────────────────────────
@@ -371,6 +416,11 @@ export async function avisarNotaCredito(d: {
   // La NC salió pero sin la asociación formal a la factura. ARCA no la deja presentar así:
   // hay que vincularla a mano en Xubio. Es lo único de este mail que pide una acción.
   sinAsociar?: boolean;
+  // Si se le mandó al cliente en el acto, y a dónde. Y lo que no se pudo hacer: una NC
+  // sin CAE o que no salió por mail hay que terminarla a mano, y eso se tiene que ver
+  // en el mismo mail que avisa que la NC existe.
+  mailEnviado?: string;
+  problemas?: string[];
 }): Promise<void> {
   try {
     if (!process.env.RESEND_API_KEY) return;
@@ -403,7 +453,14 @@ export async function avisarNotaCredito(d: {
           <tr><td style="padding:3px 12px 3px 0;color:#6b7280">Importe</td><td style="padding:3px 0;font-weight:700;font-size:15px">${plata}</td></tr>
           ${d.detalle ? `<tr><td style="padding:3px 12px 3px 0;color:#6b7280;vertical-align:top">Qué se acreditó</td><td style="padding:3px 0">${d.detalle}</td></tr>` : ''}
           ${d.motivo ? `<tr><td style="padding:3px 12px 3px 0;color:#6b7280;vertical-align:top">Motivo</td><td style="padding:3px 0">${d.motivo}</td></tr>` : ''}
+          <tr><td style="padding:3px 12px 3px 0;color:#6b7280">Al cliente</td><td style="padding:3px 0">${
+            d.mailEnviado ? `enviada a ${d.mailEnviado}` : '<span style="color:#b45309">no se envió</span>'
+          }</td></tr>
         </table>
+        ${(d.problemas || []).length ? `<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:6px;padding:10px 12px;margin:14px 0 0">
+          <p style="margin:0 0 4px;font-size:13px;color:#b91c1c;font-weight:700">Quedó algo por hacer</p>
+          <ul style="margin:0;padding-left:18px;font-size:12.5px;color:#7f1d1d;line-height:1.6">${(d.problemas || []).map((x) => `<li>${x}</li>`).join('')}</ul>
+        </div>` : ''}
         <p style="margin:16px 0 0">
           <a href="https://xavia-self.vercel.app/ventas/historial" style="background:#166534;color:white;text-decoration:none;padding:9px 16px;border-radius:6px;font-weight:700;display:inline-block">
             Ver el historial de facturación

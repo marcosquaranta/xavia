@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isAdmin } from '@/lib/auth';
-import { readSheet } from '@/lib/sheets';
+import { readSheet, updateRow } from '@/lib/sheets';
 import type { ClienteVenta, ConfigItem } from '@/lib/types';
 import { getComprobantes, solicitarCae, enviarComprobantePorMail } from '@/lib/xubio';
 import { mailDelCliente } from '@/lib/remitos';
@@ -8,6 +8,7 @@ import { registrarEmitidas } from '@/lib/caePendientes';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { destinatariosDe } from '@/lib/avisosConfig';
 import { HOJA_CAE, type FacturaEmitida } from '@/lib/caePendientes';
+import { leerNotas, HOJA_NOTAS } from '@/lib/notaCredito';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -63,11 +64,12 @@ export async function GET(req: NextRequest) {
     const hoy = fechaArgentinaHoy();
     const desde = new Date(Date.parse(`${hoy}T12:00:00Z`) - dias * 86400000).toISOString().slice(0, 10);
 
-    const [comps, clientes, config, emitidas] = await Promise.all([
+    const [comps, clientes, config, emitidas, notas] = await Promise.all([
       getComprobantes(desde, hoy),
       readSheet<ClienteVenta>('Clientes').catch(() => [] as ClienteVenta[]),
       readSheet<ConfigItem>('Configuracion').catch(() => [] as ConfigItem[]),
       readSheet<FacturaEmitida>(HOJA_CAE).catch(() => [] as FacturaEmitida[]),
+      leerNotas(),
     ]);
 
     // La ficha del cliente, buscada por el nombre con el que se factura en Xubio: sin
@@ -92,9 +94,17 @@ export async function GET(req: NextRequest) {
     // Las B quedan afuera: su punto de venta no es electrónico, no llevan CAE y no se le
     // mandan al cliente. Reintentarlas todos los días era un mail de error diario por algo
     // que no hay que hacer.
-    const enviadas = new Set(
-      emitidas.filter((e) => String(e.mail_enviado || '').includes('@')).map((e) => claveNum(e.numero)),
-    );
+    // Las notas de crédito entran en este barrido sin haberse buscado: se filtra por letra
+    // A y una NC también es A. Está bien que entren —una NC sin CAE tampoco existe para
+    // AFIP— pero desde que se envían al emitirse (ver lib/completarComprobante.ts) hay que
+    // mirar TAMBIÉN su registro, que es la hoja NotasCredito y no la de facturas. Sin esto,
+    // al cliente le llegaría de nuevo al día siguiente la misma nota.
+    const enviadas = new Set([
+      ...emitidas.filter((e) => String(e.mail_enviado || '').includes('@')).map((e) => claveNum(e.numero)),
+      ...notas.filter((n) => String((n as any).mail_enviado || '').includes('@')).map((n) => claveNum(n.numero_nc)),
+    ]);
+    // Para llamar a cada cosa por su nombre en el aviso, y para anotar el envío donde va.
+    const esNotaDeCredito = new Set(notas.map((n) => claveNum(n.numero_nc)).filter(Boolean));
     const esA = (c: any) => /^A/i.test(String(c?.numeroDocumento || '').trim());
     const sinCae = (soloNumero
       // Con un número puntual se agarra ese aunque ya esté todo hecho: así se puede usar
@@ -123,6 +133,7 @@ export async function GET(req: NextRequest) {
         importe: Math.round(Number(c?.importetotal) || 0),
         mail: m.email,
         mailDe: m.de,
+        esNC: Number(c?.tipo) !== 1 || esNotaDeCredito.has(claveNum(c?.numeroDocumento)),
       };
     });
 
@@ -162,9 +173,13 @@ export async function GET(req: NextRequest) {
       // Queda anotado el envío: si no, esta misma red de seguridad vuelve a mandar la
       // misma factura mañana, y al cliente le llega dos veces.
       if (mail.ok && !mailA) {
-        await registrarEmitidas([{ cliente: p.cliente, numero: p.numero, cae: cae.cae, fechaVenta: p.fecha, mailEnviado: destino }]);
+        // Cada comprobante se anota en SU registro. Una nota de crédito escrita en la hoja
+        // de facturas emitidas contaría como facturación del día, que es justo lo contrario
+        // de lo que es.
+        if (p.esNC) await updateRow(HOJA_NOTAS, 'numero_nc', p.numero, { cae: cae.cae, mail_enviado: destino }).catch(() => false);
+        else await registrarEmitidas([{ cliente: p.cliente, numero: p.numero, cae: cae.cae, fechaVenta: p.fecha, mailEnviado: destino }]);
       }
-      hechos.push({ numero: p.numero, cliente: p.cliente, cae: cae.cae, mail: mail.ok ? destino : null, errorMail: mail.ok ? null : mail.error });
+      hechos.push({ numero: p.numero, esNC: p.esNC, cliente: p.cliente, cae: cae.cae, mail: mail.ok ? destino : null, errorMail: mail.ok ? null : mail.error });
     }
 
     // Un aviso solo si hubo algo. Lo que importa de este mail no es que anduvo: es la lista
@@ -178,17 +193,17 @@ export async function GET(req: NextRequest) {
           from: 'Xavia App <ventas@xavia.com.ar>',
           to: para,
           subject: errores.length
-            ? `Facturas: ${hechos.length} autorizadas y ${errores.length} con problema`
-            : `Facturas: ${hechos.length} autorizadas y enviadas`,
+            ? `Comprobantes: ${hechos.length} autorizados y ${errores.length} con problema`
+            : `Comprobantes: ${hechos.length} autorizados y enviados`,
           html: `<div style="font-family:system-ui,Arial,sans-serif;color:#111;max-width:620px">
-            <h2 style="margin:0 0 10px;font-size:18px">CAE y envío de facturas — ${hoy}</h2>
+            <h2 style="margin:0 0 10px;font-size:18px">CAE y envío de comprobantes — ${hoy}</h2>
             ${errores.length ? `<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:12px 14px;margin-bottom:14px">
               <div style="font-size:14px;font-weight:800;color:#b91c1c;margin-bottom:6px">${errores.length} para mirar</div>
               <ul style="margin:0;padding-left:18px;font-size:12.5px;color:#7f1d1d;line-height:1.6">${errores.map((e) => `<li>${e}</li>`).join('')}</ul>
             </div>` : ''}
             ${hechos.length ? `<p style="margin:0 0 6px;font-size:13px;color:#374151">Autorizadas y enviadas:</p>
             <ul style="margin:0;padding-left:18px;font-size:12.5px;color:#374151;line-height:1.6">
-              ${hechos.map((h) => `<li>${h.numero} — ${h.cliente}${h.mail ? ` → ${h.mail}` : ' <span style="color:#b45309">(sin mail)</span>'}</li>`).join('')}
+              ${hechos.map((h) => `<li>${h.esNC ? '<strong>NC</strong> ' : ''}${h.numero} — ${h.cliente}${h.mail ? ` → ${h.mail}` : ' <span style="color:#b45309">(sin mail)</span>'}</li>`).join('')}
             </ul>` : '<p style="margin:0;font-size:13px;color:#6b7280">No se autorizó ninguna.</p>'}
           </div>`,
         }),

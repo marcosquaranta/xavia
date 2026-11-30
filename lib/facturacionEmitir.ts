@@ -1,8 +1,8 @@
 import { readSheet, batchUpdateRows, filaDe } from './sheets';
 import { letraYPuntoDeVenta } from './controlLetra';
 import { registrarEmitidas } from './caePendientes';
-import { solicitarCae, enviarComprobantePorMail } from './xubio';
 import { mailDelCliente } from './remitos';
+import { completarComprobante } from './completarComprobante';
 import { nombreClienteVisible } from './clientes';
 import { idsRepetidos, revisarIdentidad } from './identidadCliente';
 import type { ClienteVenta, PrecioVenta, VentaDia } from './types';
@@ -571,27 +571,12 @@ export async function emitirPendientes(
       // Si algo de esto falla, la factura ya está emitida y eso no se toca: se deja anotado
       // y lo levanta la red de seguridad (ver api/cron/cae-y-mail). Es al revés de lo que
       // parece: abortar acá dejaría el comprobante en Xubio y la venta sin marcar.
-      let caeFinal = res.cae || '';
-      let mailEnviado = '';
-      // Solo las A. Las B salen por un punto de venta que no es electrónico: no llevan CAE
-      // ni se le mandan al cliente (Marcos, 30-nov-2026).
-      if (esA && res.transaccionid) {
-        try {
-          if (!caeFinal) {
-            const c = await solicitarCae(res.transaccionid);
-            if (c.ok) caeFinal = c.cae || '';
-            else console.error(`[facturacionEmitir] ${nombre} ${res.numeroDocumento}: sin CAE — ${c.error}`);
-          }
-          const destino = mailDelCliente(cliente as any);
-          if (caeFinal && destino.email) {
-            const m = await enviarComprobantePorMail({ transaccionid: res.transaccionid, destinatarios: [destino.email] });
-            if (m.ok) mailEnviado = destino.email;
-            else console.error(`[facturacionEmitir] ${nombre} ${res.numeroDocumento}: no se pudo mandar — ${m.error}`);
-          }
-        } catch (e) {
-          console.error(`[facturacionEmitir] ${nombre} ${res.numeroDocumento}: error completando la factura:`, e);
-        }
-      }
+      const completado = await completarComprobante({
+        transaccionid: res.transaccionid, numero: res.numeroDocumento || '', esA, cae: res.cae,
+        cliente: cliente as any, etiqueta: nombre,
+      });
+      const caeFinal = completado.cae;
+      const mailEnviado = completado.mailEnviado;
 
       emitidas.push({ ...emitida, cae: caeFinal || emitida.cae, mailEnviado } as any);
       paraRegistrar.push({ cliente: nombre, numero: res.numeroDocumento, cae: caeFinal, fechaVenta, mailEnviado });
