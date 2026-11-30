@@ -94,7 +94,11 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
   async function cargarBaseImporte(numero: string) {
     setImpErr(null); setImpBase(null); setImpPrevia(null);
     try {
-      const r = await fetch(`/api/ventas/nc-importe?numero=${encodeURIComponent(numero)}`);
+      // Va el CLIENTE de esta pantalla. Sin eso, cuando el mismo número de comprobante
+      // aparece en ventas de dos clientes —pasó el 30-nov-2026 con A-00002-00001055— el
+      // servidor tomaba el de la primera fila: la NC salía a nombre del otro, con los
+      // renglónes de los dos mezclados.
+      const r = await fetch(`/api/ventas/nc-importe?numero=${encodeURIComponent(numero)}&cliente=${encodeURIComponent(idControl)}`);
       const j = await r.json();
       if (!r.ok || !j.ok) { setImpErr(j?.error || 'No se pudo leer la factura.'); return; }
       setImpBase({ importe: j.importeFactura });
@@ -106,7 +110,7 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
     const n = Math.round(Number(valor) || 0);
     if (!impBase || !(n >= 0) || n >= impBase.importe) { setImpPrevia(null); return; }
     try {
-      const r = await fetch(`/api/ventas/nc-importe?numero=${encodeURIComponent(numero)}&importe_final=${n}`);
+      const r = await fetch(`/api/ventas/nc-importe?numero=${encodeURIComponent(numero)}&cliente=${encodeURIComponent(idControl)}&importe_final=${n}`);
       const j = await r.json();
       if (j?.previa?.ok) { setImpPrevia({ acreditar: j.previa.acreditar, porcentaje: j.previa.porcentaje }); setImpErr(null); }
       else { setImpPrevia(null); if (j?.previa?.error) setImpErr(j.previa.error); }
@@ -128,7 +132,7 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
     try {
       const r = await fetch('/api/ventas/nc-importe', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ numero, importe_final: n, motivo: impMotivo.trim() }),
+        body: JSON.stringify({ numero, importe_final: n, motivo: impMotivo.trim(), id_control: idControl }),
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || 'No se pudo emitir');

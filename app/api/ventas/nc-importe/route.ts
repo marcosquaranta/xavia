@@ -21,8 +21,15 @@ export async function GET(req: NextRequest) {
 
   const url = new URL(req.url);
   const numero = String(url.searchParams.get('numero') || '').trim();
-  const base = await lineasDeFactura(numero);
-  if (!base.ok) return NextResponse.json({ ok: false, error: base.error }, { status: 400 });
+  // `cliente` acota a uno, cuando el mismo número figura en ventas de varios.
+  const idControl = String(url.searchParams.get('cliente') || '').trim();
+  const base = await lineasDeFactura(numero, idControl || undefined);
+  if (!base.ok) {
+    return NextResponse.json(
+      { ok: false, error: base.error, clientesPosibles: base.clientesPosibles || null },
+      { status: 400 },
+    );
+  }
 
   // Con `importe_final` se devuelve además cómo quedaría la NC, para poder mostrarlo antes
   // de emitir. Es el mismo cálculo que hace el POST: si acá se repartiera distinto, la
@@ -53,12 +60,13 @@ export async function POST(req: NextRequest) {
   if (user.rol !== 'admin') return NextResponse.json({ error: 'Solo un administrador puede emitir notas de crédito.' }, { status: 403 });
 
   try {
-    const { numero, importe_final, motivo } = await req.json();
+    const { numero, importe_final, motivo, id_control } = await req.json();
     const r = await emitirNCPorImporte({
       numeroFactura: String(numero || ''),
       importeFinal: Number(importe_final),
       motivo: String(motivo || ''),
       usuario: user.email,
+      idControl: String(id_control || '').trim() || undefined,
     });
     if (!r.ok) return NextResponse.json({ error: r.error }, { status: 400 });
     return NextResponse.json(r);

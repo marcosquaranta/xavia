@@ -33,10 +33,16 @@ const num = (v: any) => { const n = Number(v); return isNaN(n) ? 0 : n; };
 // Las líneas reales de una factura: cada artículo con cantidad > 0 de cada venta, al
 // precio del cliente. Es la base del prorrateo, y sale del MISMO `precioFinal` que usa la
 // facturación: si acá se valorizara distinto, la NC no sería un porcentaje de la factura.
-export async function lineasDeFactura(numeroFactura: string): Promise<{
+export interface ClientePosible { id_control: string; nombre: string; total: number }
+
+// `idControl` acota las filas a UN cliente. Hace falta cuando el mismo número de
+// comprobante aparece en ventas de varios —ver abajo—: ahí no se adivina, lo elige el
+// que está emitiendo, y la NC sale con las líneas de ese cliente y de nadie más.
+export async function lineasDeFactura(numeroFactura: string, idControl?: string): Promise<{
   ok: boolean; error?: string;
   lineas: LineaFactura[]; total: number;
   cliente?: ClienteVenta; esA?: boolean;
+  clientesPosibles?: ClientePosible[];
 }> {
   const numero = String(numeroFactura || '').trim();
   if (!numero) return { ok: false, error: 'Falta el número de factura.', lineas: [], total: 0 };
@@ -68,26 +74,48 @@ export async function lineasDeFactura(numeroFactura: string): Promise<{
   // prorratear cualquier cosa. Acá no se adivina cuál de los dos es: se corta y se dice
   // qué pasó, porque lo que sale de acá es un comprobante fiscal.
   const idsEnLaFactura = [...new Set(filas.map((v) => String(v.id_control)))];
-  if (idsEnLaFactura.length > 1) {
-    const nombres = idsEnLaFactura
-      .map((id) => {
-        const c = clientes.find((x) => String(x.id_control) === id);
-        return c ? (c.nombre_display || c.nombre_xubio || id) : id;
-      })
-      .join(', ');
+  const nombreDe = (id: string) => {
+    const c = clientes.find((x) => String(x.id_control) === id);
+    return c ? (c.nombre_display || c.nombre_xubio || id) : id;
+  };
+
+  // Acá se acota, si vino elegido.
+  const elegido = String(idControl || '').trim();
+  const filasDelCliente = elegido ? filas.filter((v) => String(v.id_control) === elegido) : filas;
+  if (elegido && !filasDelCliente.length) {
+    return { ok: false, lineas: [], total: 0, error: `El comprobante ${numero} no tiene ventas del cliente ${elegido}.` };
+  }
+
+  if (!elegido && idsEnLaFactura.length > 1) {
+    // Se devuelven los candidatos con su total para que la pantalla pueda preguntar cuál
+    // es, en vez de dejar al que emite sin salida. Lo que no se hace nunca es elegir solo.
+    const posibles: ClientePosible[] = idsEnLaFactura.map((id) => {
+      const c = clientes.find((x) => String(x.id_control) === id);
+      const suyas = filas.filter((v) => String(v.id_control) === id);
+      let t = 0;
+      for (const v of suyas) {
+        for (const k of claves) {
+          const cant = num((v as any)[k]);
+          if (cant <= 0) continue;
+          const pr = c ? precioFinal(precios, String(v.id_control), v.sucursal, k, c) : 0;
+          t += cant * pr;
+        }
+      }
+      return { id_control: id, nombre: nombreDe(id), total: Math.round(t) };
+    });
     return {
-      ok: false, lineas: [], total: 0,
-      error: `El comprobante ${numero} figura en ventas de MÁS DE UN CLIENTE (${nombres}). `
-        + 'No se emite nada: la nota de crédito saldría a nombre de uno con renglón de todos. '
-        + 'Hay que corregir en la planilla qué ventas pertenecen de verdad a ese comprobante.',
+      ok: false, lineas: [], total: 0, clientesPosibles: posibles,
+      error: `El comprobante ${numero} figura en ventas de MÁS DE UN CLIENTE (${posibles.map((p) => p.nombre).join(', ')}). `
+        + 'Elegí de cuál es la nota de crédito: se emite con las líneas de ese cliente y de nadie más. '
+        + 'Después hay que corregir en la planilla qué ventas pertenecen de verdad a este comprobante.',
     };
   }
 
-  const cli = clientes.find((c) => String(c.id_control) === String(filas[0].id_control));
+  const cli = clientes.find((c) => String(c.id_control) === String(filasDelCliente[0].id_control));
   if (!cli) return { ok: false, error: 'No se encontró el cliente de esa factura.', lineas: [], total: 0 };
 
   const lineas: LineaFactura[] = [];
-  for (const v of filas) {
+  for (const v of filasDelCliente) {
     for (const k of claves) {
       const cant = num((v as any)[k]);
       if (cant <= 0) continue;
@@ -111,6 +139,8 @@ export async function emitirNCPorImporte(args: {
   importeACreditar?: number;
   motivo: string;
   usuario: string;
+  // Cuál de los clientes, cuando el número aparece en ventas de varios.
+  idControl?: string;
 }): Promise<ResultadoNC & { porcentaje?: number; importeOriginal?: number }> {
   const numeroFactura = String(args.numeroFactura || '').trim();
   const motivo = String(args.motivo || '').trim();
@@ -118,7 +148,7 @@ export async function emitirNCPorImporte(args: {
   // nadie va a poder justificar ante el cliente ni ante el contador.
   if (!motivo) return { ok: false, error: 'Escribí por qué se emite la nota de crédito.' };
 
-  const base = await lineasDeFactura(numeroFactura);
+  const base = await lineasDeFactura(numeroFactura, args.idControl);
   if (!base.ok || !base.cliente) return { ok: false, error: base.error || 'No se pudo leer la factura.' };
 
   const aCreditar = args.importeACreditar !== undefined

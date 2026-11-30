@@ -80,7 +80,10 @@ export default function AjustarFactura({
     const n = Math.round(Number(valor) || 0);
     if (!(n >= 0) || n >= Math.round(importeActual)) { setPrevia(null); return; }
     try {
-      const r = await fetch(`/api/ventas/nc-importe?numero=${encodeURIComponent(numero)}&importe_final=${n}`);
+      // Va el CLIENTE que esta pantalla está mirando. Sin esto, cuando el mismo número de
+      // comprobante aparece en ventas de dos clientes —pasó el 30-nov-2026— el servidor
+      // tomaba el de la primera fila y la NC salía a nombre del otro, con renglón de los dos.
+      const r = await fetch(`/api/ventas/nc-importe?numero=${encodeURIComponent(numero)}&cliente=${encodeURIComponent(idControl)}&importe_final=${n}`);
       const j = await r.json();
       setPrevia(j?.previa?.ok ? { acreditar: j.previa.acreditar, porcentaje: j.previa.porcentaje } : null);
       if (j?.previa && !j.previa.ok) setErr(j.previa.error);
@@ -105,7 +108,7 @@ export default function AjustarFactura({
     try {
       const r = await fetch('/api/ventas/nc-importe', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ numero, importe_final: nuevo, motivo: motivo.trim() }),
+        body: JSON.stringify({ numero, importe_final: nuevo, motivo: motivo.trim(), id_control: idControl }),
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || 'No se pudo emitir la nota de crédito');
