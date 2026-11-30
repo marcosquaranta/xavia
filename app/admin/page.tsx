@@ -9,6 +9,7 @@ export default async function AdminPage() {
   if (user.rol !== 'admin') redirect('/panel');
   const secciones = [
     { href: '/admin/naves', titulo: 'Naves y mesadas', desc: 'Configurar capacidades y ubicaciones' },
+    { href: '/admin/lotes-duplicados', titulo: 'Lotes con el mismo número', desc: 'Dos filas con el mismo número de lote: el lote no se puede operar hasta separarlas' },
     { href: '/admin/semillas', titulo: 'Semillas', desc: 'Stock de semillas y batches' },
     { href: '/admin/usuarios', titulo: 'Usuarios', desc: 'Gestionar accesos y roles' },
     { href: '/admin/clientes-venta', titulo: 'Clientes', desc: 'Facturación, precios y Xubio' },

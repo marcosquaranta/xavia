@@ -444,3 +444,48 @@ export async function readConfig(clave: string): Promise<string | number | null>
 export async function updateConfig(clave: string, valor: any): Promise<void> {
   await updateRow('Configuracion', 'clave', clave, { valor });
 }
+
+// ── Cambiar UNA celda de filas puntuales, verificando antes qué había ────────────────
+//
+// `updateRow` y `batchUpdateRows` ubican la fila por el valor de una columna clave. Eso no
+// sirve cuando el problema ES que la clave está repetida: justamente ahí hay que escribir
+// en una fila y no en la otra, y "la primera que matchea" es lo que rompió los lotes
+// duplicados (ver app/api/lotes/plan-duplicados).
+//
+// Acá la fila se nombra por su número, y antes de escribir se comprueba que contenga lo que
+// se espera. Si una sola no coincide —porque alguien ordenó u ordenó filas en el medio— no
+// se escribe NADA: media corrección aplicada sería peor que ninguna.
+export async function renombrarCeldas(
+  sheetName: string, columna: string,
+  cambios: { fila: number; de: string; a: string }[],
+): Promise<{ ok: boolean; error?: string; escritas: number }> {
+  if (!cambios.length) return { ok: true, escritas: 0 };
+  const sheets = getClient();
+  const rows = await readRaw(sheetName);
+  const headers = (rows[0] || []).map((h) => String(h));
+  const idx = headers.indexOf(columna);
+  if (idx === -1) return { ok: false, error: `No existe la columna ${columna} en ${sheetName}.`, escritas: 0 };
+
+  for (const c of cambios) {
+    const fila = rows[c.fila - 1];
+    if (!fila) return { ok: false, error: `${sheetName}: no existe la fila ${c.fila}.`, escritas: 0 };
+    const actual = String(fila[idx] ?? '').trim();
+    if (actual !== String(c.de).trim()) {
+      return {
+        ok: false, escritas: 0,
+        error: `${sheetName} fila ${c.fila}: esperaba "${c.de}" y dice "${actual}". `
+          + 'No se escribió nada. Volvé a pedir el plan: las filas se movieron.',
+      };
+    }
+  }
+
+  const letra = colLetter(idx + 1);
+  await sheets.spreadsheets.values.batchUpdate({
+    spreadsheetId: SHEET_ID,
+    requestBody: {
+      valueInputOption: 'USER_ENTERED',
+      data: cambios.map((c) => ({ range: `${sheetName}!${letra}${c.fila}`, values: [[c.a]] })),
+    },
+  });
+  return { ok: true, escritas: cambios.length };
+}
