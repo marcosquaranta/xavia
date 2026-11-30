@@ -1,4 +1,4 @@
-import { asegurarHoja, readSheet, updateRow, appendRowObj } from './sheets';
+import { asegurarHoja, asegurarColumna, readSheet, updateRow, appendRowObj } from './sheets';
 import { clasificar, xubioExponeCae, type PendienteCae } from './caeVerificacion';
 import { getComprobantes } from './xubio';
 
@@ -30,7 +30,7 @@ import { getComprobantes } from './xubio';
 // es peor que no pedir nada.
 
 export const HOJA_CAE = 'FacturasEmitidas';
-export const HEADERS_CAE = ['id_emision', 'fecha_emision', 'fecha_venta', 'cliente', 'numero', 'cae', 'avisado'];
+export const HEADERS_CAE = ['id_emision', 'fecha_emision', 'fecha_venta', 'cliente', 'numero', 'cae', 'avisado', 'mail_enviado'];
 
 export interface FacturaEmitida {
   id_emision: string;
@@ -40,16 +40,24 @@ export interface FacturaEmitida {
   numero: string;
   cae: string;           // vacío = Xubio no lo devolvió (lo normal en este plan)
   avisado: string;       // 'SI' cuando ya salió en un aviso
+  // A qué dirección se le mandó la factura al cliente, o vacío si todavía no salió.
+  //
+  // Hace falta un registro propio: el CAE se le puede preguntar a Xubio, pero si el mail
+  // salió o no, no. Y desde que las facturas A se autorizan solas al emitirse, el mail es
+  // justamente lo único que puede quedar a medias — o sea lo único que la red de
+  // seguridad tiene que poder encontrar.
+  mail_enviado: string;
 }
 
 // Registra las facturas recién emitidas. No tira error hacia afuera: si esto falla, la
 // venta ya se facturó igual y no tiene sentido romper la carga por el registro del aviso.
 export async function registrarEmitidas(
-  emitidas: { cliente: string; numero?: string; cae?: string; fechaVenta: string }[],
+  emitidas: { cliente: string; numero?: string; cae?: string; fechaVenta: string; mailEnviado?: string }[],
 ): Promise<void> {
   if (!emitidas.length) return;
   try {
     await asegurarHoja(HOJA_CAE, HEADERS_CAE);
+    await asegurarColumna(HOJA_CAE, 'mail_enviado');
     const ahora = new Date().toISOString();
     const previas = await readSheet<FacturaEmitida>(HOJA_CAE).catch(() => []);
     let seq = previas.reduce((acc, f) => Math.max(acc, parseInt(String(f.id_emision).replace(/\D/g, ''), 10) || 0), 0);
@@ -63,6 +71,7 @@ export async function registrarEmitidas(
         numero: e.numero || '',
         cae: e.cae || '',
         avisado: '',
+        mail_enviado: e.mailEnviado || '',
       });
     }
   } catch (err) {

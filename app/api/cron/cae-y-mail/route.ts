@@ -4,8 +4,10 @@ import { readSheet } from '@/lib/sheets';
 import type { ClienteVenta, ConfigItem } from '@/lib/types';
 import { getComprobantes, solicitarCae, enviarComprobantePorMail } from '@/lib/xubio';
 import { mailDelCliente } from '@/lib/remitos';
+import { registrarEmitidas } from '@/lib/caePendientes';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { destinatariosDe } from '@/lib/avisosConfig';
+import { HOJA_CAE, type FacturaEmitida } from '@/lib/caePendientes';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -61,10 +63,11 @@ export async function GET(req: NextRequest) {
     const hoy = fechaArgentinaHoy();
     const desde = new Date(Date.parse(`${hoy}T12:00:00Z`) - dias * 86400000).toISOString().slice(0, 10);
 
-    const [comps, clientes, config] = await Promise.all([
+    const [comps, clientes, config, emitidas] = await Promise.all([
       getComprobantes(desde, hoy),
       readSheet<ClienteVenta>('Clientes').catch(() => [] as ClienteVenta[]),
       readSheet<ConfigItem>('Configuracion').catch(() => [] as ConfigItem[]),
+      readSheet<FacturaEmitida>(HOJA_CAE).catch(() => [] as FacturaEmitida[]),
     ]);
 
     // La ficha del cliente, buscada por el nombre con el que se factura en Xubio: sin
@@ -75,11 +78,30 @@ export async function GET(req: NextRequest) {
     const porNombre = new Map(clientes.map((c) => [norm(String(c.nombre_xubio || c.nombre_display || '')), c]));
 
     const claveNum = (x: any) => String(x || '').replace(/[\s-]/g, '').replace(/0+(\d)/g, '$1').toUpperCase();
+
+    // ── Qué busca esta red de seguridad ─────────────────────────────────
+    //
+    // Ya no es quien hace el trabajo: el CAE y el mail salen al emitir (ver
+    // lib/facturacionEmitir.ts). Esto barre lo que quedó a medias por una falla puntual.
+    //
+    // Y mirar solo el CAE no alcanzaba — lo marcó Marcos. Las facturas A se autorizan solas
+    // al emitirse, así que lo único que puede quedar colgado es el MAIL, que es justo lo
+    // que un filtro por CAE no ve: la factura tiene CAE y la red de seguridad la saltea
+    // para siempre. Por eso se cruza contra el registro de envíos.
+    //
+    // Las B quedan afuera: su punto de venta no es electrónico, no llevan CAE y no se le
+    // mandan al cliente. Reintentarlas todos los días era un mail de error diario por algo
+    // que no hay que hacer.
+    const enviadas = new Set(
+      emitidas.filter((e) => String(e.mail_enviado || '').includes('@')).map((e) => claveNum(e.numero)),
+    );
+    const esA = (c: any) => /^A/i.test(String(c?.numeroDocumento || '').trim());
     const sinCae = (soloNumero
-      // Con un número puntual se agarra ese aunque YA tenga CAE: así se puede usar para
-      // (re)mandar una factura por mail sin esperar a que falte algo.
+      // Con un número puntual se agarra ese aunque ya esté todo hecho: así se puede usar
+      // para (re)mandar una factura por mail cuando alguien lo pide.
       ? comps.filter((c: any) => claveNum(c?.numeroDocumento) === claveNum(soloNumero))
-      : comps.filter((c: any) => !String(c?.cae || c?.CAE || '').trim()))
+      : comps.filter((c: any) => esA(c)
+        && (!String(c?.cae || c?.CAE || '').trim() || !enviadas.has(claveNum(c?.numeroDocumento)))))
       .sort((a: any, b: any) => String(a?.fecha).localeCompare(String(b?.fecha)))
       .slice(0, soloNumero ? 1 : TOPE);
     if (soloNumero && !sinCae.length) {
@@ -137,6 +159,11 @@ export async function GET(req: NextRequest) {
         errores.push(`${p.numero} (${p.cliente}): CAE OK pero el cliente no tiene mail cargado.`);
       }
 
+      // Queda anotado el envío: si no, esta misma red de seguridad vuelve a mandar la
+      // misma factura mañana, y al cliente le llega dos veces.
+      if (mail.ok && !mailA) {
+        await registrarEmitidas([{ cliente: p.cliente, numero: p.numero, cae: cae.cae, fechaVenta: p.fecha, mailEnviado: destino }]);
+      }
       hechos.push({ numero: p.numero, cliente: p.cliente, cae: cae.cae, mail: mail.ok ? destino : null, errorMail: mail.ok ? null : mail.error });
     }
 
