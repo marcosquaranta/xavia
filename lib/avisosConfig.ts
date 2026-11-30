@@ -121,7 +121,7 @@ export const AVISOS: AvisoConfigurable[] = [
   {
     clave: 'email_diferencias_entrega',
     titulo: 'Diferencias entre lo cargado y lo entregado (Juan Pablo)',
-    descripcion: 'Todos los dias a las 16, solo si hubo diferencias. Que recibio cada cliente contra lo que le habiamos cargado, valorizado, y que pedidos fijos quedaron viejos. Lo confirma el reparto desde el celular.',
+    descripcion: 'Todos los dias a las 14, solo si hubo diferencias. Que recibio cada cliente contra lo que le habiamos cargado, valorizado, y que pedidos fijos quedaron viejos. Lo confirma el reparto desde el celular.',
     porDefecto: ['juanpablosoroeta@gmail.com'],
   },
   {

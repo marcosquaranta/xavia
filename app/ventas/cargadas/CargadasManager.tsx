@@ -58,6 +58,43 @@ export default function CargadasManager({ dias }: { dias: { fecha: string; grupo
     setTrabajando('');
   }
 
+  // ── Facturar todo lo que espera, de un día ─────────────────────────────────────────
+  //
+  // Un día normal son cinco o seis clientes esperando, y apretar cinco botones y confirmar
+  // cinco veces termina en que se confirma sin leer. Es el mismo camino, sin `soloCliente`:
+  // el servidor factura las ventas de esa fecha que todavía no salieron, que son
+  // exactamente las que están en "Esperando el remito".
+  async function facturarTodoElDia(fecha: string, grupos: Grupo[]) {
+    const pend = grupos.filter((g) => g.estado === 'esperando');
+    if (!pend.length) return;
+    const total = pend.reduce((a, g) => a + g.total, 0);
+    const ok = window.confirm(
+      `Facturar ${pend.length} ${pend.length === 1 ? 'venta' : 'ventas'} del ${fecha} por ${fmt(total)}, sin esperar el remito.\n\n`
+      + pend.map((g) => `• ${g.cliente}${g.sucursal ? ` (${g.sucursal})` : ''} — ${fmt(g.total)}`).join('\n')
+      + '\n\nSe emiten en AFIP con las cantidades que se cargaron. Lo que después se entregue distinto necesita nota de crédito.\n\n'
+      + '¿Facturar todas?',
+    );
+    if (!ok) return;
+    setTrabajando(`dia:${fecha}`); setMsg(null);
+    try {
+      const r = await fetch('/api/ventas/cargar', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ fecha }),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j?.error || 'No se pudo facturar.');
+      const nEmit = (j.emitidas || []).length, errs = j.errores || [];
+      setMsg(errs.length
+        // Los errores con nombre y motivo: "3 con error" sin decir cuáles obliga a ir a
+        // buscarlos a otra pantalla que tampoco los guarda.
+        ? { t: 'err', s: `${nEmit} facturada(s). ${errs.length} con error:\n${errs.map((e: any) => `• ${e.cliente}: ${e.error}`).join('\n')}` }
+        : { t: 'ok', s: `✓ ${nEmit} factura(s) emitidas sin remito. Recargá para verlo.` });
+    } catch (e: any) {
+      setMsg({ t: 'err', s: e?.message || 'No se pudo facturar.' });
+    }
+    setTrabajando('');
+  }
+
   if (!dias.length) {
     return <p style={{ fontSize: '13.5px', color: '#6b7280' }}>No hay ventas cargadas en los últimos días.</p>;
   }
@@ -78,11 +115,23 @@ export default function CargadasManager({ dias }: { dias: { fecha: string; grupo
             <p className="card-title">
               {fmtDia(d.fecha)} · {d.grupos.length} {d.grupos.length === 1 ? 'venta' : 'ventas'}
             </p>
-            <p className="card-sub">
-              {esperando > 0 ? `${esperando} esperando el remito · ` : ''}
-              {sinRemito > 0 ? `${sinRemito} facturada(s) sin remito · ` : ''}
-              {fmt(d.grupos.reduce((a, g) => a + g.total, 0))}
-            </p>
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+              <p className="card-sub" style={{ flex: 1, minWidth: '200px' }}>
+                {esperando > 0 ? `${esperando} esperando el remito · ` : ''}
+                {sinRemito > 0 ? `${sinRemito} facturada(s) sin remito · ` : ''}
+                {fmt(d.grupos.reduce((a, g) => a + g.total, 0))}
+              </p>
+              {esperando > 0 && (
+                <button type="button" onClick={() => facturarTodoElDia(d.fecha, d.grupos)} disabled={!!trabajando}
+                  style={{
+                    background: '#111827', color: 'white', border: 'none', borderRadius: '7px',
+                    padding: '8px 14px', fontSize: '12.5px', fontWeight: 700, whiteSpace: 'nowrap',
+                    cursor: trabajando ? 'wait' : 'pointer',
+                  }}>
+                  {trabajando === `dia:${d.fecha}` ? 'Facturando…' : `Facturar ${esperando === 1 ? 'la' : `las ${esperando}`} sin remito`}
+                </button>
+              )}
+            </div>
             <div style={{ overflowX: 'auto', marginTop: '10px' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px', minWidth: '620px' }}>
                 <thead>

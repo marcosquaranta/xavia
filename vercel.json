@@ -2,7 +2,7 @@
   "crons": [
     {
       "path": "/api/cron/cierre-entregas",
-      "schedule": "0 19 * * *"
+      "schedule": "0 17 * * *"
     },
     {
       "path": "/api/reportes/semanal",

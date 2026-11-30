@@ -18,14 +18,14 @@ export const maxDuration = 60;
 
 const BASE = 'https://xavia-self.vercel.app';
 
-// ══ Las 16 h: se cierra el día ════════════════════════════════════════════════════════
+// ══ Las 14 h: se cierra el día ════════════════════════════════════════════════════════
 //
 // Dos cosas, en este orden:
 //
 //  1. Se factura todo lo que se cargó y nadie confirmó, con las cantidades que se cargaron.
 //     Esto es lo que hace que la herramienta no pueda romper nada: el día que el reparto no
 //     use el celular, la facturación del día sale igual, como salía antes de que esto
-//     existiera. El único costo es que esas facturas salen a las 16 y no a la mañana.
+//     existiera. El único costo es que esas facturas salen a las 14 y no a la mañana.
 //
 //  2. Sale el mail de diferencias.
 //
@@ -139,7 +139,7 @@ export async function GET(req: NextRequest) {
       <div style="font-family:system-ui,Arial,sans-serif;color:#111;max-width:720px">
         <h2 style="margin:0 0 4px;font-size:20px">Entregas del ${hoy} — ${recientes.length} ${recientes.length === 1 ? 'cliente recibió' : 'clientes recibieron'} algo distinto</h2>
         <p style="margin:0 0 16px;color:#6b7280;font-size:13px">
-          Lo que el reparto confirmó en las últimas 24 horas. ${autosHoy.length} ${autosHoy.length === 1 ? 'entrega se facturó sola' : 'entregas se facturaron solas'} a las 16 porque nadie las confirmó.
+          Lo que el reparto confirmó en las últimas 24 horas. ${autosHoy.length} ${autosHoy.length === 1 ? 'entrega se facturó sola' : 'entregas se facturaron solas'} a las 14 porque nadie las confirmó.
         </p>
 
         <div style="background:${totalPlata < 0 ? '#fef2f2' : '#f0fdf4'};border:1px solid ${totalPlata < 0 ? '#fecaca' : '#bbf7d0'};border-radius:8px;padding:13px 15px;margin-bottom:18px">

@@ -542,7 +542,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
         setResumenCarga(`OK — ${j.clientes} cliente(s) cargados
 ${resumenCarga(todasLineas, ARTS_UNIDAD)}
 
-Las facturas salen cuando el reparto confirme la entrega. Lo que nadie confirme se factura solo a las 16.`);
+Las facturas salen cuando el reparto confirme la entrega. Lo que nadie confirme se factura solo a las 14.`);
         setMsg(null);
         setCtds({});setEsts({});setCtdsKg({});ctdsKgLive.current={};setFc({});
         cargarVentasSemana();

@@ -26,7 +26,7 @@ export default function EsperandoReparto({ entregas }: { entregas: { cliente: st
         {n > 8 ? ` y ${n - 8} más` : ''}.
       </div>
       <div style={{ fontSize: '12px', color: '#a16207', marginTop: '6px' }}>
-        Si nadie las confirma, se facturan solas a las 16 con lo que se cargó.{' '}
+        Si nadie las confirma, se facturan solas a las 14 con lo que se cargó.{' '}
         <Link href="/reparto" style={{ color: '#92400e', fontWeight: 700 }}>Ver las entregas del día</Link>
       </div>
     </div>

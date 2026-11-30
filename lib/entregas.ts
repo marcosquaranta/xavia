@@ -5,7 +5,7 @@
 // terminaba en una nota de crédito.
 //
 // Ahora el que entrega confirma qué dejó, y recién ahí sale la factura. El que no se
-// confirma se factura igual a las 16 h con lo que se había cargado: la herramienta no puede
+// confirma se factura igual a las 14 h con lo que se había cargado: la herramienta no puede
 // frenar la facturación del día porque alguien no abrió el celular.
 //
 // Diseño completo y por qué de cada decisión: docs/validacion-de-entregas.md
@@ -31,7 +31,7 @@ export const HEADERS_ENTREGAS = [
   'validado_por', 'validado_en', 'lineas', 'cajones_devueltos', 'nota', 'comprobante',
 ];
 
-// 'validada' = alguien dijo qué se entregó. 'auto' = nadie dijo nada y se facturó a las 16
+// 'validada' = alguien dijo qué se entregó. 'auto' = nadie dijo nada y se facturó a las 14
 // con lo cargado. No es lo mismo y no se muestran juntas en ningún lado: "nadie confirmó"
 // no es "se entregó tal cual".
 export type EstadoEntrega = 'validada' | 'auto';
@@ -267,7 +267,7 @@ export function patronesPedidoViejo(entregas: Entrega[]): PatronPedidoViejo[] {
 
 // ── Las ventas que hay que facturar igual ────────────────────────────────────────────
 //
-// A las 16 h: todo lo que se cargó y nadie confirmó. Se factura con lo que se cargó, que es
+// A las 14 h: todo lo que se cargó y nadie confirmó. Se factura con lo que se cargó, que es
 // exactamente lo que pasaba antes de que esto existiera. La herramienta no puede frenar la
 // facturación del día porque alguien no abrió el celular.
 export function sinConfirmarAlCierre(
