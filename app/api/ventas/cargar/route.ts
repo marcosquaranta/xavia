@@ -66,7 +66,11 @@ export async function POST(req: NextRequest) {
         : yaExportadas === delDia.length
           ? `Las ${delDia.length} venta(s) de esa fecha ya se facturaron.`
           : 'Hay ventas cargadas en esa fecha pero todas están en cero: no hay mercadería que facturar.';
-      return NextResponse.json({ error: motivo }, { status: 400 });
+      // El ensayo sigue igual: lo que revisa es la FICHA de los clientes marcados —que
+      // existan en Xubio y tengan mail—, y eso no depende de que haya una venta cargada.
+      // Cortar acá obligaba a cargar una venta de verdad para poder probar la
+      // configuración, que es justo lo que el ensayo viene a evitar.
+      if (!(soloCargar && ensayo)) return NextResponse.json({ error: motivo }, { status: 400 });
     }
 
     // ── Lo que se va a facturar tiene que ser lo que se revisó ──────────────────────
@@ -159,7 +163,11 @@ export async function POST(req: NextRequest) {
         const norm = (x: string) => String(x || '').trim().toUpperCase()
           .normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ');
         const nombresXubio = new Set(enXubio.map((c: any) => norm(c?.nombre)));
-        const detalle = Array.from(new Set(aCargar.map((v) => String(v.id_control)))).map((id) => {
+        // Los clientes de la venta MÁS todos los marcados, aunque hoy no tengan nada
+        // cargado: la pregunta que contesta el ensayo es si la ficha está bien, y esa se
+        // puede contestar un domingo a la tarde sin una venta de por medio.
+        const ids = Array.from(new Set([...aCargar.map((v) => String(v.id_control)), ...alCargar]));
+        const detalle = ids.map((id) => {
           const c = fichas.find((x) => String(x.id_control) === id);
           const m = mailDelCliente(c);
           const marcado = alCargar.has(id);
