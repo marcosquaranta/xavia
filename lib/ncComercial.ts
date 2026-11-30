@@ -57,6 +57,32 @@ export async function lineasDeFactura(numeroFactura: string): Promise<{
     };
   }
 
+  // ── Una factura es de UN cliente ───────────────────────────────────
+  //
+  // Esto se filtraba SOLO por número de comprobante y después tomaba el cliente de la
+  // primera fila. El 30-nov-2026 Marcos pidió una NC del 20% para La Gallega y la app le
+  // armó una nota a MARIA ANTONELLA RUGGIERI con renglón de los dos clientes mezclados:
+  // en la hoja había ventas de dos clientes distintos con el mismo número en `exportado`.
+  //
+  // Mientras exista una sola fila mal escrita en la planilla, prorratear "la factura" es
+  // prorratear cualquier cosa. Acá no se adivina cuál de los dos es: se corta y se dice
+  // qué pasó, porque lo que sale de acá es un comprobante fiscal.
+  const idsEnLaFactura = [...new Set(filas.map((v) => String(v.id_control)))];
+  if (idsEnLaFactura.length > 1) {
+    const nombres = idsEnLaFactura
+      .map((id) => {
+        const c = clientes.find((x) => String(x.id_control) === id);
+        return c ? (c.nombre_display || c.nombre_xubio || id) : id;
+      })
+      .join(', ');
+    return {
+      ok: false, lineas: [], total: 0,
+      error: `El comprobante ${numero} figura en ventas de MÁS DE UN CLIENTE (${nombres}). `
+        + 'No se emite nada: la nota de crédito saldría a nombre de uno con renglón de todos. '
+        + 'Hay que corregir en la planilla qué ventas pertenecen de verdad a ese comprobante.',
+    };
+  }
+
   const cli = clientes.find((c) => String(c.id_control) === String(filas[0].id_control));
   if (!cli) return { ok: false, error: 'No se encontró el cliente de esa factura.', lineas: [], total: 0 };
 

@@ -113,6 +113,21 @@ export async function emitirNCDeFactura(args: {
 
   const primera = porVenta.values().next().value as VentaDia | undefined;
   if (!primera) return { ok: false, error: 'No se encontraron las ventas de esa factura.' };
+
+  // ── Todas las líneas tienen que ser del MISMO cliente ─────────────────────
+  //
+  // El cliente de la NC salía de la PRIMERA línea y nadie miraba el resto. Si en la hoja
+  // hay ventas de dos clientes con el mismo número en `exportado` —pasó el 30-nov-2026,
+  // ver lib/ncComercial.ts— la nota sale a nombre de uno acreditando ventas de otro.
+  const idsDeLasLineas = [...new Set([...porVenta.values()].map((v) => String(v.id_control)))];
+  if (idsDeLasLineas.length > 1) {
+    return {
+      ok: false,
+      error: `Las líneas elegidas son de MÁS DE UN CLIENTE (códigos ${idsDeLasLineas.join(', ')}). `
+        + 'No se emite nada: la nota de crédito saldría a nombre de uno acreditando ventas de otro.',
+    };
+  }
+
   const cli = clientes.find((c) => String(c.id_control) === String(primera.id_control));
   if (!cli) return { ok: false, error: 'No se encontró el cliente de esa factura.' };
 
@@ -249,6 +264,21 @@ export async function emitirNCPorCorreccion(args: {
 
   const primera = porVenta.values().next().value as VentaDia | undefined;
   if (!primera) return { ok: false, error: 'No se encontraron las ventas de esa factura.' };
+
+  // ── Todas las líneas tienen que ser del MISMO cliente ─────────────────────
+  //
+  // El cliente de la NC salía de la PRIMERA línea y nadie miraba el resto. Si en la hoja
+  // hay ventas de dos clientes con el mismo número en `exportado` —pasó el 30-nov-2026,
+  // ver lib/ncComercial.ts— la nota sale a nombre de uno acreditando ventas de otro.
+  const idsDeLasLineas = [...new Set([...porVenta.values()].map((v) => String(v.id_control)))];
+  if (idsDeLasLineas.length > 1) {
+    return {
+      ok: false,
+      error: `Las líneas elegidas son de MÁS DE UN CLIENTE (códigos ${idsDeLasLineas.join(', ')}). `
+        + 'No se emite nada: la nota de crédito saldría a nombre de uno acreditando ventas de otro.',
+    };
+  }
+
   const cli = clientes.find((c) => String(c.id_control) === String(primera.id_control));
   if (!cli) return { ok: false, error: 'No se encontró el cliente de esa factura.' };
 
