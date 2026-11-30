@@ -182,7 +182,7 @@ export async function GET(req: NextRequest) {
           saldada a mano. Es el mismo criterio de la pantalla de Cobranzas, así que los números coinciden.
           Las notas de crédito ya están descontadas.
           <br>Tocá el nombre de un cliente para abrir su cuenta corriente y mandarle el recordatorio de pago desde ahí.
-          <br>Llega el ${DIAS_DEL_MES.join(' y el ')} de cada mes.
+          <br>Llega todos los ${NOMBRE_DIA}s a la noche.
         </p>
 
         <p style="margin:18px 0 0">
