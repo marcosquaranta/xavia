@@ -7,7 +7,9 @@ import { avisarEntregasNuevas } from '@/lib/avisoCobroEntrega';
 import type { VentaDia, ClienteVenta } from '@/lib/types';
 import { clavesDeVenta, tieneCantidad } from '@/lib/clavesVenta';
 import { verificarEnXubio, facturadoAntes } from '@/lib/acuseFacturacion';
-import { getComprobantes } from '@/lib/xubio';
+import { getComprobantes, getClientesXubio } from '@/lib/xubio';
+import { mailDelCliente } from '@/lib/remitos';
+import { destinatariosDe } from '@/lib/avisosConfig';
 import { LABELS_LARGOS } from '@/lib/articulos';
 import { leerArticulosExtra } from '@/lib/articulosVenta';
 
@@ -34,7 +36,8 @@ export async function POST(req: NextRequest) {
     // factura sale cuando el reparto confirma el remito (ver /reparto). Se queda con toda
     // la verificación de `esperado` —que es la que ataja una fila de otro cliente o una
     // cantidad que no se guardó— y no emite nada.
-    const { fecha, esperado, soloCliente, permitirDuplicados, soloCargar } = await req.json();
+    // `ensayo`: con soloCargar, dice qué se facturaría al cargar y no emite nada.
+    const { fecha, esperado, soloCliente, permitirDuplicados, soloCargar, ensayo } = await req.json();
     if (!fecha) return NextResponse.json({ error: 'fecha requerida' }, { status: 400 });
 
     const ventas = await leerVentasConIdsUnicos();
@@ -134,12 +137,54 @@ export async function POST(req: NextRequest) {
       //
       // Se marca por cliente en Admin → Clientes de venta, columna `factura_al_cargar`.
       // Sin la marca, nadie se factura acá: el botón dice "Cargar" y eso hace.
+      const fichas = await readSheet<ClienteVenta>('Clientes').catch(() => [] as ClienteVenta[]);
       const alCargar = new Set(
-        (await readSheet<ClienteVenta>('Clientes').catch(() => [] as ClienteVenta[]))
+        fichas
           .filter((c) => String((c as any).factura_al_cargar || '').trim().toUpperCase() === 'SI')
           .map((c) => String(c.id_control)),
       );
       const paraFacturar = aCargar.filter((v) => alCargar.has(String(v.id_control)));
+
+      // ── Ensayo: qué pasaría, sin emitir nada ─────────────────────────────
+      //
+      // Facturarle a La Gallega para ver si anda no es una prueba: es una factura en AFIP
+      // que después hay que anular. Esto revisa, sin tocar nada, las tres cosas que pueden
+      // fallar y que no se ven hasta el momento de emitir: que la marca esté puesta, que
+      // el cliente exista en Xubio con ese nombre, y que tenga una dirección de mail.
+      //
+      // Lo que ya está probado y no hace falta repetir es emitir + CAE + mail: se probó el
+      // 30-nov-2026 con A-00002-00001056.
+      if (ensayo) {
+        const enXubio = await getClientesXubio().catch(() => [] as any[]);
+        const norm = (x: string) => String(x || '').trim().toUpperCase()
+          .normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ');
+        const nombresXubio = new Set(enXubio.map((c: any) => norm(c?.nombre)));
+        const detalle = Array.from(new Set(aCargar.map((v) => String(v.id_control)))).map((id) => {
+          const c = fichas.find((x) => String(x.id_control) === id);
+          const m = mailDelCliente(c);
+          const marcado = alCargar.has(id);
+          const nombreXubio = String(c?.nombre_xubio || c?.nombre_display || '');
+          return {
+            cliente: c ? (c.nombre_display || c.nombre_xubio || id) : id,
+            seFacturaAlCargar: marcado,
+            // Lo que importa solo si está marcado: al resto se le factura por otro camino.
+            estaEnXubio: marcado ? nombresXubio.has(norm(nombreXubio)) : null,
+            mailDestino: marcado ? (m.email || null) : null,
+            mailDe: marcado ? m.de : null,
+            lineas: aCargar.filter((v) => String(v.id_control) === id).length,
+          };
+        });
+        const marcados = detalle.filter((d) => d.seFacturaAlCargar);
+        return NextResponse.json({
+          ok: true, ensayo: true, fecha,
+          seFacturarianAhora: marcados.length,
+          problemas: [
+            ...marcados.filter((d) => !d.estaEnXubio).map((d) => `${d.cliente}: no se encontró en Xubio con ese nombre, la factura fallaría.`),
+            ...marcados.filter((d) => !d.mailDestino).map((d) => `${d.cliente}: no tiene mail cargado, se facturaría pero no se le enviaría.`),
+          ],
+          detalle,
+        });
+      }
       let emitidasYa: any[] = [];
       let erroresYa: any[] = [];
       if (paraFacturar.length) {
@@ -158,6 +203,65 @@ export async function POST(req: NextRequest) {
         } catch (e: any) {
           console.error('[ventas/cargar] al facturar los de factura_al_cargar:', e);
           erroresYa = [{ cliente: ids.join(', '), error: e?.message || 'excepción al emitir' }];
+        }
+      }
+
+      // ── El aviso ─────────────────────────────────────────────────────────────────
+      //
+      // Esta es la única factura que sale sin que nadie la mire: se carga la venta de noche
+      // y el comprobante se va solo, con CAE y mail al cliente. Si algo sale mal —el
+      // importe, el cliente, la dirección— no hay ningún momento en el que alguien se
+      // entere, salvo que el cliente llame.
+      //
+      // Por eso el aviso sale SIEMPRE que se facture acá, y también cuando falla: es el
+      // único punto de control que tiene este camino.
+      if ((emitidasYa.length || erroresYa.length) && process.env.RESEND_API_KEY) {
+        try {
+          const config = await readSheet<any>('Configuracion').catch(() => []);
+          const para = destinatariosDe('email_factura_al_cargar', config);
+          const plata = (n: any) => '$' + Math.round(Number(n) || 0).toLocaleString('es-AR');
+          const filas = emitidasYa.map((e: any) => '<tr>'
+            + `<td style="padding:7px 10px;border-bottom:1px solid #f0f0f0"><strong>${e.cliente}</strong></td>`
+            + `<td style="padding:7px 10px;border-bottom:1px solid #f0f0f0;font-family:monospace">${e.numero || '—'}</td>`
+            + `<td style="padding:7px 10px;border-bottom:1px solid #f0f0f0;text-align:right;font-weight:700">${plata(e.total)}</td>`
+            + `<td style="padding:7px 10px;border-bottom:1px solid #f0f0f0;color:${e.mailEnviado ? '#166534' : '#b45309'}">${e.mailEnviado || 'no se envió'}</td>`
+            + '</tr>').join('');
+          const tabla = emitidasYa.length
+            ? '<table style="border-collapse:collapse;width:100%;font-size:13px;margin-bottom:14px">'
+              + '<thead><tr style="background:#f5f5f5">'
+              + '<th style="padding:6px 10px;text-align:left">Cliente</th>'
+              + '<th style="padding:6px 10px;text-align:left">Comprobante</th>'
+              + '<th style="padding:6px 10px;text-align:right">Importe</th>'
+              + '<th style="padding:6px 10px;text-align:left">Enviada a</th>'
+              + `</tr></thead><tbody>${filas}</tbody></table>`
+            : '';
+          const fallas = erroresYa.length
+            ? '<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:12px 14px">'
+              + '<div style="font-size:14px;font-weight:800;color:#b91c1c;margin-bottom:6px">No se pudo facturar</div>'
+              + '<ul style="margin:0;padding-left:18px;font-size:12.5px;color:#7f1d1d;line-height:1.6">'
+              + erroresYa.map((e: any) => `<li>${e.cliente}: ${e.error}</li>`).join('')
+              + '</ul><div style="font-size:12px;color:#7f1d1d;margin-top:8px">'
+              + 'La venta quedó cargada. Se puede facturar a mano desde Ventas cargadas.</div></div>'
+            : '';
+          await fetch('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              from: 'Xavia App <ventas@xavia.com.ar>',
+              to: para,
+              subject: erroresYa.length
+                ? `⚠ No se pudo facturar al cargar — ${fecha}`
+                : `Factura enviada al cargar: ${emitidasYa.map((e: any) => e.cliente).join(', ')} — ${fecha}`,
+              html: '<div style="font-family:system-ui,Arial,sans-serif;color:#111;max-width:620px">'
+                + `<h2 style="margin:0 0 4px;font-size:18px">Facturado al cargar la venta — ${fecha}</h2>`
+                + '<p style="margin:0 0 14px;color:#6b7280;font-size:13px">'
+                + 'Estos clientes se facturan sin esperar el remito, con el CAE y el mail al cliente en el momento.</p>'
+                + tabla + fallas + '</div>',
+            }),
+          });
+        } catch (e) {
+          // El aviso no puede tumbar la carga: la factura ya salió.
+          console.error('[ventas/cargar] no se pudo avisar de la factura al cargar:', e);
         }
       }
 

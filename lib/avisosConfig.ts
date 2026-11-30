@@ -125,6 +125,12 @@ export const AVISOS: AvisoConfigurable[] = [
     porDefecto: ['juanpablosoroeta@gmail.com'],
   },
   {
+    clave: 'email_factura_al_cargar',
+    titulo: 'Facturas que salen al cargar la venta (La Gallega)',
+    descripcion: 'En el momento en que pasa. Los clientes marcados se facturan al cargar la venta, sin esperar el remito, con el CAE y el mail al cliente al instante. Es la unica factura que sale sin que nadie la mire, asi que el aviso sale siempre: cuando se emite y cuando falla.',
+    porDefecto: ['marcos.quaranta@gmail.com'],
+  },
+  {
     clave: 'email_cobro_automatico',
     titulo: 'Cobros que se registran solos',
     descripcion: 'En el momento en que pasa. Cuando llega un aviso de pago y las facturas que nombra suman exactamente lo que declara, la app registra la cobranza en Xubio sola y avisa al instante, con el detalle y el link para anularla.',
