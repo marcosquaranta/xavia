@@ -28,7 +28,12 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
 // precios distintos en la misma factura.
 export const claveLineaPrecio = (key: string, sucursal?: string) => `${key}||${String(sucursal || '')}`;
 
-export function lineasPorPrecio(lineas: LineaFactura[], nuevos: PrecioNuevo[]): ResultadoCredito {
+// `factor` es el IVA de las facturas A. Los precios de `lineas` vienen como viajaron al
+// facturar —con IVA incluido para las A— y los que se escriben en pantalla van SIN IVA,
+// que es como se habla de un precio (pedido de Marcos, 1-dic-2026). La conversión se hace
+// acá, en un solo lugar, para que la previa y la emisión no puedan discrepar.
+export function lineasPorPrecio(lineas: LineaFactura[], nuevos: PrecioNuevo[], factor = 1): ResultadoCredito {
+  const f = Number(factor) > 0 ? Number(factor) : 1;
   const validas = (lineas || []).filter((l) => (Number(l.cantidad) || 0) > 0 && (Number(l.precio) || 0) > 0);
   if (!validas.length) {
     return { ok: false, error: 'La factura no tiene líneas con cantidad y precio.', lineas: [], importe: 0, porcentaje: 0 };
@@ -39,7 +44,7 @@ export function lineasPorPrecio(lineas: LineaFactura[], nuevos: PrecioNuevo[]): 
   for (const n of nuevos || []) {
     const p = Number(n?.precio);
     if (!n?.key || !Number.isFinite(p) || p < 0) continue;
-    pedidos.set(claveLineaPrecio(n.key, n.sucursal), r2(p));
+    pedidos.set(claveLineaPrecio(n.key, n.sucursal), r2(p * f));
   }
   if (!pedidos.size) {
     return { ok: false, error: 'No pusiste ningún precio nuevo.', lineas: [], importe: 0, porcentaje: 0 };
@@ -58,7 +63,7 @@ export function lineasPorPrecio(lineas: LineaFactura[], nuevos: PrecioNuevo[]): 
       return {
         ok: false, lineas: [], importe: 0, porcentaje: 0,
         error: `El precio nuevo de ${l.key}${l.sucursal ? ` (${l.sucursal})` : ''} es MAYOR que el facturado `
-          + `($${viejo.toLocaleString('es-AR')}). Una nota de crédito solo puede bajar lo que se cobra; `
+          + `($${r2(viejo / f).toLocaleString('es-AR')} sin IVA). Una nota de crédito solo puede bajar lo que se cobra; `
           + 'si hay que cobrar más, va otra factura.',
       };
     }
@@ -88,11 +93,15 @@ export interface RenglonPrecio {
   importe: number;
 }
 
-export function renglonesDeFactura(lineas: LineaFactura[]): RenglonPrecio[] {
+// El precio sale SIN IVA, que es como se habla de un precio y como se escribe el nuevo.
+// Para las A `factor` es 1.105: con lo que viajó a Xubio ya adentro, habría que leer
+// "$1.326" donde todos dicen "$1.200".
+export function renglonesDeFactura(lineas: LineaFactura[], factor = 1): RenglonPrecio[] {
+  const f = Number(factor) > 0 ? Number(factor) : 1;
   const mapa = new Map<string, RenglonPrecio>();
   for (const l of lineas || []) {
     const cantidad = Number(l.cantidad) || 0;
-    const precio = r2(Number(l.precio) || 0);
+    const precio = r2((Number(l.precio) || 0) / f);
     if (cantidad <= 0 || precio <= 0) continue;
     const k = claveLineaPrecio(l.key, l.sucursal);
     const ya = mapa.get(k);

@@ -191,7 +191,7 @@ function getPrecio(precios: PrecioVenta[], id_control: string, sucursal: string,
 // Precio final que cobra el cliente (IVA incluido). En Factura A el precio cargado en
 // la planilla es neto (se le suma 10,5% de IVA); en Factura B el precio cargado ya es
 // el final, no se le suma nada.
-const IVA_FACTURA_A = 1.105;
+export const IVA_FACTURA_A = 1.105;
 export function precioFinal(precios: PrecioVenta[], id_control: string, sucursal: string, key: string, cliente?: ClienteVenta): number {
   const base = getPrecio(precios, id_control, sucursal, key, cliente?.sucursales);
   return cliente?.tipo_factura === 'A' ? base * IVA_FACTURA_A : base;

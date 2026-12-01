@@ -18,7 +18,7 @@
 
 import { appendRowObj, asegurarHoja, asegurarColumnas, readSheet, updateRow } from './sheets';
 import { emitirNotaCredito, getClientesXubio, matchClienteXubio } from './xubio';
-import { precioFinal } from './estadisticasVentas';
+import { precioFinal, IVA_FACTURA_A } from './estadisticasVentas';
 import { completarComprobante } from './completarComprobante';
 import { PRODUCTO_XUBIO } from './articulos';
 import { claveComprobante } from './comprobantes';
@@ -27,6 +27,7 @@ import { HOJA_AJUSTES, type AjusteFactura } from './ajusteFactura';
 import { HOJA_NOTAS, HEADERS_NOTAS, avisarNotaCredito, type ResultadoNC } from './notaCredito';
 import { lineasParaCredito, totalDe, type LineaFactura, type ResultadoCredito } from './ncPorImporte';
 import { lineasPorPrecio, type PrecioNuevo } from './ncPorPrecio';
+import { preciosDeFactura } from './preciosDeFactura';
 import { clavesDeVenta } from './clavesVenta';
 import type { VentaDia, PrecioVenta, ClienteVenta } from './types';
 
@@ -45,6 +46,10 @@ export async function lineasDeFactura(numeroFactura: string, idControl?: string)
   lineas: LineaFactura[]; total: number;
   cliente?: ClienteVenta; esA?: boolean;
   clientesPosibles?: ClientePosible[];
+  // Si los precios salieron de la factura emitida (lo correcto) o quedó alguno del
+  // catálogo de hoy, y qué decir en pantalla cuando pasa.
+  preciosReales?: boolean;
+  avisoPrecios?: string;
 }> {
   const numero = String(numeroFactura || '').trim();
   if (!numero) return { ok: false, error: 'Falta el número de factura.', lineas: [], total: 0 };
@@ -130,7 +135,34 @@ export async function lineasDeFactura(numeroFactura: string, idControl?: string)
     return { ok: false, error: 'La factura no tiene ninguna línea con cantidad y precio.', lineas: [], total: 0 };
   }
 
-  return { ok: true, lineas, total: totalDe(lineas), cliente: cli, esA: /^A/i.test(numero) };
+  // ── El precio es el de la factura, no el del catálogo ─────────────────────────────
+  //
+  // Arriba se valorizó con la tabla de Precios, que guarda UN precio por cliente y
+  // sucursal: el de hoy. Marcos lo vio el 1-dic-2026 — las cinco facturas de Rosental de
+  // un mismo mes aparecían todas al mismo precio, y habían salido a precios distintos.
+  //
+  // El precio verdadero está en la factura, que es un comprobante fiscal. Se lee de Xubio
+  // y pisa al del catálogo renglón por renglón. Lo que no se pueda atar queda con el precio
+  // del catálogo y se avisa: adivinarlo sería emitir una NC por el importe equivocado.
+  const reales = await preciosDeFactura(numero);
+  let sinAtar = 0;
+  if (reales.ok) {
+    for (const l of lineas) {
+      const p = reales.porClave.get(`${l.key}||${l.sucursal || ''}`) ?? reales.porKey.get(l.key);
+      if (p && p > 0) l.precio = p;
+      else sinAtar++;
+    }
+  }
+  const avisoPrecios = !reales.ok
+    ? `No se pudo leer con qué precio salió esta factura (${reales.error}). Los precios de abajo son los del catálogo de hoy, que pueden no ser los que se facturaron.`
+    : sinAtar > 0
+      ? `${sinAtar} ${sinAtar === 1 ? 'renglón quedó' : 'renglones quedaron'} con el precio del catálogo de hoy: no se encontró el renglón equivalente en la factura de Xubio.`
+      : '';
+
+  return {
+    ok: true, lineas, total: totalDe(lineas), cliente: cli, esA: /^A/i.test(numero),
+    preciosReales: reales.ok && sinAtar === 0, avisoPrecios,
+  };
 }
 
 export async function emitirNCPorImporte(args: {
@@ -166,7 +198,9 @@ export async function emitirNCPorImporte(args: {
   const porPrecio = !!args.preciosNuevos?.length;
   let rep: ResultadoCredito;
   if (porPrecio) {
-    rep = lineasPorPrecio(base.lineas, args.preciosNuevos || []);
+    // Los precios nuevos llegan SIN IVA, como se escriben en pantalla. El factor es el
+    // mismo que usa la previa; si acá fuera otro, se mostraría una cosa y se emitiría otra.
+    rep = lineasPorPrecio(base.lineas, args.preciosNuevos || [], base.esA ? IVA_FACTURA_A : 1);
   } else {
     const aCreditar = args.importeACreditar !== undefined
       ? Math.round((Number(args.importeACreditar) || 0) * 100) / 100

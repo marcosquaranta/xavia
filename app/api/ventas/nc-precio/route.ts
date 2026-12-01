@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
 import { lineasDeFactura, emitirNCPorImporte } from '@/lib/ncComercial';
 import { lineasPorPrecio, renglonesDeFactura, type PrecioNuevo } from '@/lib/ncPorPrecio';
+import { IVA_FACTURA_A } from '@/lib/estadisticasVentas';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -54,10 +55,15 @@ export async function GET(req: NextRequest) {
 
   // La previa sale del MISMO cálculo que el POST. Si acá se calculara distinto, la pantalla
   // mostraría una cosa y se emitiría otra.
+  // Los precios se miran y se escriben SIN IVA. Lo que viajó a Xubio en una factura A lo
+  // lleva adentro, así que para mostrarlo y para volver hay que dividir y multiplicar por
+  // el mismo número — y eso pasa en lib/ncPorPrecio, no acá.
+  const factor = base.esA ? IVA_FACTURA_A : 1;
+
   const pedidos = preciosDe(url.searchParams.get('precios'));
   let previa = null as any;
   if (pedidos.length) {
-    const rep = lineasPorPrecio(base.lineas, pedidos);
+    const rep = lineasPorPrecio(base.lineas, pedidos, factor);
     previa = rep.ok
       ? { ok: true, acreditar: rep.importe, porcentaje: rep.porcentaje, renglones: rep.lineas.length }
       : { ok: false, error: rep.error };
@@ -68,7 +74,13 @@ export async function GET(req: NextRequest) {
     numero,
     importeFactura: Math.round(base.total),
     cliente: base.cliente?.nombre_display || base.cliente?.nombre_xubio || '',
-    renglones: renglonesDeFactura(base.lineas),
+    esA: !!base.esA,
+    ivaFactor: factor,
+    // De dónde salieron los precios: de la factura emitida, o del catálogo de hoy porque no
+    // se pudo leer. Es lo primero que hay que saber antes de acreditar plata.
+    preciosReales: !!base.preciosReales,
+    avisoPrecios: base.avisoPrecios || '',
+    renglones: renglonesDeFactura(base.lineas, factor),
     previa,
   });
 }

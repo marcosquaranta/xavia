@@ -98,7 +98,7 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
 
   // ── NC por precio ──
   type RenglonPrecio = { key: string; sucursal: string; cantidad: number; precio: number; importe: number };
-  const [preBase, setPreBase] = useState<{ importe: number; renglones: RenglonPrecio[] } | null>(null);
+  const [preBase, setPreBase] = useState<{ importe: number; renglones: RenglonPrecio[]; iva: number; esA: boolean; preciosReales: boolean; avisoPrecios: string } | null>(null);
   // Lo que se escribe, indexado igual que en el servidor: artículo + sucursal. El mismo
   // producto puede estar facturado a dos precios si va a dos sucursales.
   const [preNuevos, setPreNuevos] = useState<Record<string, string>>({});
@@ -125,7 +125,11 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
       const r = await fetch(`/api/ventas/nc-precio?numero=${encodeURIComponent(numero)}&cliente=${encodeURIComponent(idControl)}`);
       const j = await r.json();
       if (!r.ok || !j.ok) { setPreErr(j?.error || 'No se pudo leer la factura.'); return; }
-      setPreBase({ importe: j.importeFactura, renglones: j.renglones || [] });
+      setPreBase({
+        importe: j.importeFactura, renglones: j.renglones || [],
+        iva: Number(j.ivaFactor) || 1, esA: !!j.esA,
+        preciosReales: !!j.preciosReales, avisoPrecios: String(j.avisoPrecios || ''),
+      });
     } catch { setPreErr('No se pudo leer la factura.'); }
   }
 
@@ -559,18 +563,31 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
             <>
               <p style={{ margin: '0 0 8px', fontSize: '12px', color: '#6b7280' }}>
                 La factura <strong style={{ fontFamily: 'ui-monospace, monospace', color: '#111827' }}>{numeroFactura}</strong> vale{' '}
-                <strong style={{ color: '#111827' }}>${preBase.importe.toLocaleString('es-AR')}</strong>.
-                Dejá en blanco lo que se cobra como está.
+                <strong style={{ color: '#111827' }}>${preBase.importe.toLocaleString('es-AR')}</strong>{preBase.esA ? ' con IVA' : ''}.
+                Los precios van <strong>sin IVA</strong>. Dejá en blanco lo que se cobra como está.
               </p>
+              {/* De dónde salieron los precios. El catálogo guarda UN precio por cliente —el
+                  de hoy— así que las cinco facturas de un mismo mes se veían todas al mismo
+                  precio. Ahora salen de la factura; cuando no se puede, hay que saberlo
+                  ANTES de acreditar plata, no después. */}
+              {preBase.avisoPrecios ? (
+                <p style={{ margin: '0 0 8px', fontSize: '11.5px', color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '6px', padding: '7px 9px', lineHeight: 1.5 }}>
+                  ⚠ {preBase.avisoPrecios}
+                </p>
+              ) : (
+                <p style={{ margin: '0 0 8px', fontSize: '11px', color: '#9ca3af' }}>
+                  Los precios son los de esta factura, leídos del comprobante en Xubio.
+                </p>
+              )}
               <div style={{ overflowX: 'auto' }}>
                 <table style={{ borderCollapse: 'collapse', fontSize: '12.5px', width: '100%' }}>
                   <thead>
                     <tr style={{ background: '#f9fafb', color: '#6b7280' }}>
                       <th style={{ textAlign: 'left', padding: '6px 10px' }}>Artículo</th>
                       <th style={{ textAlign: 'right', padding: '6px 10px' }}>Cantidad</th>
-                      <th style={{ textAlign: 'right', padding: '6px 10px' }}>Precio facturado</th>
-                      <th style={{ textAlign: 'right', padding: '6px 10px' }}>Precio nuevo</th>
-                      <th style={{ textAlign: 'right', padding: '6px 10px' }}>Se acredita</th>
+                      <th style={{ textAlign: 'right', padding: '6px 10px' }}>Precio facturado<br /><span style={{ fontWeight: 400, fontSize: '10px' }}>sin IVA</span></th>
+                      <th style={{ textAlign: 'right', padding: '6px 10px' }}>Precio nuevo<br /><span style={{ fontWeight: 400, fontSize: '10px' }}>sin IVA</span></th>
+                      <th style={{ textAlign: 'right', padding: '6px 10px' }}>Se acredita{preBase.esA && <><br /><span style={{ fontWeight: 400, fontSize: '10px' }}>con IVA</span></>}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -612,7 +629,7 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
                               }} />
                           </td>
                           <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 700, color: baja ? '#b91c1c' : '#d1d5db' }}>
-                            {baja ? `$${Math.round(r.cantidad * (r.precio - n)).toLocaleString('es-AR')}` : '—'}
+                            {baja ? `$${Math.round(r.cantidad * (r.precio - n) * preBase.iva).toLocaleString('es-AR')}` : '—'}
                           </td>
                         </tr>
                       );
