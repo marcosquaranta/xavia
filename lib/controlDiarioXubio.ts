@@ -47,6 +47,10 @@ export interface FilaControlDiario {
   //
   // Decir cuál de las dos es convierte un aviso que no se puede accionar en uno que sí.
   ventaSinNumero?: { fecha: string; cliente: string; dias: number };
+  // Solo en las faltantes: una factura que Xubio SÍ tiene, del mismo cliente, que la app
+  // no reconoce. Casi siempre es la misma entrega facturada con otro número. Es una pista
+  // para quien lee, no una conclusión del control.
+  huerfanaDelMismoCliente?: { numero: string; fecha: string; importe: number };
   // La fecha con la que el comprobante quedo en Xubio, cuando no es la de la venta.
   fechaEnXubio?: string;
 }
@@ -209,6 +213,26 @@ export function controlDiario(
     });
   }
 
+  // ── Atar las dos listas ───────────────────────────────────────────────────────────
+  //
+  // Pedido de Marcos (1-dic-2026): cuando una factura figura como faltante y abajo aparece
+  // una huérfana del MISMO cliente, lo más probable es que sean la misma entrega facturada
+  // con otro número —se reintentó, o se cargó a mano en Xubio— y el mail obligaba a
+  // deducirlo cruzando las dos tablas a ojo.
+  //
+  // Es una pista, no una conclusión: se dice "puede ser" y se muestran los datos para que
+  // decida quien lee. Afirmarlo sería tapar una factura que de verdad falta.
+  for (const f of faltantes) {
+    const candidata = soloEnXubio.find((h) => mismoCliente(h.cliente, f.cliente));
+    if (candidata) {
+      f.huerfanaDelMismoCliente = {
+        numero: candidata.numero,
+        fecha: candidata.fechaEmision,
+        importe: candidata.importeXubio || 0,
+      };
+    }
+  }
+
   const orden = (a: FilaControlDiario, b: FilaControlDiario) => b.diasDesdeEmision - a.diasDesdeEmision;
   faltantes.sort(orden); demoradas.sort(orden); soloEnXubio.sort(orden);
 
@@ -250,6 +274,15 @@ const DIAS_CERCA = 400;
 
 const normNombre = (x: any) => String(x || '')
   .toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+
+// Dos nombres que son el mismo cliente escrito distinto. De un lado viene la raz\u00f3n social
+// de Xubio y del otro lo que qued\u00f3 en la venta \u2014"DEPOSITO LA ESPERANZA S.A." contra "La
+// Esperanza Funes"\u2014 as\u00ed que uno contiene al otro mucho m\u00e1s seguido de lo que son iguales.
+export function mismoCliente(a: any, b: any): boolean {
+  const x = normNombre(a), y = normNombre(b);
+  if (!x || !y) return false;
+  return x === y || x.includes(y) || y.includes(x);
+}
 
 function ventaSinNumeroCerca(
   ventas: { cliente: string; fecha: string; exportado: string }[],

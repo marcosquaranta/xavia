@@ -5,6 +5,7 @@ import { HOJA_CAE, type FacturaEmitida } from '@/lib/caePendientes';
 import { controlDiario, DIAS_VENTANA_CONTROL, DIAS_GRACIA_XUBIO } from '@/lib/controlDiarioXubio';
 import { destinatariosDe } from '@/lib/avisosConfig';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
+import { claveComprobante } from '@/lib/comprobantes';
 import type { VentaDia } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -25,8 +26,42 @@ const BASE = 'https://xavia-self.vercel.app';
 // sería mandar un mail por día hasta que nadie lo abra.
 export async function GET(req: NextRequest) {
   const soloVer = req.nextUrl.searchParams.get('ver') === '1';
+  // ── Buscar UN número en Xubio, sin ventana ────────────────────────────────────────
+  //
+  // El 1-dic-2026 el control dio por faltantes dos facturas que, según Marcos, están en
+  // Xubio. Con el mail solo no se puede saber si el problema es que no están, que están
+  // con otra fecha, o que la lectura de Xubio no las trajo. Esto contesta eso: dice si el
+  // número aparece, con qué fecha, qué importe y cuántos comprobantes se leyeron.
+  const buscar = String(req.nextUrl.searchParams.get('numero') || '').trim();
+  const diasBuscar = Math.min(400, Math.max(1, Number(req.nextUrl.searchParams.get('dias')) || 90));
   try {
     const hoy = fechaArgentinaHoy();
+
+    if (buscar) {
+      const desde = new Date(Date.parse(`${hoy}T12:00:00Z`) - diasBuscar * 86_400_000).toISOString().slice(0, 10);
+      const comps = await getComprobantes(desde, hoy).catch(() => null);
+      if (comps === null) return NextResponse.json({ ok: false, error: 'No se pudo leer Xubio.' }, { status: 502 });
+      const k = claveComprobante(buscar);
+      const encontrados = comps.filter((c: any) => claveComprobante(c?.numeroDocumento) === k);
+      const fechas = comps.map((c: any) => String(c?.fecha || '').slice(0, 10)).filter(Boolean).sort();
+      return NextResponse.json({
+        ok: true,
+        buscado: buscar, desde, hasta: hoy,
+        comprobantesLeidos: comps.length,
+        // Si el rango leído no llega hasta hoy, la lectura se cortó y eso explicaría todo.
+        rangoLeido: { primera: fechas[0] || null, ultima: fechas[fechas.length - 1] || null },
+        encontrado: encontrados.length > 0,
+        detalle: encontrados.map((c: any) => ({
+          numero: String(c?.numeroDocumento || ''),
+          fecha: String(c?.fecha || '').slice(0, 10),
+          tipo: Number(c?.tipo) || 0,
+          importe: Math.round(Number(c?.importetotal) || 0),
+          cliente: String(c?.cliente?.nombre || ''),
+          transaccionid: Number(c?.transaccionid) || 0,
+        })),
+      });
+    }
+
     // La ventana de Xubio es más ancha que la del control: una factura emitida hace 7 días
     // puede tener fecha de comprobante anterior (ver fechaDeFactura), y buscarla solo en la
     // ventana del control la daría por perdida estando.
@@ -99,6 +134,13 @@ export async function GET(req: NextRequest) {
             f.ventaSinNumero
               ? `<div style="font-size:11px;color:#6b7280">hay una venta cargada del ${fmtDia(f.ventaSinNumero.fecha)} sin número de factura${f.ventaSinNumero.dias > 7 ? ` (${f.ventaSinNumero.dias} días antes)` : ''}</div>`
               : ''
+          }${
+            // La pista que antes había que deducir cruzando las dos tablas a ojo: Xubio
+            // tiene una factura de este mismo cliente que la app no reconoce. Casi siempre
+            // es la misma entrega con otro número.
+            f.huerfanaDelMismoCliente
+              ? `<div style="font-size:11px;color:#1d4ed8">puede ser la misma que ${f.huerfanaDelMismoCliente.numero} del ${fmtDia(f.huerfanaDelMismoCliente.fecha)}${f.huerfanaDelMismoCliente.importe ? ` (${fmt$(f.huerfanaDelMismoCliente.importe)})` : ''}, que está en Xubio y la app no tiene</div>`
+              : ''
           }</td>
           <td style="padding:5px 8px;border-bottom:1px solid #f3f4f6;color:#6b7280">${fmtDia(f.fechaEmision)}</td>
           <td style="padding:5px 8px;border-bottom:1px solid #f3f4f6;text-align:right;font-weight:700;color:${color}">
@@ -116,7 +158,7 @@ export async function GET(req: NextRequest) {
         </p>
 
         ${tabla('Emitidas y Xubio no las tiene', '#991b1b',
-          `La app las dio por emitidas hace más de ${DIAS_GRACIA_XUBIO} día y Xubio no las devuelve. Si no aparecen, hay mercadería entregada y sin facturar.`,
+          `La app las dio por emitidas hace más de ${DIAS_GRACIA_XUBIO} día y Xubio no las devuelve en los últimos ${DIAS_VENTANA_CONTROL + 14} días. Si no aparecen, hay mercadería entregada y sin facturar. Si estás viendo alguna en Xubio, puede estar con una fecha fuera de ese rango: <a href="${BASE}/api/cron/control-xubio?numero=A-00002-00000000&amp;dias=120" style="color:#1d4ed8">buscala por número</a> cambiando el número en el enlace.`,
           r.faltantes)}
 
         ${tabla('En Xubio y la app no las tiene', '#1d4ed8',
