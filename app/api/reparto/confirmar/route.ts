@@ -4,7 +4,7 @@ import { readSheet, batchUpdateRows, appendRowObj, asegurarHoja, asegurarColumna
 import { leerVentasConIdsUnicos } from '@/lib/ventasIds';
 import type { ClienteVenta } from '@/lib/types';
 import { clavesDeVenta } from '@/lib/clavesVenta';
-import { entregasDelDia, claveEntrega, nuevoIdEntrega, diferenciasDe, soloDia, type LineaEntrega, type Entrega } from '@/lib/entregas';
+import { entregasDelDia, claveEntrega, nuevoIdEntrega, diferenciasDe, soloDia, esMotivo, type LineaEntrega, type Entrega, type MotivoEntrega } from '@/lib/entregas';
 import { leerEntregas, guardarEntrega, marcarComprobante } from '@/lib/entregasServer';
 import { emitirPendientes } from '@/lib/facturacionEmitir';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
@@ -53,6 +53,9 @@ export async function POST(req: NextRequest) {
     const nota = String(body?.nota || '').slice(0, 300);
     const cajonesDevueltos = Math.max(0, Math.round(Number(body?.cajones_devueltos) || 0));
     const cajonesDejados = Math.max(0, Math.round(Number(body?.cajones_dejados) || 0));
+    // Por qué se entregó de menos. Solo los de la lista: cualquier otra cosa se descarta en
+    // vez de guardarse, para que el motivo siga sirviendo para contar.
+    const motivo = esMotivo(body?.motivo) ? (String(body.motivo) as MotivoEntrega) : '';
     if (!fecha || !idControl) return NextResponse.json({ error: 'Faltan datos de la entrega.' }, { status: 400 });
 
     const hoy = fechaArgentinaHoy();
@@ -102,6 +105,7 @@ export async function POST(req: NextRequest) {
       id_entrega: nuevoIdEntrega(fecha),
       fecha, id_control: idControl, sucursal,
       estado: 'validada',
+      motivo,
       validado_por: user.email,
       validado_en: new Date().toISOString(),
       lineas,
@@ -159,6 +163,17 @@ export async function POST(req: NextRequest) {
       });
     }
 
+    // ── El pedido rechazado entero ────────────────────────────────────────────────
+    //
+    // Si no quedó nada, no hay factura que hacer: una factura sin renglones Xubio la
+    // rechaza, y marcar la venta PENDIENTE la dejaría dando vueltas para siempre en la
+    // cola de facturación, apareciendo como "sin facturar" todos los días.
+    //
+    // Las cantidades igual se escriben en cero: lo que se entregó es cero, y el stock, el
+    // resultado y la deuda del cliente tienen que decir eso. La venta queda sin número de
+    // factura porque no hubo factura, que es exactamente lo que pasó.
+    const nadaEntregado = lineas.every((l) => (Number(l.entregado) || 0) <= 0);
+
     // 3. La venta pasa a decir lo que se entregó. A partir de acá, todo lo que lee ventas
     //    —estadísticas, cámara, cobranzas, el reporte— ve la realidad y no el pedido.
     const porVenta = new Map<string, Record<string, any>>();
@@ -172,9 +187,16 @@ export async function POST(req: NextRequest) {
     const updates = [...porVenta.entries()].map(([idVenta, upd]) => ({
       keyValue: idVenta,
       fila: filaDe(filasVenta.get(idVenta)),
-      updates: { ...upd, exportado: 'PENDIENTE' },
+      updates: { ...upd, exportado: nadaEntregado ? '' : 'PENDIENTE' },
     }));
     if (updates.length) await batchUpdateRows('Ventas', 'id_venta', updates);
+
+    if (nadaEntregado) {
+      return NextResponse.json({
+        ok: true, estado: 'rechazada', comprobante: '', motivo,
+        diferencias: diferenciasDe(lineas),
+      });
+    }
 
     // 4. Y recién ahora la factura, con lo que se entregó.
     const r = await emitirPendientes(null, { pares: [{ id_control: idControl, fecha }] });

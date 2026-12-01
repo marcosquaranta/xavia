@@ -114,7 +114,18 @@ export async function preciosDeFactura(numero: string, dias = 120): Promise<Prec
     if (!bean) return VACIO(`No se pudo leer ${n} en Xubio.`);
     const lineas = preciosDeBean(bean);
     if (!lineas.length) {
-      return VACIO(`La factura ${n} no tiene renglones que se puedan atar a un artículo nuestro.`);
+      // Qué trae el comprobante, dicho con nombres: sin esto, "no se pudo atar" no deja
+      // nada para hacer. Si los nombres no son los nuestros, hay un producto renombrado en
+      // Xubio; si la lista sale vacía, el renglón viene en otra parte del comprobante.
+      const items = Array.isArray(bean?.transaccionProductoItems) ? bean.transaccionProductoItems : [];
+      const vistos = items.map((it: any) => String(it?.producto?.nombre || it?.producto?.codigo || '?')).filter(Boolean);
+      const claves = Object.keys(bean || {}).filter((k) => /item/i.test(k));
+      return VACIO(
+        `La factura ${n} no tiene renglones que se puedan atar a un artículo nuestro`
+        + (vistos.length ? `: los productos dicen ${[...new Set(vistos)].join(', ')}` : '')
+        + (!items.length ? ` (el comprobante no trajo renglones${claves.length ? `; trae ${claves.join(', ')}` : ''})` : '')
+        + '.',
+      );
     }
     return indexar(lineas);
   } catch (e: any) {

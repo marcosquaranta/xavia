@@ -1,5 +1,6 @@
 'use client';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { MOTIVOS_ENTREGA, type MotivoEntrega } from '@/lib/entregas';
 
 // ══ Reparto: confirmar qué se entregó ═════════════════════════════════════════════════
 //
@@ -18,6 +19,7 @@ interface Entrega {
   lineas: Linea[]; yaFacturada: boolean; comprobante: string;
   estado: 'sin_confirmar' | 'validada' | 'auto';
   validado_por: string; validado_en: string; cajones_dejados: number; cajones_devueltos: number; cajonesAfuera: number;
+  motivo: MotivoEntrega | ''; nota: string;
 }
 
 const LS_PENDIENTES = 'reparto_pendientes_v1';
@@ -48,6 +50,9 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
   const [borrador, setBorrador] = useState<Record<string, number>>({});
   const [cajones, setCajones] = useState(0);
   const [dejados, setDejados] = useState(0);
+  // Por que se entrego menos de lo cargado. Se pregunta solo cuando hay diferencia: si no
+  // la hay, no hay nada que explicar y un campo mas es una traba.
+  const [motivo, setMotivo] = useState<MotivoEntrega | ''>('');
   const [envios, setEnvios] = useState<Record<string, Envio>>({});
   const [exito, setExito] = useState<{ clave: string; cliente: string; comprobante: string; diferencias: number } | null>(null);
 
@@ -114,6 +119,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
     setBorrador(Object.fromEntries(e.lineas.map((l) => [`${l.id_venta}||${l.key}`, l.entregado])));
     setCajones(e.cajones_devueltos || 0);
     setDejados(e.cajones_dejados || 0);
+    setMotivo(e.motivo || '');
     setAbierta(e.clave);
     setExito(null);
   };
@@ -125,7 +131,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
     }));
     const payload = {
       fecha: e.fecha, id_control: e.id_control, sucursal: e.sucursal,
-      lineas, cajones_dejados: dejados, cajones_devueltos: cajones, nota: '',
+      lineas, cajones_dejados: dejados, cajones_devueltos: cajones, motivo, nota: '',
     };
     // Primero al celular, después al servidor. Si el orden fuera al revés, una entrega
     // confirmada sin señal se perdería sin que nadie se entere.
@@ -134,7 +140,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
     const difs = lineas.filter((l, i) => l.entregado !== e.lineas[i].pedido).length;
     setExito({ clave: e.clave, cliente: e.cliente, comprobante: '', diferencias: difs });
     setEntregas((prev) => prev.map((x) => x.clave === e.clave
-      ? { ...x, estado: 'validada', validado_por: nombre, validado_en: new Date().toISOString(), cajones_dejados: dejados, cajones_devueltos: cajones, lineas: x.lineas.map((l, i) => ({ ...l, entregado: lineas[i].entregado })) }
+      ? { ...x, estado: 'validada', validado_por: nombre, validado_en: new Date().toISOString(), cajones_dejados: dejados, cajones_devueltos: cajones, motivo, lineas: x.lineas.map((l, i) => ({ ...l, entregado: lineas[i].entregado })) }
       : x));
     const j = await enviar(e.clave, payload);
     if (j) setExito({ clave: e.clave, cliente: e.cliente, comprobante: j.comprobante || '', diferencias: difs });

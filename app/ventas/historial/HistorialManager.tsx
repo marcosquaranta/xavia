@@ -133,6 +133,13 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
     } catch { setPreErr('No se pudo leer la factura.'); }
   }
 
+  // La previa la calcula el servidor, con el mismo código que emite. Se pide al salir del
+  // campo y no en cada tecla: cada llamada lee la factura en Xubio, y en cada tecla eso
+  // tardaba tanto que la respuesta no llegaba nunca.
+  //
+  // Lo que NO hace es habilitar el botón: cuando esta llamada falla —Xubio lento, la hoja
+  // pasada de consultas— el botón quedaba apagado para siempre sin decir por qué, que es
+  // justo lo que le pasó a Marcos. La previa es información, no un permiso.
   async function previaPrecio(numero: string, precios: { key: string; sucursal: string; precio: number }[]) {
     if (!precios.length) { setPrePrevia(null); setPreErr(null); return; }
     try {
@@ -140,8 +147,20 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
       const r = await fetch(`/api/ventas/nc-precio?numero=${encodeURIComponent(numero)}&cliente=${encodeURIComponent(idControl)}&precios=${q}`);
       const j = await r.json();
       if (j?.previa?.ok) { setPrePrevia({ acreditar: j.previa.acreditar, porcentaje: j.previa.porcentaje, renglones: j.previa.renglones }); setPreErr(null); }
-      else { setPrePrevia(null); setPreErr(j?.previa?.error || null); }
+      else { setPrePrevia(null); setPreErr(j?.previa?.error || j?.error || null); }
     } catch { setPrePrevia(null); }
+  }
+
+  // Lo que se va a acreditar según la pantalla. Es el mismo número que muestra cada fila,
+  // y sirve para el cartel de confirmación cuando la previa del servidor no llegó.
+  function acreditarEnPantalla(): number {
+    if (!preBase) return 0;
+    let t = 0;
+    for (const r of preBase.renglones) {
+      const n = Number(String(preNuevos[claveRen(r)] ?? '').trim());
+      if (Number.isFinite(n) && n < r.precio) t += r.cantidad * (r.precio - n) * preBase.iva;
+    }
+    return Math.round(t);
   }
 
   async function emitirNCPrecio(numero: string) {
@@ -151,8 +170,8 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
     const fmt = (x: number) => '$' + Math.round(x).toLocaleString('es-AR');
     if (!window.confirm(
       `Se va a emitir una NOTA DE CRÉDITO en Xubio sobre ${numero}.\n\n`
-      + precios.map((p) => `• ${p.key}${p.sucursal ? ` (${p.sucursal})` : ''} → ${fmt(p.precio)}`).join('\n')
-      + `\n\nSe acreditan ${prePrevia ? fmt(prePrevia.acreditar) : '—'}.\n\n`
+      + precios.map((p) => `• ${p.key}${p.sucursal ? ` (${p.sucursal})` : ''} → ${fmt(p.precio)} sin IVA`).join('\n')
+      + `\n\nSe acreditan ${fmt(prePrevia ? prePrevia.acreditar : acreditarEnPantalla())}.\n\n`
       + 'Se emite en AFIP y no se deshace. ¿Confirmás?')) return;
     setEmitiendo(true); setPreErr(null);
     try {
@@ -608,20 +627,8 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
                           <td style={{ padding: '6px 10px', textAlign: 'right', color: '#6b7280' }}>${r.precio.toLocaleString('es-AR')}</td>
                           <td style={{ padding: '6px 10px', textAlign: 'right' }}>
                             <input type="number" value={txt} disabled={emitiendo}
-                              onChange={(e) => {
-                                const v = e.target.value;
-                                setPreNuevos((p) => {
-                                  const siguiente = { ...p, [k]: v };
-                                  // La previa se calcula con lo que va a quedar, no con lo
-                                  // que había: en React el estado todavía no cambió acá.
-                                  const precios = (preBase?.renglones || [])
-                                    .map((x) => ({ r: x, t: String(siguiente[claveRen(x)] ?? '').trim() }))
-                                    .filter((x) => x.t !== '' && Number.isFinite(Number(x.t)) && Number(x.t) !== x.r.precio)
-                                    .map((x) => ({ key: x.r.key, sucursal: x.r.sucursal, precio: Number(x.t) }));
-                                  previaPrecio(numeroFactura, precios);
-                                  return siguiente;
-                                });
-                              }}
+                              onChange={(e) => setPreNuevos((p) => ({ ...p, [k]: e.target.value }))}
+                              onBlur={() => previaPrecio(numeroFactura, preciosCambiados())}
                               placeholder={String(r.precio)}
                               style={{
                                 width: '110px', fontSize: '13px', padding: '5px 7px', textAlign: 'right',
@@ -641,25 +648,34 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
                 onChange={(e) => setPreMotivo(e.target.value)}
                 placeholder="¿Por qué? (ej: precio pactado de la rúcula)"
                 style={{ marginTop: '9px', width: '100%', fontSize: '13px', padding: '6px 8px', border: '1px solid #d1d5db', borderRadius: '6px' }} />
-              {prePrevia && (
-                <p style={{ margin: '8px 0 0', fontSize: '12px', color: '#b91c1c', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '6px', padding: '8px 10px', lineHeight: 1.5 }}>
-                  Se acreditan <strong>${prePrevia.acreditar.toLocaleString('es-AR')}</strong> — el <strong>{prePrevia.porcentaje}%</strong> de la factura,
-                  en {prePrevia.renglones} {prePrevia.renglones === 1 ? 'renglón' : 'renglones'}.
-                  La NC lleva solo los artículos cuyo precio bajó, con las mismas cantidades y por la diferencia:
-                  las cantidades de la venta no se tocan y el resto de la factura se cobra como está.
-                </p>
-              )}
-              {preErr && <p style={{ margin: '7px 0 0', fontSize: '12px', color: '#dc2626', fontWeight: 600 }}>⚠ {preErr}</p>}
-              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginTop: '9px' }}>
-                <button onClick={() => emitirNCPrecio(numeroFactura)} disabled={emitiendo || !prePrevia} className="btn"
-                  style={{ fontSize: '12px', padding: '6px 14px', background: prePrevia ? '#b91c1c' : '#e5e7eb', color: prePrevia ? 'white' : '#9ca3af' }}>
-                  {emitiendo ? 'Emitiendo…' : 'Emitir nota de crédito'}
-                </button>
-                <button onClick={onCerrar} className="btn secondary" style={{ fontSize: '12px', padding: '6px 14px' }} disabled={emitiendo}>Cerrar</button>
-                <span style={{ fontSize: '11px', color: '#9ca3af' }}>
-                  Es un comprobante fiscal: una vez emitido no se deshace desde la app.
-                </span>
-              </div>
+              {(() => {
+                const listo = preciosCambiados().length > 0 && !!preMotivo.trim();
+                const total = prePrevia ? prePrevia.acreditar : acreditarEnPantalla();
+                return (
+                  <>
+                    {total > 0 && (
+                      <p style={{ margin: '8px 0 0', fontSize: '12px', color: '#b91c1c', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '6px', padding: '8px 10px', lineHeight: 1.5 }}>
+                        Se acreditan <strong>${total.toLocaleString('es-AR')}</strong>
+                        {prePrevia ? <> — el <strong>{prePrevia.porcentaje}%</strong> de la factura, en {prePrevia.renglones} {prePrevia.renglones === 1 ? 'renglón' : 'renglones'}</> : ''}.
+                        La NC lleva solo los artículos cuyo precio bajó, con las mismas cantidades y por la diferencia:
+                        las cantidades de la venta no se tocan y el resto de la factura se cobra como está.
+                      </p>
+                    )}
+                    {preErr && <p style={{ margin: '7px 0 0', fontSize: '12px', color: '#dc2626', fontWeight: 600 }}>⚠ {preErr}</p>}
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginTop: '9px' }}>
+                      <button onClick={() => emitirNCPrecio(numeroFactura)} disabled={emitiendo || !listo} className="btn"
+                        title={listo ? '' : 'Poné al menos un precio más bajo y escribí por qué'}
+                        style={{ fontSize: '12px', padding: '6px 14px', background: listo ? '#b91c1c' : '#e5e7eb', color: listo ? 'white' : '#9ca3af' }}>
+                        {emitiendo ? 'Emitiendo…' : 'Emitir nota de crédito'}
+                      </button>
+                      <button onClick={onCerrar} className="btn secondary" style={{ fontSize: '12px', padding: '6px 14px' }} disabled={emitiendo}>Cerrar</button>
+                      <span style={{ fontSize: '11px', color: '#9ca3af' }}>
+                        Es un comprobante fiscal: una vez emitido no se deshace desde la app.
+                      </span>
+                    </div>
+                  </>
+                );
+              })()}
             </>
           )}
         </div>

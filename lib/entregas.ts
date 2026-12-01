@@ -28,13 +28,32 @@ import { nombreClienteVisible } from './clientes';
 export const HOJA_ENTREGAS = 'Entregas';
 export const HEADERS_ENTREGAS = [
   'id_entrega', 'fecha', 'id_control', 'sucursal', 'estado',
-  'validado_por', 'validado_en', 'lineas', 'cajones_dejados', 'cajones_devueltos', 'nota', 'comprobante',
+  'validado_por', 'validado_en', 'lineas', 'cajones_dejados', 'cajones_devueltos', 'motivo', 'nota', 'comprobante',
 ];
 
 // 'validada' = alguien dijo qué se entregó. 'auto' = nadie dijo nada y se facturó a las 14
 // con lo cargado. No es lo mismo y no se muestran juntas en ningún lado: "nadie confirmó"
 // no es "se entregó tal cual".
 export type EstadoEntrega = 'validada' | 'auto';
+
+// ── Por que el cliente no se llevo lo que se habia cargado ───────────────────────────
+//
+// Pedido de Marcos (1-dic-2026). Hasta ahora una entrega podia quedar en cero y nadie
+// sabia si fue porque el cliente rechazo la mercaderia, porque no habia, o porque el
+// repartidor se equivoco. Las tres cosas piden cosas distintas: la primera es un problema
+// de calidad, la segunda de produccion y la tercera no es nada.
+//
+// Lista corta y cerrada, con 'otro' como salida. Escribir el motivo a mano, de pie y con
+// el camion al lado, no pasa nunca.
+export const MOTIVOS_ENTREGA = [
+  { key: 'mal_estado', label: 'Mal estado' },
+  { key: 'sin_disponibilidad', label: 'Sin disponibilidad' },
+  { key: 'otro', label: 'Otro' },
+] as const;
+export type MotivoEntrega = typeof MOTIVOS_ENTREGA[number]['key'];
+export const esMotivo = (x: any): x is MotivoEntrega => MOTIVOS_ENTREGA.some((m) => m.key === String(x));
+export const etiquetaMotivo = (x: any): string =>
+  MOTIVOS_ENTREGA.find((m) => m.key === String(x))?.label || '';
 
 export interface LineaEntrega {
   // Vacío solo cuando el repartidor agrega algo que no estaba en la lista del día.
@@ -58,6 +77,9 @@ export interface Entrega {
   // dejaban se cargaban despues a mano desde Cajones, o no se cargaban.
   cajones_dejados: number;
   cajones_devueltos: number;
+  // Por que se entrego menos de lo cargado, o nada. Lo elige el repartidor de una lista
+  // corta: escribirlo a mano, de pie y con el camion al lado, no pasa nunca.
+  motivo: MotivoEntrega | '';
   nota: string;
   comprobante: string;    // la factura que salió de esta entrega, cuando ya salió
 }
@@ -98,6 +120,7 @@ export function parseEntrega(row: any): Entrega {
     lineas,
     cajones_dejados: num(row?.cajones_dejados),
     cajones_devueltos: num(row?.cajones_devueltos),
+    motivo: esMotivo(row?.motivo) ? (String(row?.motivo) as MotivoEntrega) : '',
     nota: String(row?.nota || ''),
     comprobante: String(row?.comprobante || ''),
   };
@@ -126,6 +149,8 @@ export interface EntregaDelDia {
   validado_en: string;
   cajones_dejados: number;
   cajones_devueltos: number;
+  motivo: MotivoEntrega | '';
+  nota: string;
 }
 
 export function entregasDelDia(
@@ -161,6 +186,8 @@ export function entregasDelDia(
         estado: ya ? ya.estado : 'sin_confirmar',
         validado_por: ya?.validado_por || '',
         validado_en: ya?.validado_en || '',
+        motivo: ya?.motivo || '',
+        nota: ya?.nota || '',
         cajones_dejados: ya?.cajones_dejados || 0,
         cajones_devueltos: ya?.cajones_devueltos || 0,
       });
