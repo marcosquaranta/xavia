@@ -90,7 +90,6 @@ export async function GET(req: NextRequest) {
     // diferencia más", es un cliente que se quedó sin mercadería.
     const rechazos = enVentana.filter((e) =>
       e.lineas.some((l) => l.pedido > 0) && e.lineas.every((l) => (Number(l.entregado) || 0) <= 0));
-    const conCajones = enVentana.filter((e) => (e.cajones_dejados || 0) > 0 || (e.cajones_devueltos || 0) > 0);
 
     const nombreDe = new Map(clientes.map((c) => [String(c.id_control), nombreClienteVisible(c)]));
     const clientePorId = new Map(clientes.map((c) => [String(c.id_control), c]));
@@ -218,27 +217,6 @@ export async function GET(req: NextRequest) {
             <a href="${BASE}/admin/pedidos-fijos" style="color:#92400e;font-weight:700">Abrir pedidos fijos</a>
           </div>
         </div>` : ''}
-
-        ${conCajones.length ? `
-        <p style="margin:18px 0 4px;font-size:14px;font-weight:800;color:#374151">Cajones</p>
-        <table style="border-collapse:collapse;width:100%;font-size:12.5px;margin-bottom:18px">
-          <thead><tr style="background:#f9fafb;color:#6b7280">
-            <th style="padding:6px 9px;text-align:left">Cliente</th>
-            <th style="padding:6px 9px;text-align:right">Dejados</th>
-            <th style="padding:6px 9px;text-align:right">Devueltos</th>
-            <th style="padding:6px 9px;text-align:right">Neto</th>
-          </tr></thead>
-          <tbody>${conCajones.map((e) => {
-            const d = e.cajones_dejados || 0, v = e.cajones_devueltos || 0;
-            return `<tr>
-              <td style="padding:7px 9px;border-bottom:1px solid #f3f4f6">${nombreDe.get(e.id_control) || e.id_control}${e.sucursal ? `<br><span style="color:#9ca3af;font-size:11px">${e.sucursal}</span>` : ''}</td>
-              <td style="padding:7px 9px;border-bottom:1px solid #f3f4f6;text-align:right">${d || '—'}</td>
-              <td style="padding:7px 9px;border-bottom:1px solid #f3f4f6;text-align:right">${v || '—'}</td>
-              <td style="padding:7px 9px;border-bottom:1px solid #f3f4f6;text-align:right;font-weight:700;color:${d - v > 0 ? '#b45309' : '#166534'}">${d - v > 0 ? '+' : ''}${d - v}</td>
-            </tr>`;
-          }).join('')}</tbody>
-        </table>
-        <p style="margin:-10px 0 18px;font-size:11.5px;color:#9ca3af">Neto positivo = le quedaron cajones afuera.</p>` : ''}
 
         ${(() => {
           // Las que salieron tal cual. Una línea, sin tabla: no hay nada que hacer con

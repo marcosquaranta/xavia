@@ -1,5 +1,5 @@
 'use client';
-import { Fragment, useEffect, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import Remitos from './Remitos';
 import Link from 'next/link';
@@ -868,6 +868,40 @@ export default function HistorialManager() {
   // en la lista: casi siempre son la misma venta guardada dos veces, y tenerlas mezcladas con
   // lo que de verdad falta facturar es lo que hacía que la lista no sirviera.
   const [verRemitos, setVerRemitos] = useState(false);
+
+  // ── Cotejo con Xubio ──────────────────────────────────────────────────────
+  //
+  // Marcos comparaba esta lista con la de Xubio a ojo, numero por numero, para encontrar
+  // la que faltaba de un lado. No se carga solo: lee Xubio entero y tarda, asi que se pide
+  // cuando se lo necesita.
+  type Cotejo = {
+    desde: string; hasta: string; enAmbas: number;
+    soloEnApp: { numero: string; fecha: string; cliente: string }[];
+    soloEnXubio: { numero: string; fecha: string; cliente: string; importe: number }[];
+    fechaDistinta: { numero: string; cliente: string; enApp: string; enXubio: string }[];
+    clavesSoloEnApp: string[];
+    avisoCliente?: string;
+  };
+  const [cotejo, setCotejo] = useState<Cotejo | null>(null);
+  const [cotejando, setCotejando] = useState(false);
+  const [cotejoErr, setCotejoErr] = useState<string | null>(null);
+  const [cotejoDias, setCotejoDias] = useState(90);
+
+  // El mismo normalizado que usa el servidor: sin espacios, sin guiones y sin los ceros de
+  // relleno. Si de un lado se compara distinto, la marca aparece donde no va.
+  const claveComp = (n: any) => String(n || '').replace(/[\s-]/g, '').replace(/0+(\d)/g, '$1').toUpperCase();
+  const faltanEnXubio = useMemo(() => new Set(cotejo?.clavesSoloEnApp || []), [cotejo]);
+
+  async function cotejarConXubio(dias = cotejoDias) {
+    setCotejando(true); setCotejoErr(null);
+    try {
+      const r = await fetch(`/api/ventas/cotejo-xubio?dias=${dias}`, { cache: 'no-store' });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j?.error || 'No se pudo cotejar.');
+      setCotejo(j);
+    } catch (e: any) { setCotejoErr(e?.message || 'No se pudo cotejar.'); setCotejo(null); }
+    finally { setCotejando(false); }
+  }
   // ── 20 por página ────────────────────────────────────────────────────────────────
   //
   // La tabla traía las 407 líneas de una. Scrollear cuatrocientas filas para llegar a la
@@ -1176,6 +1210,12 @@ export default function HistorialManager() {
               style={{ fontSize: '12px', fontWeight: 700, padding: '4px 11px', borderRadius: '7px', cursor: 'pointer', border: '1px solid #0f766e', background: verRemitos ? '#f0fdfa' : 'white', color: '#0f766e' }}>
               📄 Generar remitos
             </button>
+            {/* Encontrar la factura que esta de un solo lado. Se pide a mano porque lee
+                Xubio entero y tarda unos segundos. */}
+            <button type="button" onClick={() => (cotejo ? setCotejo(null) : cotejarConXubio())} disabled={cotejando}
+              style={{ fontSize: '12px', fontWeight: 700, padding: '4px 11px', borderRadius: '7px', cursor: 'pointer', border: '1px solid #1d4ed8', background: cotejo ? '#eff6ff' : 'white', color: '#1d4ed8' }}>
+              {cotejando ? 'Cotejando…' : cotejo ? 'Cerrar cotejo' : '⇄ Cotejar con Xubio'}
+            </button>
           </div>
           <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
             <select value={filtroCliente} onChange={ev => setFiltroCliente(ev.target.value)}
@@ -1207,6 +1247,97 @@ export default function HistorialManager() {
               se leen como si fueran todas. */}
           {expFiltradas.length > POR_PAGINA && ` · mostrando ${(paginaActual - 1) * POR_PAGINA + 1}-${Math.min(paginaActual * POR_PAGINA, expFiltradas.length)}`}
         </p>
+
+        {cotejoErr && (
+          <div style={{ margin: '0 0 10px', padding: '9px 12px', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', fontSize: '12.5px', color: '#b91c1c' }}>
+            {cotejoErr}
+          </div>
+        )}
+
+        {/* ── El cotejo ─────────────────────────────────────────────────────────────
+            Tres cosas distintas y por eso tres bloques. "Solo en la app" puede ser
+            mercadería entregada sin facturar; "solo en Xubio" es plata que la app no tiene
+            en ningún lado; "con otra fecha" no es un error, es la correlatividad de AFIP. */}
+        {cotejo && (
+          <div style={{ margin: '0 0 14px', padding: '12px 14px', background: '#f8fafc', border: '1px solid #e2e8f0', borderRadius: '10px' }}>
+            <div style={{ display: 'flex', gap: '10px', alignItems: 'baseline', flexWrap: 'wrap', marginBottom: '8px' }}>
+              <strong style={{ fontSize: '13.5px', color: '#0f172a' }}>Cotejo con Xubio</strong>
+              <span style={{ fontSize: '12px', color: '#64748b' }}>
+                del {cotejo.desde} al {cotejo.hasta} · {cotejo.enAmbas} coinciden
+              </span>
+              <select value={cotejoDias} disabled={cotejando}
+                onChange={(e) => { const d = Number(e.target.value); setCotejoDias(d); cotejarConXubio(d); }}
+                style={{ fontSize: '11.5px', padding: '3px 7px' }}>
+                <option value={30}>30 días</option>
+                <option value={90}>90 días</option>
+                <option value={180}>180 días</option>
+                <option value={365}>1 año</option>
+              </select>
+            </div>
+            {cotejo.avisoCliente && <p style={{ margin: '0 0 8px', fontSize: '11.5px', color: '#92400e' }}>{cotejo.avisoCliente}</p>}
+
+            {!cotejo.soloEnApp.length && !cotejo.soloEnXubio.length ? (
+              <p style={{ margin: 0, fontSize: '12.5px', color: '#166534', fontWeight: 600 }}>
+                ✓ Todas las facturas del período están de los dos lados.
+              </p>
+            ) : null}
+
+            {cotejo.soloEnXubio.length > 0 && (
+              <div style={{ marginBottom: '10px' }}>
+                <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#1d4ed8', marginBottom: '3px' }}>
+                  En Xubio y la app no las tiene ({cotejo.soloEnXubio.length})
+                </div>
+                <p style={{ margin: '0 0 5px', fontSize: '11.5px', color: '#64748b', lineHeight: 1.45 }}>
+                  Se facturó algo que la app nunca tuvo: no está en el resultado, ni en la deuda del cliente, ni en el reclamo del lunes.
+                </p>
+                <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '12px', color: '#1e293b', lineHeight: 1.7 }}>
+                  {cotejo.soloEnXubio.map((f) => (
+                    <li key={f.numero}>
+                      <span style={{ fontFamily: 'ui-monospace, monospace' }}>{f.numero}</span> · {f.fecha} · {f.cliente}
+                      {f.importe ? <strong> · ${f.importe.toLocaleString('es-AR')}</strong> : ''}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {cotejo.soloEnApp.length > 0 && (
+              <div style={{ marginBottom: '10px' }}>
+                <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#b91c1c', marginBottom: '3px' }}>
+                  En la app y Xubio no las tiene ({cotejo.soloEnApp.length})
+                </div>
+                <p style={{ margin: '0 0 5px', fontSize: '11.5px', color: '#64748b', lineHeight: 1.45 }}>
+                  Están marcadas abajo en rojo. O la factura no existe —y hay mercadería entregada sin facturar— o el número quedó mal escrito en la venta.
+                </p>
+                <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '12px', color: '#1e293b', lineHeight: 1.7 }}>
+                  {cotejo.soloEnApp.map((f) => (
+                    <li key={f.numero}>
+                      <span style={{ fontFamily: 'ui-monospace, monospace' }}>{f.numero}</span> · {f.fecha} · {f.cliente}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {cotejo.fechaDistinta.length > 0 && (
+              <details>
+                <summary style={{ fontSize: '12px', color: '#64748b', cursor: 'pointer' }}>
+                  {cotejo.fechaDistinta.length} con otra fecha en Xubio — no es un error
+                </summary>
+                <p style={{ margin: '5px 0', fontSize: '11.5px', color: '#64748b', lineHeight: 1.45 }}>
+                  Al facturar atrasado, AFIP no acepta un número mayor con fecha anterior, así que el comprobante sale con la fecha que permite la correlatividad. Por eso buscada por el día de la entrega no aparece.
+                </p>
+                <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '12px', color: '#1e293b', lineHeight: 1.7 }}>
+                  {cotejo.fechaDistinta.map((f) => (
+                    <li key={f.numero}>
+                      <span style={{ fontFamily: 'ui-monospace, monospace' }}>{f.numero}</span> · {f.cliente}: la venta es del {f.enApp}, en Xubio figura el {f.enXubio}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
+          </div>
+        )}
 
         {verRemitos && <Remitos onCerrar={() => setVerRemitos(false)} />}
         {expFiltradas.length === 0 ? (
@@ -1249,7 +1380,15 @@ export default function HistorialManager() {
                         </span>
                       </td>
                       <td style={{ padding: '7px 10px', fontWeight: 600, whiteSpace: 'nowrap' }}>{h.fecha}</td>
-                      <td style={{ padding: '7px 10px', fontFamily: 'monospace', color: '#1e40af', fontWeight: 600, whiteSpace: 'nowrap' }}>{h.id_exportacion}</td>
+                      <td style={{ padding: '7px 10px', fontFamily: 'monospace', fontWeight: 600, whiteSpace: 'nowrap', color: faltanEnXubio.has(claveComp(h.id_exportacion)) ? '#b91c1c' : '#1e40af' }}>
+                        {h.id_exportacion}
+                        {faltanEnXubio.has(claveComp(h.id_exportacion)) && (
+                          <span title="Xubio no tiene esta factura en el período cotejado"
+                            style={{ display: 'block', fontFamily: 'system-ui, sans-serif', fontSize: '10px', fontWeight: 700, color: '#b91c1c' }}>
+                            ⚠ no está en Xubio
+                          </span>
+                        )}
+                      </td>
                       <td style={{ padding: '7px 10px', color: '#374151' }}>
                         {h.cliente}
                         {(h.sucursales || []).length > 0 && (
