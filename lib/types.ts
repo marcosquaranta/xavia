@@ -235,6 +235,11 @@ export interface ClienteVenta {
   // exactamente lo que se facturo. '' o 'NO' = se le manda a mano desde el historial,
   // cuando alguien lo pide.
   remito_por_mail: 'SI' | 'NO' | '';
+  // El lugar fisico donde se baja la mercaderia, cuando no alcanza con el nombre del
+  // cliente. Heroica son DOS razones sociales que se facturan por separado y se entregan
+  // en un solo lugar: para el repartidor eso es una parada, no dos clientes distintos que
+  // por casualidad quedan cerca. Vacio = el cliente es su propio punto de entrega.
+  punto_entrega: string;
   // Porcentaje de retención de ganancias que este cliente aplica al pagar. Vacío o 0 = no
   // retiene. Con esto la app propone sola cuánto retuvo en cada cobro, en vez de que haya
   // que sacar la cuenta cada vez — y es una cuenta que se saca mal seguido (ver

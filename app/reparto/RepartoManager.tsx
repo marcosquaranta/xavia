@@ -15,7 +15,7 @@ import { MOTIVOS_ENTREGA, type MotivoEntrega } from '@/lib/entregas';
 
 interface Linea { id_venta: string; key: string; pedido: number; entregado: number }
 interface Entrega {
-  clave: string; fecha: string; id_control: string; cliente: string; sucursal: string;
+  clave: string; fecha: string; id_control: string; cliente: string; sucursal: string; puntoEntrega: string;
   lineas: Linea[]; yaFacturada: boolean; comprobante: string;
   estado: 'sin_confirmar' | 'validada' | 'auto';
   validado_por: string; validado_en: string; cajones_dejados: number; cajones_devueltos: number; cajonesAfuera: number;
@@ -112,6 +112,24 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Las entregas agrupadas por punto. Las que no comparten punto quedan solas, en su
+  // lugar de siempre: agrupar por algo que casi nadie tiene no puede reordenar la lista
+  // de todos los demás.
+  const paradas = useMemo(() => {
+    const out: Entrega[][] = [];
+    const porPunto = new Map<string, Entrega[]>();
+    for (const e of entregas) {
+      const p = String(e.puntoEntrega || '').trim();
+      if (!p) { out.push([e]); continue; }
+      const ya = porPunto.get(p);
+      if (ya) { ya.push(e); continue; }
+      const grupo = [e];
+      porPunto.set(p, grupo);
+      out.push(grupo);
+    }
+    return out;
+  }, [entregas]);
+
   const sinEnviar = Object.values(envios).filter((e) => e === 'sin_enviar').length;
   const confirmadas = entregas.filter((e) => e.estado !== 'sin_confirmar').length;
 
@@ -165,6 +183,11 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
           <div style={{ fontSize: '13px', color: '#9ca3af', marginTop: '3px' }}>
             {detalle.sucursal ? `${detalle.sucursal} · ` : ''}{fmtDia(detalle.fecha)}
           </div>
+          {detalle.puntoEntrega && (
+            <div style={{ fontSize: '12.5px', color: '#93c5fd', marginTop: '4px', fontWeight: 700 }}>
+              Se entrega en {detalle.puntoEntrega}
+            </div>
+          )}
         </div>
 
         <div style={{ padding: '14px', display: 'flex', flexDirection: 'column', gap: '9px' }}>
@@ -338,6 +361,30 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
                   : 'Administración la va a facturar.'}
             {exito.diferencias > 0 ? ' Avisamos de la diferencia.' : ''}
           </div>
+          {/* El error que esto evita: bajar la mercaderia de una de las dos razones
+              sociales de Heroica y seguir viaje, porque la otra figura como un cliente
+              distinto mas abajo en la lista. */}
+          {(() => {
+            const yo = entregas.find((x) => x.clave === exito.clave);
+            const p = String(yo?.puntoEntrega || '').trim();
+            if (!p) return null;
+            const faltan = entregas.filter((x) => x.puntoEntrega === p && x.clave !== exito.clave && x.estado === 'sin_confirmar');
+            if (!faltan.length) return null;
+            return (
+              <div style={{ marginTop: '8px', background: '#eff6ff', border: '2px solid #1d4ed8', borderRadius: '10px', padding: '11px 13px' }}>
+                <div style={{ fontSize: '14px', fontWeight: 800, color: '#1e3a8a' }}>
+                  En {p} falta {faltan.length === 1 ? 'una entrega mas' : `${faltan.length} entregas mas`}
+                </div>
+                <div style={{ fontSize: '12.5px', color: '#1d4ed8', marginTop: '2px' }}>
+                  {faltan.map((x) => x.cliente).join(' · ')} — es el mismo lugar. No te vayas sin confirmarla.
+                </div>
+                <button type="button" onClick={() => abrir(faltan[0])}
+                  style={{ marginTop: '9px', width: '100%', background: '#1d4ed8', color: 'white', border: 'none', borderRadius: '8px', padding: '12px', fontSize: '15px', fontWeight: 800 }}>
+                  Confirmar {faltan[0].cliente}
+                </button>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -360,7 +407,31 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
           </p>
         )}
 
-        {entregas.map((e) => {
+        {/* ── Las paradas, no los clientes ───────────────────────────────────────
+            Heroica son dos razones sociales que se facturan por separado y se entregan en
+            un solo lugar. Para el que maneja eso es UNA parada: verlas como dos clientes
+            sueltos, a veces ni siquiera seguidos en la lista, es una invitación a bajar la
+            mercadería de uno y seguir viaje.
+            Las facturas siguen siendo dos —eso no se toca— pero se confirman juntas. */}
+        {paradas.map((grupo) => {
+          const p = grupo[0].puntoEntrega;
+          const varias = grupo.length > 1;
+          const faltan = grupo.filter((e) => e.estado === 'sin_confirmar').length;
+          return (
+          <div key={p || grupo[0].clave} style={varias ? {
+            border: '2px solid #1d4ed8', borderRadius: '14px', padding: '10px', background: '#eff6ff',
+            display: 'flex', flexDirection: 'column', gap: '9px',
+          } : undefined}>
+          {varias && (
+            <div style={{ padding: '2px 4px 0' }}>
+              <div style={{ fontSize: '15px', fontWeight: 800, color: '#1e3a8a' }}>{p}</div>
+              <div style={{ fontSize: '12.5px', color: '#1d4ed8', marginTop: '2px' }}>
+                Un solo lugar, {grupo.length} entregas — confirmá las {grupo.length}
+                {faltan === 0 ? ' · ✓ listas' : faltan < grupo.length ? ` · falta ${faltan}` : ''}
+              </div>
+            </div>
+          )}
+          {grupo.map((e) => {
           const confirmada = e.estado !== 'sin_confirmar';
           const cambios = e.lineas.filter((l) => l.entregado !== l.pedido).length;
           const enCola = envios[e.clave];
@@ -384,6 +455,9 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
                 {e.lineas.map((l) => `${l.entregado} ${etiquetas[l.key] || l.key}`).join(' · ')}
               </div>
             </button>
+          );
+          })}
+          </div>
           );
         })}
 

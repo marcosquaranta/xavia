@@ -138,6 +138,9 @@ export interface EntregaDelDia {
   id_control: string;
   cliente: string;
   sucursal: string;
+  // Donde se baja. Cuando dos fichas comparten punto, para el repartidor es UNA parada
+  // aunque sean dos facturas: ver punto_entrega en lib/types.ts.
+  puntoEntrega: string;
   lineas: LineaEntrega[];
   // Ya salió la factura de esta entrega. Pasa cuando el admin facturó a mano desde Ventas
   // (el "facturar igual"). Confirmarla sigue sirviendo —queda la diferencia registrada—
@@ -180,6 +183,7 @@ export function entregasDelDia(
         id_control: String(v.id_control),
         cliente: c ? nombreClienteVisible(c) : String(v.nombre_cliente || v.id_control),
         sucursal: String(v.sucursal || ''),
+        puntoEntrega: String((c as any)?.punto_entrega || '').trim(),
         lineas: [],
         yaFacturada: false,
         comprobante: '',
