@@ -74,12 +74,23 @@ export async function GET(req: NextRequest) {
       emitidas = r.emitidas; errores = r.errores;
     }
 
-    // ── 2. El mail de diferencias ──
+    // ── 2. El resumen del dia ──
+    //
+    // Pedido de Marcos (1-dic-2026): que a Juan Pablo le llegue TODO lo que pasó en el
+    // reparto, no solo las diferencias. Un pedido rechazado, los cajones que se dejaron y
+    // los que volvieron, lo que se entregó sin estar en la lista: cada una de esas cosas
+    // pide algo distinto al día siguiente, y antes solo se veían las que movían plata.
     const corte = Date.now() - VENTANA_HORAS * 3600 * 1000;
-    const recientes = entregas.filter((e) => {
+    const enVentana = entregas.filter((e) => {
       const t = Date.parse(e.validado_en || '');
-      return Number.isFinite(t) && t >= corte && diferenciasDe(e.lineas).length > 0;
+      return Number.isFinite(t) && t >= corte;
     });
+    const recientes = enVentana.filter((e) => diferenciasDe(e.lineas).length > 0);
+    // Rechazada = se cargó algo y no se entregó nada. Va primero y aparte: no es "una
+    // diferencia más", es un cliente que se quedó sin mercadería.
+    const rechazos = enVentana.filter((e) =>
+      e.lineas.some((l) => l.pedido > 0) && e.lineas.every((l) => (Number(l.entregado) || 0) <= 0));
+    const conCajones = enVentana.filter((e) => (e.cajones_dejados || 0) > 0 || (e.cajones_devueltos || 0) > 0);
 
     const nombreDe = new Map(clientes.map((c) => [String(c.id_control), nombreClienteVisible(c)]));
     const clientePorId = new Map(clientes.map((c) => [String(c.id_control), c]));
@@ -120,6 +131,8 @@ export async function GET(req: NextRequest) {
       sinConfirmar: pendientes.length,
       emitidas: emitidas.length,
       errores: errores.map((e: any) => `${e.cliente || e.id_control}: ${e.error}`),
+      confirmadas: enVentana.length,
+      rechazadas: rechazos.length,
       conDiferencia: recientes.length,
       diferencias: filas,
       patrones,
@@ -127,10 +140,10 @@ export async function GET(req: NextRequest) {
     };
     if (soloVer) return NextResponse.json({ ok: true, simulacion: true, ...resumen });
 
-    // Sin diferencias no sale mail. Uno diario que dice "todo bien" se archiva sin abrir y
-    // se lleva puesto el día que trae algo.
-    if (!filas.length) {
-      return NextResponse.json({ ok: true, enviado: false, motivo: 'no hubo diferencias', ...resumen });
+    // Sale cuando hubo reparto: alguien confirmó algo, o se facturó solo a las 14. Un día
+    // sin nada de eso —un domingo, un feriado— no genera mail.
+    if (!enVentana.length && !autosHoy.length) {
+      return NextResponse.json({ ok: true, enviado: false, motivo: 'no hubo reparto', ...resumen });
     }
     if (!process.env.RESEND_API_KEY) return NextResponse.json({ ok: false, error: 'RESEND_API_KEY no configurada', ...resumen }, { status: 500 });
 
@@ -140,11 +153,27 @@ export async function GET(req: NextRequest) {
 
     const html = `
       <div style="font-family:system-ui,Arial,sans-serif;color:#111;max-width:720px">
-        <h2 style="margin:0 0 4px;font-size:20px">Entregas del ${hoy} — ${recientes.length} ${recientes.length === 1 ? 'cliente recibió' : 'clientes recibieron'} algo distinto</h2>
+        <h2 style="margin:0 0 4px;font-size:20px">Reparto del ${hoy}</h2>
         <p style="margin:0 0 16px;color:#6b7280;font-size:13px">
-          Lo que el reparto confirmó en las últimas 24 horas. ${autosHoy.length} ${autosHoy.length === 1 ? 'entrega se facturó sola' : 'entregas se facturaron solas'} a las 14 porque nadie las confirmó.
+          ${enVentana.length} ${enVentana.length === 1 ? 'entrega confirmada' : 'entregas confirmadas'} en las últimas 24 horas·
+          ${rechazos.length ? `<strong style="color:#b91c1c">${rechazos.length} ${rechazos.length === 1 ? 'rechazada' : 'rechazadas'}</strong> · ` : ''}
+          ${recientes.length} con diferencias ·
+          ${autosHoy.length} ${autosHoy.length === 1 ? 'se facturó sola' : 'se facturaron solas'} a las 14 porque nadie las confirmó.
         </p>
 
+        ${rechazos.length ? `
+        <div style="background:#fef2f2;border:1px solid #fecaca;border-left:4px solid #b91c1c;border-radius:8px;padding:13px 15px;margin-bottom:18px">
+          <div style="font-size:15px;font-weight:800;color:#b91c1c;margin-bottom:6px">
+            ${rechazos.length === 1 ? 'Un pedido rechazado' : `${rechazos.length} pedidos rechazados`} — no se entregó nada y no se facturó
+          </div>
+          <ul style="margin:0;padding-left:18px;font-size:13px;color:#7f1d1d;line-height:1.65">
+            ${rechazos.map((e) => `<li><strong>${nombreDe.get(e.id_control) || e.id_control}</strong>${e.sucursal ? ` (${e.sucursal})` : ''}: ${
+              e.lineas.filter((l) => l.pedido > 0).map((l) => `${l.pedido} ${etiqueta(l.key)}`).join(', ')
+            }${etiquetaMotivo(e.motivo) ? ` — <strong>${etiquetaMotivo(e.motivo)}</strong>` : ' — sin motivo cargado'}</li>`).join('')}
+          </ul>
+        </div>` : ''}
+
+        ${filas.length ? `
         <div style="background:${totalPlata < 0 ? '#fef2f2' : '#f0fdf4'};border:1px solid ${totalPlata < 0 ? '#fecaca' : '#bbf7d0'};border-radius:8px;padding:13px 15px;margin-bottom:18px">
           <div style="font-size:15px;font-weight:800;color:${totalPlata < 0 ? '#b91c1c' : '#166534'}">
             Se facturaron ${fmt(totalPlata)} ${totalPlata < 0 ? 'menos' : 'más'} de lo que se había cargado
@@ -173,7 +202,7 @@ export async function GET(req: NextRequest) {
               <td style="padding:8px 9px;border-bottom:1px solid #f3f4f6;text-align:right;color:${f.plata < 0 ? '#b91c1c' : '#166534'}">${signo(f.plata)}${fmt(f.plata)}</td>
             </tr>`).join('')}
           </tbody>
-        </table>
+        </table>` : ''}
 
         ${patrones.length ? `
         <div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:13px 15px;margin-bottom:18px">
@@ -190,9 +219,40 @@ export async function GET(req: NextRequest) {
           </div>
         </div>` : ''}
 
+        ${conCajones.length ? `
+        <p style="margin:18px 0 4px;font-size:14px;font-weight:800;color:#374151">Cajones</p>
+        <table style="border-collapse:collapse;width:100%;font-size:12.5px;margin-bottom:18px">
+          <thead><tr style="background:#f9fafb;color:#6b7280">
+            <th style="padding:6px 9px;text-align:left">Cliente</th>
+            <th style="padding:6px 9px;text-align:right">Dejados</th>
+            <th style="padding:6px 9px;text-align:right">Devueltos</th>
+            <th style="padding:6px 9px;text-align:right">Neto</th>
+          </tr></thead>
+          <tbody>${conCajones.map((e) => {
+            const d = e.cajones_dejados || 0, v = e.cajones_devueltos || 0;
+            return `<tr>
+              <td style="padding:7px 9px;border-bottom:1px solid #f3f4f6">${nombreDe.get(e.id_control) || e.id_control}${e.sucursal ? `<br><span style="color:#9ca3af;font-size:11px">${e.sucursal}</span>` : ''}</td>
+              <td style="padding:7px 9px;border-bottom:1px solid #f3f4f6;text-align:right">${d || '—'}</td>
+              <td style="padding:7px 9px;border-bottom:1px solid #f3f4f6;text-align:right">${v || '—'}</td>
+              <td style="padding:7px 9px;border-bottom:1px solid #f3f4f6;text-align:right;font-weight:700;color:${d - v > 0 ? '#b45309' : '#166534'}">${d - v > 0 ? '+' : ''}${d - v}</td>
+            </tr>`;
+          }).join('')}</tbody>
+        </table>
+        <p style="margin:-10px 0 18px;font-size:11.5px;color:#9ca3af">Neto positivo = le quedaron cajones afuera.</p>` : ''}
+
+        ${(() => {
+          // Las que salieron tal cual. Una línea, sin tabla: no hay nada que hacer con
+          // ellas, pero sin verlas no se sabe si el reparto usó el celular o no.
+          const limpias = enVentana.filter((e) => !recientes.includes(e));
+          return limpias.length ? `
+          <p style="margin:0 0 16px;font-size:12.5px;color:#6b7280;line-height:1.6">
+            <strong style="color:#166534">Tal cual se cargó:</strong> ${limpias.map((e) => nombreDe.get(e.id_control) || e.id_control).join(' · ')}
+          </p>` : '';
+        })()}
+
         <p style="margin:0;font-size:11.5px;color:#9ca3af;line-height:1.55">
           Lo que se entregó ya quedó en la venta y en la factura: esta lista es para ver si hay algo que corregir
-          hacia atrás, no una tarea pendiente.
+          hacia atrás, no una tarea pendiente. Lo rechazado no se facturó.
         </p>
       </div>`;
 
@@ -202,7 +262,9 @@ export async function GET(req: NextRequest) {
       body: JSON.stringify({
         from: 'Xavia App <ventas@xavia.com.ar>',
         to: destinatarios,
-        subject: `Entregas ${hoy} — ${recientes.length} con diferencias (${fmt(totalPlata)} ${totalPlata < 0 ? 'menos' : 'más'})`,
+        subject: `Reparto ${hoy} — ${enVentana.length} ${enVentana.length === 1 ? 'entrega' : 'entregas'}`
+          + `${rechazos.length ? ` · ${rechazos.length} RECHAZADA${rechazos.length === 1 ? '' : 'S'}` : ''}`
+          + `${recientes.length ? ` · ${recientes.length} con diferencias (${fmt(totalPlata)} ${totalPlata < 0 ? 'menos' : 'más'})` : ''}`,
         html,
       }),
     });
