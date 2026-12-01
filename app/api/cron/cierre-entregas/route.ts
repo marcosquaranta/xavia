@@ -4,7 +4,7 @@ import { readSheet, batchUpdateRows, filaDe } from '@/lib/sheets';
 import { leerVentasConIdsUnicos } from '@/lib/ventasIds';
 import type { ClienteVenta, PrecioVenta, ConfigItem, VentaDia } from '@/lib/types';
 import { clavesDeVenta } from '@/lib/clavesVenta';
-import { sinConfirmarAlCierre, diferenciasDe, patronesPedidoViejo, soloDia, type Entrega } from '@/lib/entregas';
+import { sinConfirmarAlCierre, diferenciasDe, patronesPedidoViejo, soloDia, etiquetaMotivo, type Entrega } from '@/lib/entregas';
 import { leerEntregas } from '@/lib/entregasServer';
 import { emitirPendientes } from '@/lib/facturacionEmitir';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
@@ -90,7 +90,7 @@ export async function GET(req: NextRequest) {
     // la pantalla de ventas: si acá se recalculara con otro criterio, el mail y la factura
     // dirían cosas distintas del mismo día.
     let totalPlata = 0;
-    const filas: { cliente: string; sucursal: string; fecha: string; articulo: string; pedido: number; entregado: number; delta: number; plata: number }[] = [];
+    const filas: { cliente: string; sucursal: string; fecha: string; articulo: string; pedido: number; entregado: number; delta: number; plata: number; motivo: string }[] = [];
     for (const e of recientes) {
       const c = clientePorId.get(e.id_control);
       for (const d of diferenciasDe(e.lineas)) {
@@ -101,6 +101,9 @@ export async function GET(req: NextRequest) {
           cliente: nombreDe.get(e.id_control) || e.id_control,
           sucursal: e.sucursal, fecha: e.fecha, articulo: etiqueta(d.key),
           pedido: d.pedido, entregado: d.entregado, delta: d.delta, plata,
+          // Lo que dijo el repartidor en la puerta del cliente. Es la diferencia entre
+          // un dato y una explicacion: sin esto, dos entregas en cero se leen igual.
+          motivo: etiquetaMotivo(e.motivo),
         });
       }
     }
@@ -163,7 +166,7 @@ export async function GET(req: NextRequest) {
           <tbody>
             ${filas.map((f) => `<tr>
               <td style="padding:8px 9px;border-bottom:1px solid #f3f4f6"><strong>${f.cliente}</strong>${f.sucursal ? `<br><span style="color:#9ca3af;font-size:11px">${f.sucursal}</span>` : ''}</td>
-              <td style="padding:8px 9px;border-bottom:1px solid #f3f4f6">${f.articulo}</td>
+              <td style="padding:8px 9px;border-bottom:1px solid #f3f4f6">${f.articulo}${f.motivo ? `<br><span style="color:#b45309;font-size:11px">${f.motivo}</span>` : ''}</td>
               <td style="padding:8px 9px;border-bottom:1px solid #f3f4f6;text-align:right;color:#9ca3af">${f.pedido}</td>
               <td style="padding:8px 9px;border-bottom:1px solid #f3f4f6;text-align:right;font-weight:700">${f.entregado}</td>
               <td style="padding:8px 9px;border-bottom:1px solid #f3f4f6;text-align:right;font-weight:700;color:${f.delta < 0 ? '#b91c1c' : '#166534'}">${signo(f.delta)}${Math.abs(f.delta)}</td>

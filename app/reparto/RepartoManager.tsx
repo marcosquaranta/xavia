@@ -54,7 +54,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
   // la hay, no hay nada que explicar y un campo mas es una traba.
   const [motivo, setMotivo] = useState<MotivoEntrega | ''>('');
   const [envios, setEnvios] = useState<Record<string, Envio>>({});
-  const [exito, setExito] = useState<{ clave: string; cliente: string; comprobante: string; diferencias: number } | null>(null);
+  const [exito, setExito] = useState<{ clave: string; cliente: string; comprobante: string; diferencias: number; rechazada?: boolean } | null>(null);
 
   const cargar = useCallback(async () => {
     setCargando(true); setError('');
@@ -138,12 +138,13 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
     const cola = leerCola(); cola[e.clave] = payload; escribirCola(cola);
     setAbierta(null);
     const difs = lineas.filter((l, i) => l.entregado !== e.lineas[i].pedido).length;
-    setExito({ clave: e.clave, cliente: e.cliente, comprobante: '', diferencias: difs });
+    const todoCero = lineas.every((l) => l.entregado <= 0);
+    setExito({ clave: e.clave, cliente: e.cliente, comprobante: '', diferencias: difs, rechazada: todoCero });
     setEntregas((prev) => prev.map((x) => x.clave === e.clave
       ? { ...x, estado: 'validada', validado_por: nombre, validado_en: new Date().toISOString(), cajones_dejados: dejados, cajones_devueltos: cajones, motivo, lineas: x.lineas.map((l, i) => ({ ...l, entregado: lineas[i].entregado })) }
       : x));
     const j = await enviar(e.clave, payload);
-    if (j) setExito({ clave: e.clave, cliente: e.cliente, comprobante: j.comprobante || '', diferencias: difs });
+    if (j) setExito({ clave: e.clave, cliente: e.cliente, comprobante: j.comprobante || '', diferencias: difs, rechazada: j.estado === 'rechazada' });
   };
 
   const detalle = useMemo(() => entregas.find((e) => e.clave === abierta) || null, [entregas, abierta]);
@@ -223,6 +224,55 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
             <button type="button" aria-label="Más cajones devueltos" onClick={() => setCajones((c) => c + 1)} style={botonPaso}>+</button>
           </div>
 
+          {/* ── Por qué se entregó menos ──────────────────────────────────────────────
+              Aparece solo cuando hay diferencia: si está todo tal cual no hay nada que
+              explicar, y un campo más es una traba en una pantalla que se usa de pie.
+              Una entrega en cero sin motivo no sirve para nada después: no se sabe si el
+              cliente rechazó la mercadería, si no había, o si fue un error de carga. */}
+          {(() => {
+            const falta = detalle.lineas.some((l) => (borrador[`${l.id_venta}||${l.key}`] ?? l.pedido) < l.pedido);
+            const todoCero = detalle.lineas.every((l) => (borrador[`${l.id_venta}||${l.key}`] ?? l.pedido) <= 0);
+            return (
+              <>
+                {!todoCero && (
+                  <button type="button"
+                    onClick={() => {
+                      setBorrador(Object.fromEntries(detalle.lineas.map((l) => [`${l.id_venta}||${l.key}`, 0])));
+                    }}
+                    style={{ background: 'white', border: '2px solid #fca5a5', color: '#b91c1c', borderRadius: '12px', padding: '13px', fontSize: '15px', fontWeight: 800 }}>
+                    No recibieron nada — rechazaron el pedido
+                  </button>
+                )}
+                {falta && (
+                  <div style={{ background: 'white', border: '1px solid #e5e7eb', borderRadius: '12px', padding: '11px 13px' }}>
+                    <div style={{ fontSize: '15.5px', fontWeight: 700, color: '#111827', marginBottom: '2px' }}>
+                      {todoCero ? '¿Por qué no recibieron nada?' : '¿Por qué se entregó menos?'}
+                    </div>
+                    <div style={{ fontSize: '12px', color: '#9ca3af', marginBottom: '9px' }}>Tocá el motivo</div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '7px' }}>
+                      {MOTIVOS_ENTREGA.map((m) => (
+                        <button key={m.key} type="button" onClick={() => setMotivo(motivo === m.key ? '' : m.key)}
+                          style={{
+                            textAlign: 'left', padding: '12px 14px', borderRadius: '10px', fontSize: '15px', fontWeight: 700,
+                            border: motivo === m.key ? '2px solid #b45309' : '1px solid #e5e7eb',
+                            background: motivo === m.key ? '#fffbeb' : 'white',
+                            color: motivo === m.key ? '#92400e' : '#374151',
+                          }}>
+                          {motivo === m.key ? '✓ ' : ''}{m.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {todoCero && (
+                  <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '12px', padding: '11px 13px', fontSize: '12.5px', color: '#7f1d1d', lineHeight: 1.5 }}>
+                    Queda anotado que no se entregó nada y no se le hace factura. Administración lo va a ver.
+                  </div>
+                )}
+              </>
+            );
+          })()}
+
           {detalle.yaFacturada && (
             <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '12px', padding: '11px 13px', fontSize: '12.5px', color: '#1e3a8a', lineHeight: 1.5 }}>
               A este cliente ya se le hizo la factura {detalle.comprobante}. Confirmá igual lo que dejaste:
@@ -277,13 +327,15 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
 
       {exito && (
         <div style={{ background: '#f0fdf4', borderBottom: '1px solid #bbf7d0', padding: '12px 16px' }}>
-          <div style={{ fontSize: '14px', fontWeight: 800, color: '#166534' }}>✓ {exito.cliente} confirmada</div>
+          <div style={{ fontSize: '14px', fontWeight: 800, color: '#166534' }}>✓ {exito.cliente} {exito.rechazada ? 'anotada' : 'confirmada'}</div>
           <div style={{ fontSize: '12.5px', color: '#15803d', marginTop: '3px', lineHeight: 1.45 }}>
             {envios[exito.clave] === 'sin_enviar'
               ? 'Guardada en el celular — todavía no llegó a la app.'
-              : exito.comprobante
-                ? `Se hizo la factura ${exito.comprobante}.`
-                : 'Administración la va a facturar.'}
+              : exito.rechazada
+                ? 'No se entregó nada y no se hizo factura.'
+                : exito.comprobante
+                  ? `Se hizo la factura ${exito.comprobante}.`
+                  : 'Administración la va a facturar.'}
             {exito.diferencias > 0 ? ' Avisamos de la diferencia.' : ''}
           </div>
         </div>
