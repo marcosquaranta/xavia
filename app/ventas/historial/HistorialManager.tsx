@@ -45,7 +45,7 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
   camposExtra?: { key: string; label: string }[];
   // En qué modo abre. 'importe' es la nota de crédito por un monto: se usa desde el botón
   // NC de la lista, para no obligar a abrir el editor y después elegir la pestaña.
-  modoInicial?: 'app' | 'nc' | 'importe';
+  modoInicial?: 'app' | 'nc' | 'importe' | 'precio';
   onGuardado: () => void; onFilaEliminada: () => void; onCerrar: () => void;
 }) {
   // ── Todos los articulos, no una lista escrita a mano ────────────────────────────
@@ -85,12 +85,84 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
   // comercial. Las cantidades están bien —se entregó lo que dice la factura— y aun así hay
   // que cobrarle menos. Con la NC por cantidades habría que inventar que se entregó de
   // menos, y la factura pasaría a decir algo que no pasó.
-  const [modo, setModo] = useState<'app' | 'nc' | 'importe'>(modoInicial);
+  // `precio` es el cuarto, y es el mismo caso que `importe` visto de más cerca: lo que se
+  // acordó no fue "un 20% sobre el total" sino "la rúcula te la cobro a tanto". El importe
+  // da lo mismo de las dos formas, pero la NC no: por importe toca todos los renglones, por
+  // precio toca solo el artículo que cambió, que es lo que el cliente va a controlar.
+  const [modo, setModo] = useState<'app' | 'nc' | 'importe' | 'precio'>(modoInicial);
   const [impFinal, setImpFinal] = useState('');
   const [impMotivo, setImpMotivo] = useState('');
   const [impBase, setImpBase] = useState<{ importe: number } | null>(null);
   const [impPrevia, setImpPrevia] = useState<{ acreditar: number; porcentaje: number } | null>(null);
   const [impErr, setImpErr] = useState<string | null>(null);
+
+  // ── NC por precio ──
+  type RenglonPrecio = { key: string; sucursal: string; cantidad: number; precio: number; importe: number };
+  const [preBase, setPreBase] = useState<{ importe: number; renglones: RenglonPrecio[] } | null>(null);
+  // Lo que se escribe, indexado igual que en el servidor: artículo + sucursal. El mismo
+  // producto puede estar facturado a dos precios si va a dos sucursales.
+  const [preNuevos, setPreNuevos] = useState<Record<string, string>>({});
+  const [prePrevia, setPrePrevia] = useState<{ acreditar: number; porcentaje: number; renglones: number } | null>(null);
+  const [preMotivo, setPreMotivo] = useState('');
+  const [preErr, setPreErr] = useState<string | null>(null);
+  const claveRen = (r: { key: string; sucursal: string }) => `${r.key}||${r.sucursal || ''}`;
+
+  // Los precios que de verdad cambiaron. Un campo vacío o igual al facturado no se manda:
+  // la NC tiene que llevar solo los artículos que bajaron.
+  function preciosCambiados(): { key: string; sucursal: string; precio: number }[] {
+    if (!preBase) return [];
+    return preBase.renglones
+      .map((r) => ({ r, txt: String(preNuevos[claveRen(r)] ?? '').trim() }))
+      .filter((x) => x.txt !== '' && Number.isFinite(Number(x.txt)) && Number(x.txt) !== x.r.precio)
+      .map((x) => ({ key: x.r.key, sucursal: x.r.sucursal, precio: Number(x.txt) }));
+  }
+
+  // Los renglones y el precio con el que se facturó cada uno. Sale del servidor, igual que
+  // la base de la NC por importe: es el mismo precio que va a usar el cálculo al emitir.
+  async function cargarBasePrecio(numero: string) {
+    setPreErr(null); setPreBase(null); setPrePrevia(null); setPreNuevos({});
+    try {
+      const r = await fetch(`/api/ventas/nc-precio?numero=${encodeURIComponent(numero)}&cliente=${encodeURIComponent(idControl)}`);
+      const j = await r.json();
+      if (!r.ok || !j.ok) { setPreErr(j?.error || 'No se pudo leer la factura.'); return; }
+      setPreBase({ importe: j.importeFactura, renglones: j.renglones || [] });
+    } catch { setPreErr('No se pudo leer la factura.'); }
+  }
+
+  async function previaPrecio(numero: string, precios: { key: string; sucursal: string; precio: number }[]) {
+    if (!precios.length) { setPrePrevia(null); setPreErr(null); return; }
+    try {
+      const q = encodeURIComponent(JSON.stringify(precios));
+      const r = await fetch(`/api/ventas/nc-precio?numero=${encodeURIComponent(numero)}&cliente=${encodeURIComponent(idControl)}&precios=${q}`);
+      const j = await r.json();
+      if (j?.previa?.ok) { setPrePrevia({ acreditar: j.previa.acreditar, porcentaje: j.previa.porcentaje, renglones: j.previa.renglones }); setPreErr(null); }
+      else { setPrePrevia(null); setPreErr(j?.previa?.error || null); }
+    } catch { setPrePrevia(null); }
+  }
+
+  async function emitirNCPrecio(numero: string) {
+    const precios = preciosCambiados();
+    if (!precios.length) { setPreErr('No cambiaste ningún precio.'); return; }
+    if (!preMotivo.trim()) { setPreErr('Escribí por qué se acredita.'); return; }
+    const fmt = (x: number) => '$' + Math.round(x).toLocaleString('es-AR');
+    if (!window.confirm(
+      `Se va a emitir una NOTA DE CRÉDITO en Xubio sobre ${numero}.\n\n`
+      + precios.map((p) => `• ${p.key}${p.sucursal ? ` (${p.sucursal})` : ''} → ${fmt(p.precio)}`).join('\n')
+      + `\n\nSe acreditan ${prePrevia ? fmt(prePrevia.acreditar) : '—'}.\n\n`
+      + 'Se emite en AFIP y no se deshace. ¿Confirmás?')) return;
+    setEmitiendo(true); setPreErr(null);
+    try {
+      const r = await fetch('/api/ventas/nc-precio', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ numero, precios, motivo: preMotivo.trim(), id_control: idControl }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'No se pudo emitir');
+      setResultadoNC({ numeroNC: j.numeroNC, cae: j.cae, importe: j.importe, sinAsociar: j.sinAsociar, mailEnviado: j.mailEnviado, problemas: j.problemas });
+      setPrePrevia(null); setPreNuevos({});
+    } catch (e: any) { setPreErr(e?.message || 'No se pudo emitir'); }
+    setEmitiendo(false);
+  }
 
   // Cuánto dice la factura, según los mismos precios con los que se facturó. Se pide al
   // servidor y no se calcula acá: es el mismo número que va a usar el prorrateo al emitir.
@@ -260,6 +332,7 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
   // acá o el formulario sale vacío y parece roto.
   useEffect(() => {
     if (modo === 'importe' && numeroFactura && !impBase) cargarBaseImporte(numeroFactura);
+    if (modo === 'precio' && numeroFactura && !preBase) cargarBasePrecio(numeroFactura);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [modo, numeroFactura]);
 
@@ -303,8 +376,13 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
           { k: 'app' as const, t: 'Corregir sin Xubio', d: 'Cambia lo que la app reclama. La factura sigue diciendo lo que dice.' },
           { k: 'nc' as const, t: 'NC por cantidades', d: 'Se entregó de menos: se acredita producto por producto y las cantidades de la venta bajan solas.' },
           { k: 'importe' as const, t: 'NC por importe', d: 'Un acuerdo comercial o un descuento: las cantidades están bien y hay que cobrar menos.' },
+          { k: 'precio' as const, t: 'NC por precio', d: 'Se cobra menos por algunos artículos: se escribe el precio nuevo y la NC sale por la diferencia, solo de esos.' },
         ]).map((o) => (
-          <button key={o.k} type="button" onClick={() => { setModo(o.k); setError(null); if (o.k === 'importe' && numeroFactura) cargarBaseImporte(numeroFactura); }} title={o.d}
+          <button key={o.k} type="button" onClick={() => {
+            setModo(o.k); setError(null);
+            if (o.k === 'importe' && numeroFactura) cargarBaseImporte(numeroFactura);
+            if (o.k === 'precio' && numeroFactura) cargarBasePrecio(numeroFactura);
+          }} title={o.d}
             style={{
               fontSize: '12px', padding: '6px 12px', borderRadius: '6px', cursor: 'pointer', fontWeight: 700,
               border: `1px solid ${modo === o.k ? '#2563eb' : '#e5e7eb'}`,
@@ -319,7 +397,9 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
             ? 'Poné cuánto acreditar de cada producto. Las cantidades de la venta bajan solas al emitir.'
             : modo === 'importe'
               ? 'Poné el importe final que tiene que quedar. Las cantidades no se tocan: se entregó lo que dice la factura.'
-              : 'Corregí las cantidades, o escribí abajo el importe a cobrar.'}
+              : modo === 'precio'
+                ? 'Escribí el precio nuevo de los artículos que se cobran más baratos. La NC sale por la diferencia, solo de esos.'
+                : 'Corregí las cantidades, o escribí abajo el importe a cobrar.'}
         </span>
       </div>
 
@@ -404,6 +484,10 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
           </ul>
         </div>
       )}
+      {/* En 'precio' la grilla de cantidades no va: lo que se edita es el precio, y los
+          renglones con su cantidad ya se ven abajo. Dejarla sería invitar a tocar cantidades
+          que en este modo no hacen nada. */}
+      {modo !== 'precio' && (
       <div style={{ overflowX: 'auto' }}>
         <table style={{ fontSize: '12px', width: '100%' }}>
           <thead><tr>
@@ -460,7 +544,109 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
           </tbody>
         </table>
       </div>
-      {modo === 'importe' ? (
+      )}
+      {modo === 'precio' ? (
+        <div style={{ marginTop: '10px' }}>
+          {!numeroFactura ? (
+            <p style={{ margin: 0, fontSize: '12px', color: '#b45309' }}>
+              {numerosFactura.length > 1
+                ? `Estas filas están en más de una factura (${numerosFactura.join(', ')}). Una nota de crédito va sobre una sola.`
+                : 'Estas ventas todavía no tienen factura emitida, así que no hay nada que acreditar.'}
+            </p>
+          ) : !preBase ? (
+            <p style={{ margin: 0, fontSize: '12px', color: '#6b7280' }}>{preErr || 'Leyendo la factura…'}</p>
+          ) : (
+            <>
+              <p style={{ margin: '0 0 8px', fontSize: '12px', color: '#6b7280' }}>
+                La factura <strong style={{ fontFamily: 'ui-monospace, monospace', color: '#111827' }}>{numeroFactura}</strong> vale{' '}
+                <strong style={{ color: '#111827' }}>${preBase.importe.toLocaleString('es-AR')}</strong>.
+                Dejá en blanco lo que se cobra como está.
+              </p>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ borderCollapse: 'collapse', fontSize: '12.5px', width: '100%' }}>
+                  <thead>
+                    <tr style={{ background: '#f9fafb', color: '#6b7280' }}>
+                      <th style={{ textAlign: 'left', padding: '6px 10px' }}>Artículo</th>
+                      <th style={{ textAlign: 'right', padding: '6px 10px' }}>Cantidad</th>
+                      <th style={{ textAlign: 'right', padding: '6px 10px' }}>Precio facturado</th>
+                      <th style={{ textAlign: 'right', padding: '6px 10px' }}>Precio nuevo</th>
+                      <th style={{ textAlign: 'right', padding: '6px 10px' }}>Se acredita</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {preBase.renglones.map((r) => {
+                      const k = claveRen(r);
+                      const txt = String(preNuevos[k] ?? '');
+                      const n = Number(txt);
+                      const baja = txt.trim() !== '' && Number.isFinite(n) && n < r.precio;
+                      const sube = txt.trim() !== '' && Number.isFinite(n) && n > r.precio;
+                      const label = campos.find((c) => c.key === r.key)?.label || r.key;
+                      return (
+                        <tr key={k} style={{ borderTop: '1px solid #f3f4f6' }}>
+                          <td style={{ padding: '6px 10px' }}>
+                            {label}
+                            {r.sucursal && <span style={{ color: '#9ca3af' }}> · {r.sucursal}</span>}
+                          </td>
+                          <td style={{ padding: '6px 10px', textAlign: 'right' }}>{r.cantidad}</td>
+                          <td style={{ padding: '6px 10px', textAlign: 'right', color: '#6b7280' }}>${r.precio.toLocaleString('es-AR')}</td>
+                          <td style={{ padding: '6px 10px', textAlign: 'right' }}>
+                            <input type="number" value={txt} disabled={emitiendo}
+                              onChange={(e) => {
+                                const v = e.target.value;
+                                setPreNuevos((p) => {
+                                  const siguiente = { ...p, [k]: v };
+                                  // La previa se calcula con lo que va a quedar, no con lo
+                                  // que había: en React el estado todavía no cambió acá.
+                                  const precios = (preBase?.renglones || [])
+                                    .map((x) => ({ r: x, t: String(siguiente[claveRen(x)] ?? '').trim() }))
+                                    .filter((x) => x.t !== '' && Number.isFinite(Number(x.t)) && Number(x.t) !== x.r.precio)
+                                    .map((x) => ({ key: x.r.key, sucursal: x.r.sucursal, precio: Number(x.t) }));
+                                  previaPrecio(numeroFactura, precios);
+                                  return siguiente;
+                                });
+                              }}
+                              placeholder={String(r.precio)}
+                              style={{
+                                width: '110px', fontSize: '13px', padding: '5px 7px', textAlign: 'right',
+                                border: `1px solid ${sube ? '#fca5a5' : baja ? '#86efac' : '#d1d5db'}`, borderRadius: '6px',
+                              }} />
+                          </td>
+                          <td style={{ padding: '6px 10px', textAlign: 'right', fontWeight: 700, color: baja ? '#b91c1c' : '#d1d5db' }}>
+                            {baja ? `$${Math.round(r.cantidad * (r.precio - n)).toLocaleString('es-AR')}` : '—'}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              <input type="text" value={preMotivo} disabled={emitiendo}
+                onChange={(e) => setPreMotivo(e.target.value)}
+                placeholder="¿Por qué? (ej: precio pactado de la rúcula)"
+                style={{ marginTop: '9px', width: '100%', fontSize: '13px', padding: '6px 8px', border: '1px solid #d1d5db', borderRadius: '6px' }} />
+              {prePrevia && (
+                <p style={{ margin: '8px 0 0', fontSize: '12px', color: '#b91c1c', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '6px', padding: '8px 10px', lineHeight: 1.5 }}>
+                  Se acreditan <strong>${prePrevia.acreditar.toLocaleString('es-AR')}</strong> — el <strong>{prePrevia.porcentaje}%</strong> de la factura,
+                  en {prePrevia.renglones} {prePrevia.renglones === 1 ? 'renglón' : 'renglones'}.
+                  La NC lleva solo los artículos cuyo precio bajó, con las mismas cantidades y por la diferencia:
+                  las cantidades de la venta no se tocan y el resto de la factura se cobra como está.
+                </p>
+              )}
+              {preErr && <p style={{ margin: '7px 0 0', fontSize: '12px', color: '#dc2626', fontWeight: 600 }}>⚠ {preErr}</p>}
+              <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center', marginTop: '9px' }}>
+                <button onClick={() => emitirNCPrecio(numeroFactura)} disabled={emitiendo || !prePrevia} className="btn"
+                  style={{ fontSize: '12px', padding: '6px 14px', background: prePrevia ? '#b91c1c' : '#e5e7eb', color: prePrevia ? 'white' : '#9ca3af' }}>
+                  {emitiendo ? 'Emitiendo…' : 'Emitir nota de crédito'}
+                </button>
+                <button onClick={onCerrar} className="btn secondary" style={{ fontSize: '12px', padding: '6px 14px' }} disabled={emitiendo}>Cerrar</button>
+                <span style={{ fontSize: '11px', color: '#9ca3af' }}>
+                  Es un comprobante fiscal: una vez emitido no se deshace desde la app.
+                </span>
+              </div>
+            </>
+          )}
+        </div>
+      ) : modo === 'importe' ? (
         <div style={{ marginTop: '10px' }}>
           {!numeroFactura ? (
             <p style={{ margin: 0, fontSize: '12px', color: '#b45309' }}>

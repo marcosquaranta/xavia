@@ -25,7 +25,8 @@ import { claveComprobante } from './comprobantes';
 import { fechaArgentinaHoy } from './ocupacion';
 import { HOJA_AJUSTES, type AjusteFactura } from './ajusteFactura';
 import { HOJA_NOTAS, HEADERS_NOTAS, avisarNotaCredito, type ResultadoNC } from './notaCredito';
-import { lineasParaCredito, totalDe, type LineaFactura } from './ncPorImporte';
+import { lineasParaCredito, totalDe, type LineaFactura, type ResultadoCredito } from './ncPorImporte';
+import { lineasPorPrecio, type PrecioNuevo } from './ncPorPrecio';
 import { clavesDeVenta } from './clavesVenta';
 import type { VentaDia, PrecioVenta, ClienteVenta } from './types';
 
@@ -142,6 +143,10 @@ export async function emitirNCPorImporte(args: {
   usuario: string;
   // Cuál de los clientes, cuando el número aparece en ventas de varios.
   idControl?: string;
+  // El tercer camino: en vez de un importe, los precios nuevos de algunos artículos. La NC
+  // sale con esas líneas y por la diferencia de precio, sin tocar las demás. Cuando viene
+  // esto, `importeFinal` e `importeACreditar` se ignoran.
+  preciosNuevos?: PrecioNuevo[];
 }): Promise<ResultadoNC & { porcentaje?: number; importeOriginal?: number }> {
   const numeroFactura = String(args.numeroFactura || '').trim();
   const motivo = String(args.motivo || '').trim();
@@ -152,19 +157,30 @@ export async function emitirNCPorImporte(args: {
   const base = await lineasDeFactura(numeroFactura, args.idControl);
   if (!base.ok || !base.cliente) return { ok: false, error: base.error || 'No se pudo leer la factura.' };
 
-  const aCreditar = args.importeACreditar !== undefined
-    ? Math.round((Number(args.importeACreditar) || 0) * 100) / 100
-    : Math.round(((base.total) - (Number(args.importeFinal) || 0)) * 100) / 100;
+  // ── Dos formas de llegar a las líneas de la NC ────────────────────────────────────
+  //
+  // Por importe: se acordó un descuento sobre el total y se reparte entre todos los
+  // renglones. Por precio: bajó lo que vale un artículo y la NC lleva solo ese, por la
+  // diferencia. De acá para abajo es todo igual, porque de acá para abajo lo que hay ya es
+  // un comprobante y se arma, se registra y se avisa de una sola manera.
+  const porPrecio = !!args.preciosNuevos?.length;
+  let rep: ResultadoCredito;
+  if (porPrecio) {
+    rep = lineasPorPrecio(base.lineas, args.preciosNuevos || []);
+  } else {
+    const aCreditar = args.importeACreditar !== undefined
+      ? Math.round((Number(args.importeACreditar) || 0) * 100) / 100
+      : Math.round(((base.total) - (Number(args.importeFinal) || 0)) * 100) / 100;
 
-  if (aCreditar <= 0) {
-    return {
-      ok: false,
-      error: `El importe nuevo tiene que ser MENOR que el de la factura ($${Math.round(base.total).toLocaleString('es-AR')}). `
-        + 'Una nota de crédito solo puede bajar lo que se cobra; si hay que cobrar más, va otra factura.',
-    };
+    if (aCreditar <= 0) {
+      return {
+        ok: false,
+        error: `El importe nuevo tiene que ser MENOR que el de la factura ($${Math.round(base.total).toLocaleString('es-AR')}). `
+          + 'Una nota de crédito solo puede bajar lo que se cobra; si hay que cobrar más, va otra factura.',
+      };
+    }
+    rep = lineasParaCredito(base.lineas, aCreditar);
   }
-
-  const rep = lineasParaCredito(base.lineas, aCreditar);
   if (!rep.ok) return { ok: false, error: rep.error };
 
   const items: { codigo: string; cantidad: number; precio: number; descripcion?: string }[] = [];
@@ -214,7 +230,7 @@ export async function emitirNCPorImporte(args: {
     cae: completado.cae || '',
     mail_enviado: completado.mailEnviado,
     transaccionid: r.transaccionid || '',
-    detalle: `${rep.porcentaje}% de la factura — ${motivo}`,
+    detalle: `${porPrecio ? 'precio corregido' : `${rep.porcentaje}% de la factura`} — ${motivo}`,
     usuario: args.usuario,
     fecha_carga: new Date().toISOString(),
     estado: 'emitida',
@@ -237,7 +253,7 @@ export async function emitirNCPorImporte(args: {
     numeroFactura,
     cliente: String(base.cliente.nombre_display || base.cliente.nombre_xubio || ''),
     importe: Math.round(rep.importe),
-    detalle: `${rep.porcentaje}% de la factura`,
+    detalle: porPrecio ? 'Precio corregido de algunos artículos' : `${rep.porcentaje}% de la factura`,
     automatica: false,
     sinAsociar: r.sinAsociar,
     motivo,
