@@ -6,6 +6,7 @@ const MESES_TXT = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio
 import type { Empleado } from '@/lib/types';
 import { horasTeoricasAuto, rangoQuincena, reciboWhatsApp, resumenSueldosWhatsApp, type ResumenEmpleado, type PeriodoPago, horasDeJornada } from '@/lib/personal';
 import { CATEGORIA_SUELDO, type LiquidacionDetalle } from '@/lib/adelantos';
+import { periodoLiquidable } from '@/lib/liquidacionPeriodo';
 import AdelantosEmpleado from '@/components/AdelantosEmpleado';
 import type { AdelantoDetalle } from '@/lib/adelantos';
 
@@ -46,6 +47,14 @@ export default function PersonalManager({ resumen, empleados, anio, mes, quincen
   const [liqFecha, setLiqFecha] = useState(hastaISO || new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }));
   const [liqMedio, setLiqMedio] = useState(medios[0] || '');
   const [liqMonto, setLiqMonto] = useState('');
+
+  // ── Este período, ¿se puede liquidar? ─────────────────────────────────────────────
+  //
+  // La pantalla abre en el mes corriente, y el 1-dic-2026 eso hizo que se liquidara
+  // diciembre queriendo liquidar noviembre. Un mes que recién empieza ofrece el sueldo de
+  // los días trabajados hasta hoy, que no es el sueldo de nadie. Ver lib/liquidacionPeriodo.
+  const hoyAR = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+  const liquidable = periodoLiquidable(anio, mes, quincena, hoyAR);
 
   // ── Liquidar el sueldo ────────────────────────────────────────────────────────────
   //
@@ -271,6 +280,21 @@ export default function PersonalManager({ resumen, empleados, anio, mes, quincen
             style={{ background: 'none', border: 'none', color: '#166534', fontSize: '13px', cursor: 'pointer', padding: '0 2px' }}>✕</button>
         </div>
       )}
+      {/* ── El período que estás mirando ──────────────────────────────────────────────
+          Dicho con todas las letras y arriba de todo. La pantalla abre en el mes corriente
+          y el 1-dic-2026 eso hizo que se liquidara diciembre queriendo liquidar noviembre:
+          el período se leía solo en el selector, chico y lejos de los botones. */}
+      {!liquidable.ok && (
+        <div style={{ marginBottom: '12px', background: '#fffbeb', border: '1px solid #fde68a', borderLeft: '4px solid #d97706', borderRadius: '8px', padding: '9px 13px' }}>
+          <p style={{ margin: 0, fontSize: '13px', fontWeight: 800, color: '#92400e' }}>
+            Estás mirando {periodoTexto} — todavía no terminó.
+          </p>
+          <p style={{ margin: '3px 0 0', fontSize: '12px', color: '#92400e', lineHeight: 1.5 }}>
+            {liquidable.motivo} Los números de abajo son de los días trabajados hasta hoy, no
+            el sueldo del período. Si querés liquidar el mes anterior, cambialo arriba.
+          </p>
+        </div>
+      )}
       {/* La lista completa de lo que hay que pagar, para el que paga. Es otra pregunta que
           la del recibo individual: no "por qué cobro esto" sino "cuánto sale el mes". */}
       <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: '8px' }}>
@@ -328,9 +352,20 @@ export default function PersonalManager({ resumen, empleados, anio, mes, quincen
                   })()
                 : r.sueldoAPagar;
               const diasTarde = r.dias.filter((d) => d.esTardanza);
+              // Los pagos ya registrados de este período. Se calculan acá, a nivel de fila,
+              // porque un sueldo pagado tiene que verse en la fila entera y no solo en un
+              // cartelito perdido entre los botones del final (Marcos, 1-dic-2026).
+              const pagos = liquidaciones[r.workno] || [];
+              const pagado = pagos.reduce((a, l) => a + l.monto, 0);
               return (
                 <Fragment key={r.workno}>
-                  <tr style={{ borderTop: '1px solid #f3f4f6', background: esNuevo ? '#fffbeb' : 'transparent' }}>
+                  <tr style={{
+                    borderTop: '1px solid #f3f4f6',
+                    background: pagos.length ? '#f0fdf4' : esNuevo ? '#fffbeb' : 'transparent',
+                    // Una banda verde a la izquierda: es lo que se ve de reojo al recorrer
+                    // la lista para saber quién falta cobrar, sin leer una sola celda.
+                    boxShadow: pagos.length ? 'inset 4px 0 0 #16a34a' : 'none',
+                  }}>
                     <td style={{ padding: '6px 8px' }}>
                       <span style={{ fontWeight: 600 }}>{r.nombre}</span>
                       <span style={{ marginLeft: '6px', fontSize: '10px', color: '#9ca3af' }}>#{r.workno}</span>
@@ -524,6 +559,19 @@ export default function PersonalManager({ resumen, empleados, anio, mes, quincen
                           {fmt$(r.sueldoAPagar)} − adelantos
                         </span>
                       )}
+                      {/* Lo que la fila tiene que contestar de un vistazo: ¿este ya cobró?
+                          Va en la columna del importe, que es donde se mira, y dice cuándo
+                          se pagó — y si lo pagado no coincide con lo calculado, lo marca. */}
+                      {pagos.length > 0 && (
+                        <span style={{ display: 'block', fontSize: '10.5px', fontWeight: 700, color: '#15803d', marginTop: '2px' }}>
+                          ✓ PAGADO {pagos.map((l) => String(l.fecha).slice(8, 10) + '/' + String(l.fecha).slice(5, 7)).join(' · ')}
+                          {Math.abs(pagado - Math.round(r.sueldoFinal)) >= 1 && (
+                            <span style={{ display: 'block', fontWeight: 600, color: '#b45309' }}>
+                              se pagó {fmt$(pagado)}
+                            </span>
+                          )}
+                        </span>
+                      )}
                     </td>
                     <td style={{ textAlign: 'center' }}>
                       {r.tardanzas > 0 ? (
@@ -542,8 +590,7 @@ export default function PersonalManager({ resumen, empleados, anio, mes, quincen
                       {/* Liquidar: registra el pago como gasto de sueldos. Si ya se pagó,
                           el botón deja de ofrecerse y la fila lo dice. */}
                       {(() => {
-                        const ls = liquidaciones[r.workno] || [];
-                        const pagado = ls.reduce((a, l) => a + l.monto, 0);
+                        const ls = pagos;
                         if (ls.length) {
                           return (
                             <span title={`Pagado el ${ls.map((l) => l.fecha).join(', ')}`}
@@ -552,6 +599,17 @@ export default function PersonalManager({ resumen, empleados, anio, mes, quincen
                               <button type="button" onClick={() => deshacerLiquidacion(ls[ls.length - 1], r.nombre)}
                                 title="Borrar el último pago registrado"
                                 style={{ marginLeft: '5px', background: 'none', border: 'none', color: '#991b1b', cursor: 'pointer', padding: 0, fontSize: '11px' }}>×</button>
+                            </span>
+                          );
+                        }
+                        // El mes que todavía no terminó no se liquida, y el botón no está:
+                        // un cartel al lado del botón no habría evitado el error de
+                        // diciembre, porque el problema fue no mirar qué mes estaba abierto.
+                        if (!liquidable.ok) {
+                          return (
+                            <span title={liquidable.motivo}
+                              style={{ fontSize: '11px', padding: '2px 7px', background: '#f9fafb', border: '1px dashed #d1d5db', color: '#9ca3af', borderRadius: '4px' }}>
+                              Sin liquidar
                             </span>
                           );
                         }
