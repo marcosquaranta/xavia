@@ -2,10 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
 import { readSheet } from '@/lib/sheets';
 import type { VentaDia, ClienteVenta } from '@/lib/types';
-import { ARTICULOS } from '@/lib/articulos';
-import { leerArticulosExtra } from '@/lib/articulosVenta';
-import { remitosDeFacturas, totalDe, type ArticuloRemito, type Remito } from '@/lib/remitos';
+import { remitosDeFacturas, totalDe, type Remito } from '@/lib/remitos';
 import { remitoPdf, nombreArchivo } from '@/lib/remitoPdf';
+import { enviarRemitoPorMail, catalogoRemito } from '@/lib/remitoEnviar';
 import { claveComprobante } from '@/lib/comprobantes';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 
@@ -23,20 +22,11 @@ export const maxDuration = 300;
 const DIAS_DEFECTO = 7;
 const DIAS_MAX = 30;
 
-async function catalogo(): Promise<ArticuloRemito[]> {
-  const extras = await leerArticulosExtra().catch(() => []);
-  // Los del código y los dados de alta desde Admin. Si acá fuera solo la lista del código,
-  // un artículo nuevo saldría con cantidad cero en el remito y la entrega quedaría
-  // documentada de menos.
-  return [...ARTICULOS, ...extras.filter((e) => !ARTICULOS.some((a) => a.key === e.key))]
-    .map((a) => ({ key: a.key, label: a.label, unidad: a.unidad === 'kg' ? 'kg' : 'u' }));
-}
-
 async function armar(dias: number): Promise<Remito[]> {
   const [ventas, clientes, arts] = await Promise.all([
     readSheet<VentaDia>('Ventas'),
     readSheet<ClienteVenta>('Clientes'),
-    catalogo(),
+    catalogoRemito(),
   ]);
   return remitosDeFacturas({ ventas, clientes, articulos: arts, hoy: fechaArgentinaHoy(), dias });
 }
@@ -103,54 +93,11 @@ export async function POST(req: NextRequest) {
     const fallados: { numero: string; cliente: string; error: string }[] = [];
 
     for (const r of aMandar) {
-      // Sin dirección no se manda y se dice cuál: un "se enviaron 6 de 8" sin nombres deja
-      // a alguien revisando ocho clientes para encontrar los dos que faltaron.
-      if (!r.email) {
-        fallados.push({ numero: r.numeroFactura, cliente: r.cliente, error: 'el cliente no tiene mail cargado (ni general ni de cobranzas)' });
-        continue;
-      }
-      try {
-        const pdf = await remitoPdf(r);
-        const t = totalDe(r);
-        const detalle = r.porSucursal.map((s) => {
-          const items = s.lineas.map((l) => `${l.cantidad} ${l.unidad === 'kg' ? 'kg' : 'u'} de ${l.articulo}`).join(', ');
-          return s.sucursal && s.sucursal !== r.cliente ? `<li><strong>${s.sucursal}</strong>: ${items}</li>` : `<li>${items}</li>`;
-        }).join('');
-
-        const html = `
-          <div style="font-family:system-ui,Arial,sans-serif;color:#111;max-width:600px">
-            <p style="margin:0 0 12px">Hola,</p>
-            <p style="margin:0 0 12px">
-              Va adjunto el remito de la entrega del <strong>${r.fecha.split('-').reverse().join('/')}</strong>,
-              correspondiente a la factura <strong>${r.numeroFactura}</strong>.
-            </p>
-            <ul style="margin:0 0 12px;padding-left:18px;color:#374151;font-size:14px">${detalle}</ul>
-            <p style="margin:0 0 12px;color:#374151;font-size:14px">
-              Total entregado: ${[t.unidades > 0 ? `${t.unidades} unidades` : '', t.kilos > 0 ? `${t.kilos} kg` : ''].filter(Boolean).join(' + ')}.
-            </p>
-            <p style="margin:0 0 4px;color:#6b7280;font-size:13px">Cualquier diferencia, avisanos y lo revisamos.</p>
-            <p style="margin:16px 0 0;color:#6b7280;font-size:13px">Xavia</p>
-          </div>`;
-
-        const res = await fetch('https://api.resend.com/emails', {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            from: 'Xavia <ventas@xavia.com.ar>',
-            to: [r.email],
-            subject: `Remito de la entrega del ${r.fecha.split('-').reverse().join('/')} — factura ${r.numeroFactura}`,
-            html,
-            attachments: [{ filename: nombreArchivo(r), content: Buffer.from(pdf).toString('base64') }],
-          }),
-        });
-        if (!res.ok) {
-          const err = await res.text().catch(() => '');
-          throw new Error(`Resend ${res.status}: ${err.slice(0, 150)}`);
-        }
-        enviados.push({ numero: r.numeroFactura, cliente: r.cliente, email: r.email });
-      } catch (e: any) {
-        fallados.push({ numero: r.numeroFactura, cliente: r.cliente, error: e?.message || 'no se pudo enviar' });
-      }
+      const env = await enviarRemitoPorMail(r);
+      if (env.ok) enviados.push({ numero: r.numeroFactura, cliente: r.cliente, email: r.email });
+      // Sin dirección, o si Resend lo rechazó, se dice CUÁL falló: un "se enviaron 6 de 8"
+      // sin nombres deja a alguien revisando ocho clientes para encontrar los dos que faltaron.
+      else fallados.push({ numero: r.numeroFactura, cliente: r.cliente, error: env.error || 'no se pudo enviar' });
     }
 
     // Las pedidas que no se encontraron: son facturas fuera de la ventana o sin ventas

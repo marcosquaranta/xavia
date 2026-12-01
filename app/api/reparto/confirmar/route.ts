@@ -52,6 +52,7 @@ export async function POST(req: NextRequest) {
     const sucursal = String(body?.sucursal || '');
     const nota = String(body?.nota || '').slice(0, 300);
     const cajonesDevueltos = Math.max(0, Math.round(Number(body?.cajones_devueltos) || 0));
+    const cajonesDejados = Math.max(0, Math.round(Number(body?.cajones_dejados) || 0));
     if (!fecha || !idControl) return NextResponse.json({ error: 'Faltan datos de la entrega.' }, { status: 400 });
 
     const hoy = fechaArgentinaHoy();
@@ -104,6 +105,7 @@ export async function POST(req: NextRequest) {
       validado_por: user.email,
       validado_en: new Date().toISOString(),
       lineas,
+      cajones_dejados: cajonesDejados,
       cajones_devueltos: cajonesDevueltos,
       nota,
       comprobante: grupo.comprobante || '',
@@ -112,25 +114,35 @@ export async function POST(req: NextRequest) {
     // 1. La entrega, primero y pase lo que pase.
     await guardarEntrega(entrega);
 
-    // 2. Los cajones devueltos. Se escribe la misma hoja y con la misma forma que
+    // 2. Los cajones, los dos lados. Se escribe la misma hoja y con la misma forma que
     //    /api/cajones/movimiento: la pantalla de Cajones los lee sin enterarse de que
     //    vinieron de acá. `diferencia_paq` queda en 0 — es solo para los ajustes por
     //    conteo físico, y esto no es un conteo.
-    if (cajonesDevueltos > 0) {
+    //
+    //    Van como DOS movimientos y no como el neto: el saldo sale igual, pero el neto
+    //    borra la única información que hay acá —cuántos se dejaron y cuántos volvieron—
+    //    y eso es justo lo que se quiere mirar cuando un cliente acumula cajones afuera.
+    const movs: { tipo: 'entrega' | 'devolucion'; cantidad: number }[] = [
+      ...(cajonesDejados > 0 ? [{ tipo: 'entrega' as const, cantidad: cajonesDejados }] : []),
+      ...(cajonesDevueltos > 0 ? [{ tipo: 'devolucion' as const, cantidad: cajonesDevueltos }] : []),
+    ];
+    if (movs.length) {
       try {
         await asegurarHoja('CajonesMovimientos', HEADERS_CAJONES);
         await asegurarColumna('CajonesMovimientos', 'sucursal');
-        await appendRowObj('CajonesMovimientos', {
-          id_movimiento: `CAJ-${Date.now()}`,
-          fecha, id_control: idControl,
-          nombre_cliente: grupo.cliente,
-          sucursal,
-          tipo: 'devolucion',
-          cantidad: cajonesDevueltos,
-          usuario: user.email,
-          notas: 'Cargado desde el reparto al confirmar la entrega',
-          diferencia_paq: 0,
-        });
+        for (const m of movs) {
+          await appendRowObj('CajonesMovimientos', {
+            id_movimiento: `CAJ-${Date.now()}-${m.tipo === 'entrega' ? 'E' : 'D'}`,
+            fecha, id_control: idControl,
+            nombre_cliente: grupo.cliente,
+            sucursal,
+            tipo: m.tipo,
+            cantidad: m.cantidad,
+            usuario: user.email,
+            notas: 'Cargado desde el reparto al confirmar la entrega',
+            diferencia_paq: 0,
+          });
+        }
       } catch (e) {
         // Un cajón que no se pudo anotar no puede tumbar la confirmación de la entrega:
         // la entrega decide una factura, el cajón no.

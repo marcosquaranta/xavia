@@ -150,3 +150,30 @@ export function totalDe(r: Remito): { unidades: number; kilos: number } {
   }
   return { unidades: Math.round(unidades), kilos: Math.round(kilos * 10) / 10 };
 }
+
+// ── El remito de una factura que se está emitiendo ahora ─────────────────────────────
+//
+// `remitosDeFacturas` sale de la planilla, donde la venta ya tiene su número. Al emitir
+// todavía no lo tiene: el número existe recién cuando Xubio contesta, y la fila se escribe
+// después. Para eso está esto, que pide el número aparte.
+//
+// Es la MISMA función: se le pasan las filas con el número ya puesto. No hay una segunda
+// forma de armar un remito, así que el que sale solo al facturar y el que se manda a mano
+// desde el historial no pueden diferir.
+export function remitoDeVentas(args: {
+  ventas: VentaDia[];
+  clientes: ClienteVenta[];
+  articulos: ArticuloRemito[];
+  numeroFactura: string;
+  hoy: string;
+}): Remito | null {
+  const numero = String(args.numeroFactura || '').trim();
+  if (!numero) return null;
+  const marcadas = args.ventas.map((v) => ({ ...v, exportado: numero } as VentaDia));
+  // 60 días de ventana: las fechas de las ventas que entran en una factura son de los días
+  // anteriores, y acá el recorte por fecha no filtra nada —las filas ya vienen elegidas.
+  const out = remitosDeFacturas({
+    ventas: marcadas, clientes: args.clientes, articulos: args.articulos, hoy: args.hoy, dias: 60,
+  });
+  return out[0] || null;
+}

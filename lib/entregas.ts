@@ -28,7 +28,7 @@ import { nombreClienteVisible } from './clientes';
 export const HOJA_ENTREGAS = 'Entregas';
 export const HEADERS_ENTREGAS = [
   'id_entrega', 'fecha', 'id_control', 'sucursal', 'estado',
-  'validado_por', 'validado_en', 'lineas', 'cajones_devueltos', 'nota', 'comprobante',
+  'validado_por', 'validado_en', 'lineas', 'cajones_dejados', 'cajones_devueltos', 'nota', 'comprobante',
 ];
 
 // 'validada' = alguien dijo qué se entregó. 'auto' = nadie dijo nada y se facturó a las 14
@@ -53,6 +53,10 @@ export interface Entrega {
   validado_por: string;
   validado_en: string;
   lineas: LineaEntrega[];
+  // Los dos lados del movimiento de cajones, dichos por el que estuvo ahi. Antes solo se
+  // anotaba lo que volvia, asi que el saldo del cliente solo podia bajar: los que se le
+  // dejaban se cargaban despues a mano desde Cajones, o no se cargaban.
+  cajones_dejados: number;
   cajones_devueltos: number;
   nota: string;
   comprobante: string;    // la factura que salió de esta entrega, cuando ya salió
@@ -92,6 +96,7 @@ export function parseEntrega(row: any): Entrega {
     validado_por: String(row?.validado_por || ''),
     validado_en: String(row?.validado_en || ''),
     lineas,
+    cajones_dejados: num(row?.cajones_dejados),
     cajones_devueltos: num(row?.cajones_devueltos),
     nota: String(row?.nota || ''),
     comprobante: String(row?.comprobante || ''),
@@ -119,6 +124,7 @@ export interface EntregaDelDia {
   estado: 'sin_confirmar' | EstadoEntrega;
   validado_por: string;
   validado_en: string;
+  cajones_dejados: number;
   cajones_devueltos: number;
 }
 
@@ -155,6 +161,7 @@ export function entregasDelDia(
         estado: ya ? ya.estado : 'sin_confirmar',
         validado_por: ya?.validado_por || '',
         validado_en: ya?.validado_en || '',
+        cajones_dejados: ya?.cajones_dejados || 0,
         cajones_devueltos: ya?.cajones_devueltos || 0,
       });
     }

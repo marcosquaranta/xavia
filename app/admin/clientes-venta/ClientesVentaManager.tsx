@@ -201,6 +201,7 @@ function ClienteRow({ c, precios, cambios, onSaved, todos = [], extrasUnidad = [
     email: String((c as any).email || ''),
     email_cobranza: String((c as any).email_cobranza || ''),
     factura_al_cargar: String((c as any).factura_al_cargar || ''),
+    remito_por_mail: (c as any).remito_por_mail === 'SI' ? 'SI' : 'NO',
     recordatorio_cobro: (c as any).recordatorio_cobro === 'SI' ? 'SI' : 'NO',
     retencion_ganancias_pct: String((c as any).retencion_ganancias_pct || ''),
   });
@@ -446,6 +447,18 @@ Esto NO se puede deshacer. ¿Confirmás?`;
                     <option value="">Cuando el reparto confirma la entrega (lo normal)</option>
                     <option value="SI">Al cargar la venta, sin esperar el remito</option>
                   </select>
+                </div>
+                <div>
+                  {/* El remito no es un comprobante fiscal: documenta la entrega. Que salga
+                      solo o a mano es una preferencia del cliente, y vive en su ficha. */}
+                  <label style={{ fontSize: '11px' }} title="Marcado, al emitirse la factura se le manda el remito en PDF a la dirección de la ficha, sin que nadie tenga que apretar nada. Sin marcar, se le manda a mano desde el historial de facturación cuando lo pide.">
+                    Remito por mail
+                  </label>
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px' }}>
+                    <input type="checkbox" checked={fields.remito_por_mail === 'SI'} disabled={saving}
+                      onChange={e => setFields(f => ({ ...f, remito_por_mail: e.target.checked ? 'SI' : 'NO' }))} />
+                    Mandarle siempre el remito al facturar
+                  </label>
                 </div>
                 <div>
                   <label style={{ fontSize: '11px' }}>Unidad de venta</label>

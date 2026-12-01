@@ -233,6 +233,7 @@ export async function POST(req: NextRequest) {
             + `<td style="padding:7px 10px;border-bottom:1px solid #f0f0f0;font-family:monospace">${e.numero || '—'}</td>`
             + `<td style="padding:7px 10px;border-bottom:1px solid #f0f0f0;text-align:right;font-weight:700">${plata(e.total)}</td>`
             + `<td style="padding:7px 10px;border-bottom:1px solid #f0f0f0;color:${e.mailEnviado ? '#166534' : '#b45309'}">${e.mailEnviado || 'no se envió'}</td>`
+            + `<td style="padding:7px 10px;border-bottom:1px solid #f0f0f0;color:#6b7280">${e.remitoEnviado || '—'}</td>`
             + '</tr>').join('');
           const tabla = emitidasYa.length
             ? '<table style="border-collapse:collapse;width:100%;font-size:13px;margin-bottom:14px">'
@@ -241,6 +242,7 @@ export async function POST(req: NextRequest) {
               + '<th style="padding:6px 10px;text-align:left">Comprobante</th>'
               + '<th style="padding:6px 10px;text-align:right">Importe</th>'
               + '<th style="padding:6px 10px;text-align:left">Enviada a</th>'
+              + '<th style="padding:6px 10px;text-align:left">Remito a</th>'
               + `</tr></thead><tbody>${filas}</tbody></table>`
             : '';
           const fallas = erroresYa.length

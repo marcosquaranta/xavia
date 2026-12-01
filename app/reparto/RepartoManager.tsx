@@ -17,7 +17,7 @@ interface Entrega {
   clave: string; fecha: string; id_control: string; cliente: string; sucursal: string;
   lineas: Linea[]; yaFacturada: boolean; comprobante: string;
   estado: 'sin_confirmar' | 'validada' | 'auto';
-  validado_por: string; validado_en: string; cajones_devueltos: number; cajonesAfuera: number;
+  validado_por: string; validado_en: string; cajones_dejados: number; cajones_devueltos: number; cajonesAfuera: number;
 }
 
 const LS_PENDIENTES = 'reparto_pendientes_v1';
@@ -47,6 +47,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
   const [abierta, setAbierta] = useState<string | null>(null);
   const [borrador, setBorrador] = useState<Record<string, number>>({});
   const [cajones, setCajones] = useState(0);
+  const [dejados, setDejados] = useState(0);
   const [envios, setEnvios] = useState<Record<string, Envio>>({});
   const [exito, setExito] = useState<{ clave: string; cliente: string; comprobante: string; diferencias: number } | null>(null);
 
@@ -112,6 +113,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
   const abrir = (e: Entrega) => {
     setBorrador(Object.fromEntries(e.lineas.map((l) => [`${l.id_venta}||${l.key}`, l.entregado])));
     setCajones(e.cajones_devueltos || 0);
+    setDejados(e.cajones_dejados || 0);
     setAbierta(e.clave);
     setExito(null);
   };
@@ -123,7 +125,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
     }));
     const payload = {
       fecha: e.fecha, id_control: e.id_control, sucursal: e.sucursal,
-      lineas, cajones_devueltos: cajones, nota: '',
+      lineas, cajones_dejados: dejados, cajones_devueltos: cajones, nota: '',
     };
     // Primero al celular, después al servidor. Si el orden fuera al revés, una entrega
     // confirmada sin señal se perdería sin que nadie se entere.
@@ -132,7 +134,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
     const difs = lineas.filter((l, i) => l.entregado !== e.lineas[i].pedido).length;
     setExito({ clave: e.clave, cliente: e.cliente, comprobante: '', diferencias: difs });
     setEntregas((prev) => prev.map((x) => x.clave === e.clave
-      ? { ...x, estado: 'validada', validado_por: nombre, validado_en: new Date().toISOString(), cajones_devueltos: cajones, lineas: x.lineas.map((l, i) => ({ ...l, entregado: lineas[i].entregado })) }
+      ? { ...x, estado: 'validada', validado_por: nombre, validado_en: new Date().toISOString(), cajones_dejados: dejados, cajones_devueltos: cajones, lineas: x.lineas.map((l, i) => ({ ...l, entregado: lineas[i].entregado })) }
       : x));
     const j = await enviar(e.clave, payload);
     if (j) setExito({ clave: e.clave, cliente: e.cliente, comprobante: j.comprobante || '', diferencias: difs });
@@ -190,16 +192,29 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
             );
           })}
 
+          {/* Los dos lados del movimiento de cajones. Antes solo se preguntaba lo que volvía,
+              así que el saldo del cliente solo podía bajar: los que se le dejaban se cargaban
+              después a mano desde Cajones, o no se cargaban nunca. */}
+          <div style={{ background: 'white', border: '1px solid #e5e7eb', borderRadius: '12px', padding: '11px 13px', display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: '15.5px', fontWeight: 700, color: '#111827' }}>Cajones que les dejé</div>
+              <div style={{ fontSize: '12px', color: '#9ca3af', marginTop: '2px' }}>los que quedaron con la mercadería</div>
+            </div>
+            <button type="button" aria-label="Menos cajones dejados" onClick={() => setDejados((c) => Math.max(0, c - 1))} style={botonPaso}>−</button>
+            <span style={{ minWidth: '42px', textAlign: 'center', fontSize: '24px', fontWeight: 800, color: '#111827' }}>{dejados}</span>
+            <button type="button" aria-label="Más cajones dejados" onClick={() => setDejados((c) => c + 1)} style={botonPaso}>+</button>
+          </div>
+
           <div style={{ background: 'white', border: '1px solid #e5e7eb', borderRadius: '12px', padding: '11px 13px', display: 'flex', alignItems: 'center', gap: '10px' }}>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: '15.5px', fontWeight: 700, color: '#111827' }}>Cajones que me devolvieron</div>
               <div style={{ fontSize: '12px', color: '#9ca3af', marginTop: '2px' }}>
-                {detalle.cajonesAfuera > 0 ? `tienen ${detalle.cajonesAfuera} afuera` : 'no figuran con cajones afuera'}
+                {detalle.cajonesAfuera > 0 ? `tenían ${detalle.cajonesAfuera} afuera antes de hoy` : 'no figuran con cajones afuera'}
               </div>
             </div>
-            <button type="button" aria-label="Menos cajones" onClick={() => setCajones((c) => Math.max(0, c - 1))} style={botonPaso}>−</button>
+            <button type="button" aria-label="Menos cajones devueltos" onClick={() => setCajones((c) => Math.max(0, c - 1))} style={botonPaso}>−</button>
             <span style={{ minWidth: '42px', textAlign: 'center', fontSize: '24px', fontWeight: 800, color: '#111827' }}>{cajones}</span>
-            <button type="button" aria-label="Más cajones" onClick={() => setCajones((c) => c + 1)} style={botonPaso}>+</button>
+            <button type="button" aria-label="Más cajones devueltos" onClick={() => setCajones((c) => c + 1)} style={botonPaso}>+</button>
           </div>
 
           {detalle.yaFacturada && (

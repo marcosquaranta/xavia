@@ -3,7 +3,7 @@
 // Separado de lib/entregas.ts a propósito: ahí vive la lógica pura, que se puede testear
 // sin tocar Google. Acá solo está el acceso a la hoja.
 
-import { readSheet, appendRowObj, batchUpdateRows, asegurarHoja } from './sheets';
+import { readSheet, appendRowObj, batchUpdateRows, asegurarHoja, asegurarColumnas } from './sheets';
 import { HOJA_ENTREGAS, HEADERS_ENTREGAS, parseEntrega, claveEntrega, type Entrega } from './entregas';
 
 export async function leerEntregas(): Promise<Entrega[]> {
@@ -18,6 +18,9 @@ export async function leerEntregas(): Promise<Entrega[]> {
 // Por eso las líneas que se escriben vienen con el pedido de la fila vieja cuando la hay.
 export async function guardarEntrega(e: Entrega): Promise<void> {
   await asegurarHoja(HOJA_ENTREGAS, HEADERS_ENTREGAS);
+  // `asegurarHoja` no toca una hoja que ya existe, y `appendRowObj` descarta en silencio
+  // lo que no esta en el header: sin esto los cajones dejados no se guardarian.
+  await asegurarColumnas(HOJA_ENTREGAS, ['cajones_dejados']).catch(() => null);
   const filas = await readSheet<any>(HOJA_ENTREGAS).catch(() => [] as any[]);
   const clave = claveEntrega(e.fecha, e.id_control, e.sucursal);
   const existente = filas.find((f) => claveEntrega(f.fecha, f.id_control, f.sucursal) === clave);
@@ -31,6 +34,7 @@ export async function guardarEntrega(e: Entrega): Promise<void> {
     validado_por: e.validado_por,
     validado_en: e.validado_en,
     lineas: JSON.stringify(e.lineas),
+    cajones_dejados: e.cajones_dejados,
     cajones_devueltos: e.cajones_devueltos,
     nota: e.nota,
     comprobante: e.comprobante,

@@ -3,6 +3,8 @@ import { letraYPuntoDeVenta } from './controlLetra';
 import { registrarEmitidas } from './caePendientes';
 import { mailDelCliente } from './remitos';
 import { completarComprobante } from './completarComprobante';
+import { remitoDeVentas } from './remitos';
+import { enviarRemitoPorMail, catalogoRemito } from './remitoEnviar';
 import { nombreClienteVisible } from './clientes';
 import { idsRepetidos, revisarIdentidad } from './identidadCliente';
 import type { ClienteVenta, PrecioVenta, VentaDia } from './types';
@@ -319,6 +321,10 @@ export async function emitirPendientes(
   // Una sola lectura del catálogo para toda la corrida: incluye los artículos dados de
   // alta en Admin, que antes no entraban en ningún renglón de la factura.
   const cat = await catalogoCompleto();
+  // El catálogo del remito se lee recién cuando aparece el primer cliente que lo tiene
+  // marcado: la mayoría no lo tiene, y sería una lectura más de la planilla por corrida
+  // para nada.
+  let artsRemito: Awaited<ReturnType<typeof catalogoRemito>> | null = null;
 
   const [clientes, precios, ventas] = await Promise.all([
     readSheet<ClienteVenta>('Clientes'),
@@ -578,7 +584,34 @@ export async function emitirPendientes(
       const caeFinal = completado.cae;
       const mailEnviado = completado.mailEnviado;
 
-      emitidas.push({ ...emitida, cae: caeFinal || emitida.cae, mailEnviado } as any);
+      // ── Y el remito, a los clientes que lo piden siempre ─────────────────────────
+      //
+      // Marca de la ficha (ver remito_por_mail en lib/types.ts). Sale del mismo armado
+      // que el botón del historial, así que dice exactamente lo que se facturó.
+      //
+      // Va después de la factura y no en su lugar: el remito documenta la entrega, no la
+      // reemplaza. Si falla no se toca nada — la factura ya salió — y queda en el log y en
+      // el resultado, para poder mandarlo a mano desde el historial.
+      let remitoEnviado = '';
+      if (String((cliente as any).remito_por_mail || '').trim().toUpperCase() === 'SI' && res.numeroDocumento) {
+        try {
+          if (!artsRemito) artsRemito = await catalogoRemito();
+          const rem = remitoDeVentas({
+            ventas: lineas, clientes, articulos: artsRemito,
+            numeroFactura: res.numeroDocumento, hoy: hoyAR,
+          });
+          if (!rem) console.error(`[facturacionEmitir] ${nombre} ${res.numeroDocumento}: no se pudo armar el remito.`);
+          else {
+            const env = await enviarRemitoPorMail(rem);
+            if (env.ok) remitoEnviado = rem.email;
+            else console.error(`[facturacionEmitir] ${nombre} ${res.numeroDocumento}: remito no enviado — ${env.error}`);
+          }
+        } catch (e) {
+          console.error(`[facturacionEmitir] ${nombre} ${res.numeroDocumento}: error con el remito:`, e);
+        }
+      }
+
+      emitidas.push({ ...emitida, cae: caeFinal || emitida.cae, mailEnviado, remitoEnviado } as any);
       paraRegistrar.push({ cliente: nombre, numero: res.numeroDocumento, cae: caeFinal, fechaVenta, mailEnviado });
       await batchUpdateRows('Ventas', 'id_venta', lineas.map(l => ({
         keyValue: l.id_venta, fila: filaDe(l),

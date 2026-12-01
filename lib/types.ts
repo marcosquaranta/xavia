@@ -230,6 +230,11 @@ export interface ClienteVenta {
   // mercaderia (La Gallega, 7 de la manana): ahi se factura primero y, si despues se
   // entrego otra cosa, va una nota de credito. Para todos los demas es al reves.
   factura_al_cargar: 'SI' | 'NO' | '';
+  // 'SI' = a este cliente se le manda el remito por mail SIEMPRE, solo, al facturar. El
+  // remito sale de la factura que acaba de emitirse (ver lib/remitos.ts), asi que dice
+  // exactamente lo que se facturo. '' o 'NO' = se le manda a mano desde el historial,
+  // cuando alguien lo pide.
+  remito_por_mail: 'SI' | 'NO' | '';
   // Porcentaje de retención de ganancias que este cliente aplica al pagar. Vacío o 0 = no
   // retiene. Con esto la app propone sola cuánto retuvo en cada cobro, en vez de que haya
   // que sacar la cuenta cada vez — y es una cuenta que se saca mal seguido (ver
