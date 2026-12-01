@@ -131,7 +131,8 @@ export async function GET(req: NextRequest) {
         tipo: Number(c?.tipo) || 0,
         cliente: String(c?.cliente?.nombre || ''),
         importe: Math.round(Number(c?.importetotal) || 0),
-        mail: m.email,
+        mail: m.emails.join(', '),
+        mails: m.emails,
         mailDe: m.de,
         esNC: Number(c?.tipo) !== 1 || esNotaDeCredito.has(claveNum(c?.numeroDocumento)),
       };
@@ -161,12 +162,14 @@ export async function GET(req: NextRequest) {
 
       // El mail va DESPUÉS del CAE y solo si el CAE salió: mandarle al cliente un PDF sin
       // autorizar es mandarle algo que no es una factura.
-      const destino = mailA || p.mail;
+      // `mailA` es la prueba a una direccion nuestra: pisa las del cliente, no se suma.
+      const destinos = mailA ? [mailA] : p.mails;
+      const destino = destinos.join(', ');
       let mail: { ok: boolean; error?: string } = { ok: false, error: 'no se intentó' };
-      if (!sinMail && destino) {
-        mail = await enviarComprobantePorMail({ transaccionid: p.transaccionid, destinatarios: [destino] });
+      if (!sinMail && destinos.length) {
+        mail = await enviarComprobantePorMail({ transaccionid: p.transaccionid, destinatarios: destinos });
         if (!mail.ok) errores.push(`${p.numero} (${p.cliente}): CAE OK pero el mail falló — ${mail.error}`);
-      } else if (!sinMail && !destino) {
+      } else if (!sinMail && !destinos.length) {
         errores.push(`${p.numero} (${p.cliente}): CAE OK pero el cliente no tiene mail cargado.`);
       }
 

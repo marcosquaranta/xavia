@@ -177,7 +177,7 @@ export async function POST(req: NextRequest) {
             seFacturaAlCargar: marcado,
             // Lo que importa solo si está marcado: al resto se le factura por otro camino.
             estaEnXubio: marcado ? nombresXubio.has(norm(nombreXubio)) : null,
-            mailDestino: marcado ? (m.email || null) : null,
+            mailDestino: marcado ? (m.emails.join(', ') || null) : null,
             mailDe: marcado ? m.de : null,
             lineas: aCargar.filter((v) => String(v.id_control) === id).length,
           };

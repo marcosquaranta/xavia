@@ -65,8 +65,8 @@ export async function completarComprobante(args: {
     } else if (!destino.email) {
       problemas.push(`${numero}: autorizado pero el cliente no tiene mail cargado, no se envio.`);
     } else {
-      const m = await enviarComprobantePorMail({ transaccionid: args.transaccionid, destinatarios: [destino.email] });
-      if (m.ok) mailEnviado = destino.email;
+      const m = await enviarComprobantePorMail({ transaccionid: args.transaccionid, destinatarios: destino.emails });
+      if (m.ok) mailEnviado = destino.emails.join(', ');
       else problemas.push(`${numero}: CAE OK pero el mail fallo — ${m.error}`);
     }
   } catch (e: any) {

@@ -1,8 +1,8 @@
 import { readSheet, batchUpdateRows, filaDe } from './sheets';
 import { letraYPuntoDeVenta } from './controlLetra';
 import { registrarEmitidas } from './caePendientes';
-import { mailDelCliente } from './remitos';
 import { completarComprobante } from './completarComprobante';
+import { direccionesDeMail } from './direccionesMail';
 import { remitoDeVentas } from './remitos';
 import { enviarRemitoPorMail, catalogoRemito } from './remitoEnviar';
 import { nombreClienteVisible } from './clientes';
@@ -74,7 +74,7 @@ function getPrecio(precios: PrecioVenta[], id_control: string, sucursal: string,
 // Manda al cliente (Factura B, sin CAE) el detalle de su compra por mail — no es un
 // comprobante fiscal, es simplemente el detalle de lo que se le vendió.
 async function enviarDetalleVentaCliente(
-  email: string, nombreCliente: string, fecha: string,
+  emails: string[], nombreCliente: string, fecha: string,
   detalle: { nombre: string; cantidad: number; precio: number; importe: number }[], total: number
 ): Promise<boolean> {
   if (!process.env.RESEND_API_KEY) { console.error('[facturacionEmitir] RESEND_API_KEY no configurada, no se envía detalle al cliente'); return false; }
@@ -112,15 +112,15 @@ async function enviarDetalleVentaCliente(
       headers: { 'Authorization': `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         from: 'Xavia <ventas@xavia.com.ar>',
-        to: [email],
+        to: emails,
         subject: `Detalle de tu compra — Xavia — ${fecha}`,
         html,
       }),
     });
-    if (!res.ok) { const err = await res.json().catch(() => ({})); console.error(`[facturacionEmitir] Resend rechazó el mail a ${email}:`, err); }
+    if (!res.ok) { const err = await res.json().catch(() => ({})); console.error(`[facturacionEmitir] Resend rechazó el mail a ${emails.join(', ')}:`, err); }
     return res.ok;
   } catch (e: any) {
-    console.error(`[facturacionEmitir] excepción enviando detalle a ${email}:`, e);
+    console.error(`[facturacionEmitir] excepción enviando detalle a ${emails.join(', ')}:`, e);
     return false;
   }
 }
@@ -543,12 +543,15 @@ export async function emitirPendientes(
       // Factura B (sin CAE, no se informa a AFIP): el cliente no recibe nada de Xubio,
       // así que le mandamos nosotros el detalle de la venta por mail.
       if (cliente.tipo_factura === 'B') {
-        const email = String(cliente.email || '').trim();
-        if (!email) {
+        // Todas las direcciones de la ficha, no el campo entero como si fuera una: con
+        // dos mails separados por coma, Resend descartaba el envio completo.
+        const dirs = direccionesDeMail(cliente.email);
+        const email = dirs.join(', ');
+        if (!dirs.length) {
           emitida.emailCliente = 'sin_email';
         } else {
           const total = detalle.reduce((a, d) => a + d.importe, 0);
-          const ok = await enviarDetalleVentaCliente(email, cliente.nombre_display || cliente.nombre_xubio, fechaVenta, detalle, total);
+          const ok = await enviarDetalleVentaCliente(dirs, cliente.nombre_display || cliente.nombre_xubio, fechaVenta, detalle, total);
           emitida.emailCliente = ok ? 'enviado' : 'error';
         }
       }
@@ -603,7 +606,7 @@ export async function emitirPendientes(
           if (!rem) console.error(`[facturacionEmitir] ${nombre} ${res.numeroDocumento}: no se pudo armar el remito.`);
           else {
             const env = await enviarRemitoPorMail(rem);
-            if (env.ok) remitoEnviado = rem.email;
+            if (env.ok) remitoEnviado = (rem.emails.length ? rem.emails : [rem.email]).join(', ');
             else console.error(`[facturacionEmitir] ${nombre} ${res.numeroDocumento}: remito no enviado — ${env.error}`);
           }
         } catch (e) {

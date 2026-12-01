@@ -1,4 +1,5 @@
 import { asegurarHoja, asegurarColumna, readSheet, appendRowObj, appendRowsObj } from './sheets';
+import { direccionesDeMail } from './direccionesMail';
 // Solo los comprobantes: las facturas se emiten en Xubio y de ahí salen. Las cobranzas ya
 // no se leen — lo que decide si una factura está cobrada es lo que registramos nosotros.
 import { getComprobantes } from './xubio';
@@ -82,16 +83,9 @@ export const COL_ANTIGUEDAD_HASTA = 'recordatorio_antiguedad_hasta'; // hasta cu
 //
 // Mientras la app no sepa qué factura está paga, la ventana es la única defensa: se reclama
 // una vez, en el momento en que tiene sentido, y después se deja de insistir.
-// Las direcciones de un campo de mail. En la ficha del cliente se escribe de todas las
-// formas: "a@x.com, b@x.com", con punto y coma, con un nombre adelante, con espacios.
-// Mandar el campo entero como UNA dirección hace que Resend la descarte y el cliente no
-// reciba nada — y como la copia interna sí sale, desde acá parece que se envió bien.
-export function direccionesDeMail(texto: any): string[] {
-  return String(texto || '')
-    .split(/[,;\s]+/)
-    .map((x) => x.trim().replace(/^<|>$/g, ''))
-    .filter((x) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
-}
+// `direccionesDeMail` vive en lib/direccionesMail.ts, que no importa nada: tambien lo
+// usan las facturas y los remitos. Se re-exporta para no tocar a quien ya lo pedia de aca.
+export { direccionesDeMail } from './direccionesMail';
 
 export const ANTIGUEDAD_DEFAULT = 7;
 export const ANTIGUEDAD_HASTA_DEFAULT = 14;

@@ -481,13 +481,16 @@ Esto NO se puede deshacer. ¿Confirmás?`;
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(170px,1fr))', gap: '8px', marginBottom: '10px' }}>
                 <div>
                   <label style={{ fontSize: '11px' }}>Mail general</label>
-                  <input type="email" value={fields.email} onChange={e => setFields(f => ({ ...f, email: e.target.value }))} disabled={saving} placeholder="contacto@cliente.com" />
+                  {/* `multiple` porque se puede poner mas de una direccion separada por coma:
+                      sin eso el navegador marca el campo como invalido. Ver direccionesDeMail. */}
+                  <input type="email" multiple value={fields.email} onChange={e => setFields(f => ({ ...f, email: e.target.value }))} disabled={saving} placeholder="contacto@cliente.com, compras@cliente.com" />
+                  <p style={{ margin: '2px 0 0', fontSize: '10px', color: '#9ca3af' }}>Acá va la factura y el remito. Más de uno, separados por coma.</p>
                 </div>
                 <div>
                   <label style={{ fontSize: '11px' }}>Mail de cobranzas</label>
-                  <input type="email" value={fields.email_cobranza} onChange={e => setFields(f => ({ ...f, email_cobranza: e.target.value }))} disabled={saving}
+                  <input type="email" multiple value={fields.email_cobranza} onChange={e => setFields(f => ({ ...f, email_cobranza: e.target.value }))} disabled={saving}
                     placeholder={fields.email ? `${fields.email} (el general)` : 'administracion@cliente.com'} />
-                  <p style={{ margin: '2px 0 0', fontSize: '10px', color: '#9ca3af' }}>Si está vacío se usa el general.</p>
+                  <p style={{ margin: '2px 0 0', fontSize: '10px', color: '#9ca3af' }}>Acá van los recordatorios de pago. Si está vacío se usa el general.</p>
                 </div>
                 <div>
                   <label style={{ fontSize: '11px' }}>Retención de ganancias</label>

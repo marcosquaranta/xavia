@@ -26,7 +26,8 @@ export async function enviarRemitoPorMail(r: Remito): Promise<{ ok: boolean; err
   if (!process.env.RESEND_API_KEY) return { ok: false, error: 'RESEND_API_KEY no configurada' };
   // Sin dirección no se manda. Mandarle el remito de un cliente a la casilla de otro es
   // peor que no mandarlo.
-  if (!r.email) return { ok: false, error: 'el cliente no tiene mail cargado (ni general ni de cobranzas)' };
+  const destinos = r.emails?.length ? r.emails : (r.email ? [r.email] : []);
+  if (!destinos.length) return { ok: false, error: 'el cliente no tiene mail cargado (ni general ni de cobranzas)' };
 
   try {
     const pdf = await remitoPdf(r);
@@ -56,7 +57,7 @@ export async function enviarRemitoPorMail(r: Remito): Promise<{ ok: boolean; err
       headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         from: 'Xavia <ventas@xavia.com.ar>',
-        to: [r.email],
+        to: destinos,
         subject: `Remito de la entrega del ${r.fecha.split('-').reverse().join('/')} — factura ${r.numeroFactura}`,
         html,
         attachments: [{ filename: nombreArchivo(r), content: Buffer.from(pdf).toString('base64') }],

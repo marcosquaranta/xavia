@@ -14,6 +14,7 @@
 // Lo que sí lleva es el número de la factura, para que los dos papeles se puedan atar.
 
 import { claveComprobante } from './comprobantes';
+import { direccionesDeMail } from './direccionesMail';
 import type { VentaDia, ClienteVenta } from './types';
 
 export interface LineaRemito {
@@ -30,8 +31,11 @@ export interface Remito {
   // Las sucursales que entraron en esa factura. Un cliente de varias puede tener una sola
   // factura para todas, y el remito tiene que decir a cuál fue cada cosa.
   porSucursal: { sucursal: string; lineas: LineaRemito[] }[];
-  // Para mandarlo: el general del cliente, y si no tiene, el de cobranzas.
+  // Para mandarlo: el general del cliente, y si no tiene, el de cobranzas. `emails` son
+  // TODAS las direcciones de ese campo —en la ficha se puede escribir mas de una separada
+  // por coma— y `email` es la primera, para mostrarla en una linea.
   email: string;
+  emails: string[];
   // De dónde salió el mail, para poder decirlo en pantalla: mandar el remito a la casilla
   // de cobranzas es aceptable, pero no es lo mismo y quien aprieta tiene que saberlo.
   emailDe: 'general' | 'cobranzas' | 'ninguno';
@@ -44,12 +48,17 @@ const num = (v: any) => { const n = Number(v); return Number.isFinite(n) ? n : 0
 // Es al revés que los recordatorios de cobro, que arrancan por el de cobranzas — y está
 // bien que sea al revés: un remito es operativo y va a quien recibe la mercadería; un
 // reclamo de plata va a quien paga.
-export function mailDelCliente(c: ClienteVenta | undefined): { email: string; de: Remito['emailDe'] } {
-  const general = String((c as any)?.email || '').trim();
-  if (general.includes('@')) return { email: general, de: 'general' };
-  const cobranzas = String((c as any)?.email_cobranza || '').trim();
-  if (cobranzas.includes('@')) return { email: cobranzas, de: 'cobranzas' };
-  return { email: '', de: 'ninguno' };
+//
+// Devuelve TODAS las direcciones del campo que se use. En la ficha se puede escribir mas
+// de una separada por coma o punto y coma, y antes el campo entero viajaba como si fuera
+// una sola direccion: Xubio la parte por la coma y mas o menos funciona, pero Resend
+// —que es por donde sale el remito— la descarta entera y el cliente no recibe nada.
+export function mailDelCliente(c: ClienteVenta | undefined): { email: string; emails: string[]; de: Remito['emailDe'] } {
+  const general = direccionesDeMail((c as any)?.email);
+  if (general.length) return { email: general[0], emails: general, de: 'general' };
+  const cobranzas = direccionesDeMail((c as any)?.email_cobranza);
+  if (cobranzas.length) return { email: cobranzas[0], emails: cobranzas, de: 'cobranzas' };
+  return { email: '', emails: [], de: 'ninguno' };
 }
 
 export interface ArticuloRemito { key: string; label: string; unidad?: string }
@@ -100,6 +109,7 @@ export function remitosDeFacturas(args: {
         cliente: String(cli?.nombre_display || cli?.nombre_xubio || v.nombre_cliente || v.id_control || ''),
         porSucursal: [],
         email: mail.email,
+        emails: mail.emails,
         emailDe: mail.de,
         _suc: new Map(),
       };

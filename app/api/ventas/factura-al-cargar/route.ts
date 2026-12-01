@@ -60,7 +60,7 @@ export async function GET(_req: NextRequest) {
         cliente: c.nombre_display || c.nombre_xubio || String(c.id_control),
         nombreEnXubio: nombreXubio,
         estaEnXubio: nombresXubio.has(norm(nombreXubio)),
-        mailDestino: m.email || null,
+        mailDestino: m.emails.join(', ') || null,
         mailDe: m.de,
         tipoFactura: String(c.tipo_factura || ''),
       };

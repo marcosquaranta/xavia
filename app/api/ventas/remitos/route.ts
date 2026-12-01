@@ -65,7 +65,7 @@ export async function GET(req: NextRequest) {
         sucursales: r.porSucursal.map((s) => s.sucursal),
         renglones: r.porSucursal.reduce((a, s) => a + s.lineas.length, 0),
         total: totalDe(r),
-        email: r.email,
+        email: r.emails.join(', '),
         emailDe: r.emailDe,
       })),
     });
@@ -94,7 +94,7 @@ export async function POST(req: NextRequest) {
 
     for (const r of aMandar) {
       const env = await enviarRemitoPorMail(r);
-      if (env.ok) enviados.push({ numero: r.numeroFactura, cliente: r.cliente, email: r.email });
+      if (env.ok) enviados.push({ numero: r.numeroFactura, cliente: r.cliente, email: r.emails.join(', ') });
       // Sin dirección, o si Resend lo rechazó, se dice CUÁL falló: un "se enviaron 6 de 8"
       // sin nombres deja a alguien revisando ocho clientes para encontrar los dos que faltaron.
       else fallados.push({ numero: r.numeroFactura, cliente: r.cliente, error: env.error || 'no se pudo enviar' });
