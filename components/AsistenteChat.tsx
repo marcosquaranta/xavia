@@ -28,6 +28,7 @@ interface Propuesta {
 // puede pedir. Las de abajo son las preguntas de siempre.
 const SUGERENCIAS_ADMIN = [
   'Hacele una NC a La Gallega por 2 rúculas en la última factura',
+  'Le cobré 975.000 a Poly en Caja MQ, asignalo a las últimas 3 facturas',
   'Cargame 85.000 de flete de hoy, pagado con Macro',
   '¿Cuánto nos debe cada cliente?',
   '¿Qué falta para cerrar el mes?',
@@ -147,7 +148,7 @@ export default function AsistenteChat({ esAdmin, nombre }: { esAdmin: boolean; n
           </div>
           <div style={{ fontSize: '12.5px', color: abierto ? '#9ca3af' : '#15803d', marginTop: '2px', lineHeight: 1.45 }}>
             {esAdmin
-              ? 'Preguntale cualquier dato — y pedile que haga una nota de crédito, que facture una venta o que cargue un gasto.'
+              ? 'Preguntále cualquier dato — y pedile que registre un cobro, que haga una nota de crédito, que facture una venta o que cargue un gasto.'
               : 'tareas, siembra, lotes, cosechas, descarte y stock'}
           </div>
         </div>
@@ -258,7 +259,7 @@ export default function AsistenteChat({ esAdmin, nombre }: { esAdmin: boolean; n
 
           <p style={{ margin: '8px 0 0', fontSize: '10.5px', color: '#9ca3af', lineHeight: 1.5 }}>
             Contesta leyendo los mismos cálculos que las pantallas, así que los números coinciden. Si un dato no está
-            cargado te lo dice, en vez de darte un cero.{esAdmin ? <> <strong>Puede preparar una nota de crédito, facturar una venta, cargar un gasto o borrar un lote</strong>,
+            cargado te lo dice, en vez de darte un cero.{esAdmin ? <> <strong>Puede preparar un cobro, una nota de crédito, una factura, un gasto o el borrado de un lote</strong>,
             pero no hace nada solo: te muestra qué va a hacer y pasa recién cuando apretás el botón.</> : <> <strong>No carga ni corrige nada</strong>: para eso están las pantallas.</>}
             {!esAdmin && ' La información de plata (resultados, deudas, sueldos, precios) es solo para administración.'}
           </p>
