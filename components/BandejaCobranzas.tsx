@@ -640,6 +640,34 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
             </div>
           )}
 
+          {/* ── Lo que contestó el cliente ──────────────────────────────────────────
+              Es la respuesta a la consulta que le mandamos, y es el dato más confiable que
+              puede tener este aviso: lo dice el que pagó. Va arriba de todo lo que la app
+              dedujo, con las facturas que nombra listas para tildar de una. */}
+          {!!String((item as any).respuesta || '').trim() && (
+            <div style={{ margin: '0 0 8px', fontSize: '12px', background: '#eff6ff', border: '2px solid #93c5fd', borderRadius: '6px', padding: '8px 10px' }}>
+              <p style={{ margin: '0 0 5px', fontWeight: 800, color: '#1d4ed8', fontSize: '11.5px' }}>
+                ✉️ Contestó el cliente{(item as any).respuesta_de ? ` · ${String((item as any).respuesta_de).replace(/.*<|>.*/g, '')}` : ''}
+              </p>
+              <p style={{ margin: '0 0 6px', whiteSpace: 'pre-wrap', color: '#1e3a8a' }}>{String((item as any).respuesta)}</p>
+              {(() => {
+                // Las facturas que nombra la respuesta Y que están en su lista. Un número
+                // que el cliente escribió mal no se tilda solo: se tilda lo que existe.
+                const dichas = (String((item as any).respuesta).match(/\b[ABCEM]?[\s-]?\d{4,5}[\s-]\d{6,8}\b/g) || [])
+                  .map((t) => t.replace(/\s/g, '-').toUpperCase());
+                const reales = facturas.filter((f) => dichas.some((d) => f.numero.replace(/\D/g, '').endsWith(d.replace(/\D/g, ''))));
+                if (!reales.length) return null;
+                return (
+                  <button type="button" disabled={trabajando}
+                    onClick={() => { setElegidas(reales.map((f) => f.numero)); setACuenta(false); }}
+                    style={{ fontSize: '11px', fontWeight: 700, padding: '4px 10px', borderRadius: '5px', border: '1px solid #2563eb', background: 'white', color: '#1d4ed8', cursor: 'pointer' }}>
+                    Usar las {reales.length} que nombra ({fmt$(reales.reduce((a, f) => a + f.importe, 0))})
+                  </button>
+                );
+              })()}
+            </div>
+          )}
+
           {consulta && (
             <p style={{ margin: '0 0 6px', fontSize: '11px', padding: '4px 8px', borderRadius: '5px',
               color: consulta.startsWith('✉️') ? '#166534' : '#991b1b',

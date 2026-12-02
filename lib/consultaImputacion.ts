@@ -26,6 +26,7 @@ import {
   HOJA_RECORDATORIOS, HEADERS_RECORDATORIOS, COPIA_INTERNA, direccionesDeMail,
   COL_EMAIL, enviarMail, type RecordatorioCobro,
 } from './recordatoriosCobro';
+import { etiquetaConsulta } from './respuestaConsulta';
 import type { ClienteVenta } from './types';
 
 export interface FacturaConsulta {
@@ -35,6 +36,7 @@ export interface FacturaConsulta {
 }
 
 export interface ConsultaImputacion {
+  idItem: string;
   nombre: string;
   destinos: string[];
   pago: { importe: number; fecha: string; retencion: number; cuenta: string };
@@ -45,8 +47,11 @@ const $ = (n: number) => '$' + Math.round(Number(n) || 0).toLocaleString('es-AR'
 const dm = (f: string) => { const p = String(f || '').split('-'); return p.length === 3 ? `${p[2]}/${p[1]}` : String(f || ''); };
 const total = (fs: FacturaConsulta[]) => fs.reduce((a, f) => a + (Number(f.importe) || 0), 0);
 
+// La etiqueta al final del asunto es lo que hace que la respuesta del cliente vuelva al
+// aviso que la motivó en vez de entrar como un cobro nuevo (ver respuestaConsulta.ts). Va
+// al final y entre corchetes: se lee como una referencia, que es lo que es.
 export function asuntoConsulta(c: ConsultaImputacion): string {
-  return `Pago de ${$(c.pago.importe)} del ${dm(c.pago.fecha)} — ¿a qué facturas lo aplicamos?`;
+  return `Pago de ${$(c.pago.importe)} del ${dm(c.pago.fecha)} — ¿a qué facturas lo aplicamos? ${etiquetaConsulta(c.idItem)}`;
 }
 
 export function cuerpoConsultaHtml(c: ConsultaImputacion): string {
@@ -77,7 +82,7 @@ export function cuerpoConsultaHtml(c: ConsultaImputacion): string {
         </tr>
       </tfoot>
     </table>
-    <p>Si nos responden este mismo correo indicando cuáles cubre el pago, lo imputamos y les mandamos el recibo.</p>
+    <p><strong>Respondiendo este mismo correo</strong> nos llega directo: indíquennos cuáles cubre el pago y lo imputamos, y les mandamos el recibo.</p>
     <p style="color:#666;font-size:12.5px">Si alguna de estas ya está paga y no nos consta, avisennos también y la damos de baja.</p>
     <p>Muchas gracias,<br>Administración — Xavia</p>
   </div>`;
@@ -101,6 +106,7 @@ export function cuerpoConsultaTexto(c: ConsultaImputacion): string {
 export const MAX_FACTURAS_CONSULTA = 25;
 
 export async function enviarConsultaImputacion(args: {
+  idItem: string;
   cliente: ClienteVenta;
   pago: { importe: number; fecha: string; retencion?: number; cuenta?: string };
   facturas: FacturaConsulta[];
@@ -124,6 +130,7 @@ export async function enviarConsultaImputacion(args: {
   }
 
   const consulta: ConsultaImputacion = {
+    idItem: String(args.idItem || '').trim(),
     nombre,
     destinos,
     pago: {

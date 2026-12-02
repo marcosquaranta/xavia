@@ -1,5 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { crearItemDesdeAviso, esMailDeLaApp, htmlATexto } from '@/lib/bandejaMail';
+import { itemDeAsunto, guardarRespuestaConsulta } from '@/lib/respuestaConsulta';
+import { destinatariosDe } from '@/lib/avisosConfig';
 import { evaluarBandeja } from '@/lib/autoCobro';
 import { readSheet } from '@/lib/sheets';
 import type { ConfigItem } from '@/lib/types';
@@ -139,6 +141,9 @@ async function acusarRecibo(args: {
   // que es el lugar donde hay que decirlo: avisar en el resumen del día siguiente que algo ya
   // está hecho llega tarde para evitar que alguien lo haga a mano mientras tanto.
   auto?: { registrado: boolean; idCobro?: string; motivo?: string; retencion?: number };
+  // A quién va. Por defecto administración; la respuesta de un cliente va además a quien
+  // sigue las cobranzas, porque es la única de todas estas que alguien está esperando.
+  destinos?: string[];
 }): Promise<{ ok: boolean; detalle: string }> {
   if (!process.env.RESEND_API_KEY) return { ok: false, detalle: 'RESEND_API_KEY no configurada' };
   const r = args.resultado || {};
@@ -195,6 +200,19 @@ async function acusarRecibo(args: {
       : `<p style="font-size:13px;color:#555">Está en la bandeja esperando que lo confirmes. Todavía no se registró nada en Xubio.${
           args.auto?.motivo ? ` <br><span style="color:#92400e">No se registró solo porque ${args.auto.motivo}.</span>` : ''
         }</p>`}`;
+  } else if (r.motivo === 'respuesta') {
+    const rsp = r.respuesta || {};
+    titulo = 'Contestó el cliente';
+    color = '#1d4ed8';
+    detalle = `<p style="font-size:14px">Es la respuesta a la consulta que le mandamos sobre un pago que no se podía imputar.
+        Quedó guardada en ese mismo aviso de la bandeja.</p>
+      ${rsp.comprobantes?.length
+        ? `<p style="font-size:14px;color:#166534;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;padding:9px 11px">
+             Nombra estas facturas: <code>${rsp.comprobantes.join(', ')}</code><br>
+             <span style="font-size:12.5px;color:#555">Aparecen tildadas en la bandeja. Confirmalas vos: lo escribió el cliente, no se imputa solo.</span>
+           </p>`
+        : `<p style="font-size:13px;color:#92400e">No nombra ningún número de factura. Hay que leer qué dice.</p>`}
+      ${rsp.guardada ? '' : `<p style="font-size:13px;color:#b91c1c">No se pudo guardar en la bandeja${rsp.error ? `: ${rsp.error}` : ''}. El texto está abajo.</p>`}`;
   } else if (r.motivo === 'duplicado') {
     titulo = 'Ese aviso ya estaba cargado';
     color = '#6b7280';
@@ -233,7 +251,7 @@ async function acusarRecibo(args: {
       headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         from: 'Xavia App <ventas@xavia.com.ar>',
-        to: ACUSE_A,
+        to: args.destinos?.length ? args.destinos : ACUSE_A,
         subject: `${titulo} — ${args.asunto || 'aviso de pago'}`,
         html,
       }),
@@ -313,6 +331,36 @@ export async function POST(req: NextRequest) {
       console.log('[cobranzas/email] ignorado, lo mandó la app:', String(data?.subject || ''));
       return NextResponse.json({ ok: true, ignorado: 'mail_propio' });
     }
+    // ── La respuesta a una consulta nuestra ─────────────────────────────────────────
+    //
+    // Cuando le preguntamos a un cliente a qué facturas aplicar su pago, el asunto lleva la
+    // etiqueta del aviso y vuelve en la respuesta. Esa respuesta NO es un aviso de pago
+    // nuevo: es la contestación al que ya está en la bandeja.
+    //
+    // Sin esto entraba por el camino de siempre, la IA leía el total de la tabla que
+    // nosotros mismos habíamos mandado y quedaba una fila de cobro fantasma por ese importe,
+    // desconectada del pago que la motivó.
+    const idConsulta = itemDeAsunto(String(data?.subject || ''));
+    if (idConsulta) {
+      const cuerpo = String(data?.text || '').trim() || htmlATexto(String(data?.html || ''))
+        || (await contenidoDelMail(String(data?.email_id || '')))?.texto || '';
+      const rsp = await guardarRespuestaConsulta({
+        idItem: idConsulta, texto: cuerpo, remitente: String(data?.from || ''),
+      });
+      // Nuestra propia copia volviendo por el reenvío: no se acusa ni se guarda nada.
+      if (rsp.propia) return NextResponse.json({ ok: true, ignorado: 'copia_propia' });
+      // Va a administración y a quien sigue las cobranzas. De todos los acuses, este es el
+      // único que contesta una pregunta que alguien hizo a propósito y está esperando.
+      const cfgRsp = await readSheet<ConfigItem>('Configuracion').catch(() => [] as ConfigItem[]);
+      const destinosRsp = [...new Set([...ACUSE_A, ...destinatariosDe('email_alertas_plata', cfgRsp)])];
+      const acuseRsp = await acusarRecibo({
+        asunto: String(data?.subject || ''), remitente: String(data?.from || ''),
+        texto: cuerpo, adjuntos: [], destinos: destinosRsp,
+        resultado: { motivo: 'respuesta', respuesta: rsp },
+      });
+      return NextResponse.json({ ok: true, respuesta: rsp, acuse: acuseRsp });
+    }
+
     // El webhook trae SOLO metadatos —así lo diseñó Resend, para no mandar adjuntos
     // gigantes—, el cuerpo se pide aparte. Si por lo que sea ya viniera el texto, se usa.
     const yaTraeTexto = String(data?.text || '').trim() || htmlATexto(String(data?.html || ''));

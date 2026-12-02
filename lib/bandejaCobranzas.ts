@@ -31,6 +31,9 @@ export const HEADERS_BANDEJA = [
   // el momento de mirarlos (ver /api/cobranzas/adjunto): una imagen no entra en una celda
   // de planilla, y guardarla en base64 sería llenar la hoja de basura ilegible.
   'texto_mail', 'email_id', 'adjuntos',
+  // La respuesta del cliente a la consulta de imputación (ver respuestaConsulta.ts). Vuelve
+  // a ESTE aviso y no entra como uno nuevo: es la contestación al pago que ya está acá.
+  'respuesta', 'respuesta_fecha', 'respuesta_de',
 ];
 
 // Aliases aprendidos: cómo aparece un cliente en el resumen del banco. El banco muestra la
@@ -69,6 +72,10 @@ export interface ItemBandeja {
   // quiere ver. Vacío en lo que no vino por mail.
   email_id: string;
   adjuntos: string;  // nombres separados por coma
+  // Lo que contestó el cliente cuando se le preguntó a qué facturas aplicar este pago.
+  respuesta: string;
+  respuesta_fecha: string;
+  respuesta_de: string;
 }
 
 export interface AliasCobranza {

@@ -88,6 +88,7 @@ export async function POST(req: NextRequest) {
     }
 
     const r = await enviarConsultaImputacion({
+      idItem,
       cliente: cli,
       pago: {
         importe: Number(item.importe) || 0,
