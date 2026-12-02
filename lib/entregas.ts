@@ -24,6 +24,7 @@
 
 import type { VentaDia, ClienteVenta } from './types';
 import { nombreClienteVisible } from './clientes';
+import { puntoDe, avisoDePunto } from './puntosEntrega';
 
 export const HOJA_ENTREGAS = 'Entregas';
 export const HEADERS_ENTREGAS = [
@@ -138,9 +139,12 @@ export interface EntregaDelDia {
   id_control: string;
   cliente: string;
   sucursal: string;
-  // Donde se baja. Cuando dos fichas comparten punto, para el repartidor es UNA parada
-  // aunque sean dos facturas: ver punto_entrega en lib/types.ts.
+  // Donde se baja. Cuando dos entregas comparten punto, para el repartidor es UNA parada
+  // aunque sean dos facturas o dos sucursales: ver lib/puntosEntrega.ts.
   puntoEntrega: string;
+  // Lo que hay que decirle al repartidor cuando no se baja donde dice el nombre, ej
+  // "San Lorenzo se deja en Avellaneda". Vacio cuando no hay nada raro.
+  avisoEntrega: string;
   lineas: LineaEntrega[];
   // Ya salió la factura de esta entrega. Pasa cuando el admin facturó a mano desde Ventas
   // (el "facturar igual"). Confirmarla sigue sirviendo —queda la diferencia registrada—
@@ -183,7 +187,8 @@ export function entregasDelDia(
         id_control: String(v.id_control),
         cliente: c ? nombreClienteVisible(c) : String(v.nombre_cliente || v.id_control),
         sucursal: String(v.sucursal || ''),
-        puntoEntrega: String((c as any)?.punto_entrega || '').trim(),
+        puntoEntrega: puntoDe((c as any)?.punto_entrega, v.sucursal),
+        avisoEntrega: avisoDePunto((c as any)?.punto_entrega, v.sucursal),
         lineas: [],
         yaFacturada: false,
         comprobante: '',

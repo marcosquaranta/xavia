@@ -465,12 +465,15 @@ Esto NO se puede deshacer. ¿Confirmás?`;
                   {/* Dos razones sociales que se entregan en el mismo lugar (Heroica) son
                       UNA parada para el repartidor. Escribiendo el mismo texto en las dos
                       fichas, la pantalla de reparto las muestra juntas. */}
-                  <label style={{ fontSize: '11px' }} title="Solo si este cliente se entrega en el mismo lugar que otro. Escribí el mismo texto en las dos fichas (ej: Heroica Güemes) y el repartidor las ve como una sola parada, aunque se facturen por separado.">
-                    Punto de entrega compartido
+                  <label style={{ fontSize: '11px' }} title="Para que el repartidor vea una sola parada. Un texto suelto (ej: Heroica Güemes) = todo este cliente se entrega ahí, y dos fichas con el mismo texto salen juntas. Con flecha (ej: San Lorenzo>Avellaneda) = lo de esa sucursal se baja en otra; varios pares separados por |.">
+                    Dónde se entrega
                   </label>
                   <input type="text" value={fields.punto_entrega} onChange={e => setFields(f => ({ ...f, punto_entrega: e.target.value }))} disabled={saving}
-                    placeholder="vacío = se entrega solo" />
-                  <p style={{ margin: '2px 0 0', fontSize: '10px', color: '#9ca3af' }}>Mismo texto en dos fichas = una sola parada en el reparto.</p>
+                    placeholder="vacío = cada sucursal en su lugar" />
+                  <p style={{ margin: '2px 0 0', fontSize: '10px', color: '#9ca3af', lineHeight: 1.45 }}>
+                    Un texto suelto = todo acá (mismo texto en dos fichas = una parada).<br />
+                    <code>San Lorenzo&gt;Avellaneda</code> = esa sucursal se baja en otra. Varios con <code>|</code>.
+                  </p>
                 </div>
                 <div>
                   <label style={{ fontSize: '11px' }}>Unidad de venta</label>

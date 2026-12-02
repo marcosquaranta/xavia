@@ -15,7 +15,7 @@ import { MOTIVOS_ENTREGA, type MotivoEntrega } from '@/lib/entregas';
 
 interface Linea { id_venta: string; key: string; pedido: number; entregado: number }
 interface Entrega {
-  clave: string; fecha: string; id_control: string; cliente: string; sucursal: string; puntoEntrega: string;
+  clave: string; fecha: string; id_control: string; cliente: string; sucursal: string; puntoEntrega: string; avisoEntrega: string;
   lineas: Linea[]; yaFacturada: boolean; comprobante: string;
   estado: 'sin_confirmar' | 'validada' | 'auto';
   validado_por: string; validado_en: string; cajones_dejados: number; cajones_devueltos: number; cajonesAfuera: number;
@@ -183,9 +183,9 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
           <div style={{ fontSize: '13px', color: '#9ca3af', marginTop: '3px' }}>
             {detalle.sucursal ? `${detalle.sucursal} · ` : ''}{fmtDia(detalle.fecha)}
           </div>
-          {detalle.puntoEntrega && (
-            <div style={{ fontSize: '12.5px', color: '#93c5fd', marginTop: '4px', fontWeight: 700 }}>
-              Se entrega en {detalle.puntoEntrega}
+          {(detalle.avisoEntrega || detalle.puntoEntrega) && (
+            <div style={{ fontSize: '13px', color: '#93c5fd', marginTop: '5px', fontWeight: 800 }}>
+              → {detalle.avisoEntrega || `Se entrega en ${detalle.puntoEntrega}`}
             </div>
           )}
         </div>
@@ -426,7 +426,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
             <div style={{ padding: '2px 4px 0' }}>
               <div style={{ fontSize: '15px', fontWeight: 800, color: '#1e3a8a' }}>{p}</div>
               <div style={{ fontSize: '12.5px', color: '#1d4ed8', marginTop: '2px' }}>
-                Un solo lugar, {grupo.length} entregas — confirmá las {grupo.length}
+                Un solo lugar, {grupo.length} entregas — bajalas todas acá y confirmá las {grupo.length}
                 {faltan === 0 ? ' · ✓ listas' : faltan < grupo.length ? ` · falta ${faltan}` : ''}
               </div>
             </div>
@@ -451,6 +451,13 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
                 </span>
               </div>
               {e.sucursal && <div style={{ fontSize: '12.5px', color: '#6b7280', marginBottom: '7px' }}>{e.sucursal}{confirmada && e.validado_en ? ` · ${hora(e.validado_en)}` : ''}</div>}
+              {/* Lo de una sucursal que se baja en otra. Va en la tarjeta y no solo adentro:
+                  si se entera recién cuando la abre, ya manejó hasta la dirección que no era. */}
+              {e.avisoEntrega && (
+                <div style={{ fontSize: '12.5px', fontWeight: 800, color: '#1d4ed8', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '7px', padding: '5px 8px', marginBottom: '7px' }}>
+                  → {e.avisoEntrega}
+                </div>
+              )}
               <div style={{ fontSize: '13.5px', color: '#374151', lineHeight: 1.5 }}>
                 {e.lineas.map((l) => `${l.entregado} ${etiquetas[l.key] || l.key}`).join(' · ')}
               </div>
