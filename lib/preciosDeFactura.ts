@@ -20,9 +20,9 @@
 // precio adivinado acá termina en una nota de crédito por el importe equivocado.
 
 import { PRODUCTO_XUBIO } from './articulos';
-import { leerComprobante, getComprobantes } from './xubio';
+import { leerComprobante } from './xubio';
+import { buscarComprobante } from './xubioCache';
 import { claveComprobante } from './comprobantes';
-import { fechaArgentinaHoy } from './ocupacion';
 
 const num = (v: any) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 
@@ -103,10 +103,9 @@ export async function preciosDeFactura(numero: string, dias = 120): Promise<Prec
   const n = String(numero || '').trim();
   if (!n) return VACIO('Falta el número de factura.');
   try {
-    const hoy = fechaArgentinaHoy();
-    const desde = new Date(Date.parse(`${hoy}T12:00:00Z`) - dias * 86400000).toISOString().slice(0, 10);
-    const comps = await getComprobantes(desde, hoy);
-    const comp = (comps || []).find((c: any) => claveComprobante(c?.numeroDocumento) === claveComprobante(n));
+    // Por el caché, no barriendo Xubio: buscar una factura por número no justifica las
+    // diez o quince llamadas encadenadas que cuesta pedir 120 días (ver buscarComprobante).
+    const comp = await buscarComprobante(n, claveComprobante, dias);
     if (!comp?.transaccionid) {
       return VACIO(`No se encontró ${n} en Xubio en los últimos ${dias} días, así que no se pudo leer con qué precio salió.`);
     }

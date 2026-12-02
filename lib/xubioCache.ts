@@ -26,7 +26,7 @@ import { getComprobantes, getCobranzas, importeCobranza, getClientesXubio } from
 import { nombreClienteComprobante } from './recordatoriosCobro';
 
 export const HOJA_COMPROBANTES = 'XubioComprobantes';
-export const HEADERS_COMPROBANTES = ['transaccionid', 'fecha', 'cliente', 'tipo', 'numero', 'importe', 'actualizado'];
+export const HEADERS_COMPROBANTES = ['transaccionid', 'fecha', 'cliente', 'tipo', 'numero', 'importe', 'actualizado', 'baja'];
 
 export const HOJA_COBRANZAS_CACHE = 'XubioCobranzas';
 export const HEADERS_COBRANZAS_CACHE = ['transaccionid', 'fecha', 'cliente', 'importe', 'cuenta', 'numero', 'actualizado'];
@@ -39,6 +39,9 @@ export interface ComprobanteCache {
   numero: string;
   importe: number | string;
   actualizado: string;
+  // Cuándo dejó de estar en Xubio. Ver `bajasDelSnapshot`: un comprobante borrado allá deja
+  // de venir en la consulta, y hasta diciembre de 2026 se quedaba acá para siempre.
+  baja?: string;
 }
 
 export interface CobranzaCache {
@@ -88,6 +91,8 @@ const soloFecha = (v: any) => String(v || '').split(/[T ]/)[0];
 export function comprobantesDesdeCache(filas: ComprobanteCache[], desde: string, hasta: string): any[] {
   return (filas || [])
     .filter((f) => {
+      // Lo dado de baja no se devuelve: ya no está en Xubio. Ver `bajasDelSnapshot`.
+      if (String(f.baja || '').trim()) return false;
       const d = soloFecha(f.fecha);
       return !!d && d >= desde && d <= hasta;
     })
@@ -129,7 +134,7 @@ export async function leerCobranzasCache(desde: string, hasta: string): Promise<
 }
 
 export interface ResultadoSnapshot {
-  comprobantes: { nuevos: number; actualizados: number; total: number };
+  comprobantes: { nuevos: number; actualizados: number; total: number; bajas: number };
   cobranzas: { nuevos: number; actualizados: number; total: number };
 }
 
@@ -142,6 +147,7 @@ export async function guardarSnapshotXubio(desde: string, hasta: string): Promis
   // Columnas agregadas después de la primera versión: las filas ya guardadas las completan
   // solas la próxima vez que esa fecha entre en la ventana del snapshot.
   await asegurarColumnas(HOJA_COBRANZAS_CACHE, ['cuenta', 'numero']);
+  await asegurarColumnas(HOJA_COMPROBANTES, ['baja']);
   const ahora = new Date().toISOString();
 
   const [comps, cobs, filasComp, filasCob] = await Promise.all([
@@ -152,7 +158,7 @@ export async function guardarSnapshotXubio(desde: string, hasta: string): Promis
   ]);
 
   const res: ResultadoSnapshot = {
-    comprobantes: { nuevos: 0, actualizados: 0, total: comps.length },
+    comprobantes: { nuevos: 0, actualizados: 0, total: comps.length, bajas: 0 },
     cobranzas: { nuevos: 0, actualizados: 0, total: cobs.length },
   };
 
@@ -170,9 +176,37 @@ export async function guardarSnapshotXubio(desde: string, hasta: string): Promis
       numero: String(c?.numeroDocumento || '').trim(),
       importe: Number(c?.importetotal) || 0,
       actualizado: ahora,
+      // Si estaba dada de baja y volvió a aparecer, deja de estarlo.
+      baja: '',
     };
     if (yaComp.has(id)) { updComp.push({ keyValue: id, updates: fila }); res.comprobantes.actualizados++; }
     else { nuevosComp.push(fila); yaComp.add(id); res.comprobantes.nuevos++; }
+  }
+
+  // ── Lo que ya no está en Xubio ──────────────────────────────────────────────────────
+  //
+  // El caché sabía agregar y actualizar, pero no olvidar. Un comprobante borrado en Xubio
+  // simplemente deja de venir en la consulta, así que la fila vieja se quedaba acá para
+  // siempre y la app lo seguía mostrando como una factura abierta del cliente.
+  //
+  // Es lo que vio Marcos el 2-dic-2026 con Refinería (Avalle): en Xubio tiene una sola
+  // factura del 26/11 y la app le mostraba tres, todas por el mismo importe. Las otras dos
+  // eran la facturación duplicada de ese día, borradas en Xubio y nunca borradas acá.
+  //
+  // Solo se dan de baja las que caen DENTRO de la ventana que se acaba de leer: fuera de
+  // ella "no vino" no significa nada. Y solo si la lectura trajo algo: una respuesta vacía
+  // por un problema de Xubio no puede borrar el caché entero.
+  if (comps.length) {
+    const vivos = new Set(comps.map((c: any) => String(c?.transaccionid || '')));
+    for (const f of filasComp) {
+      const d = soloFecha(f.fecha);
+      if (!d || d < desde || d > hasta) continue;
+      if (String(f.baja || '').trim()) continue;
+      const id = String(f.transaccionid || '');
+      if (!id || vivos.has(id)) continue;
+      updComp.push({ keyValue: id, updates: { baja: ahora } });
+      res.comprobantes.bajas++;
+    }
   }
 
   // El padrón de clientes, para ponerle nombre al ID que trae la cobranza. Una sola consulta
@@ -209,4 +243,64 @@ export async function guardarSnapshotXubio(desde: string, hasta: string): Promis
   if (updCob.length) await batchUpdateRows(HOJA_COBRANZAS_CACHE, 'transaccionid', updCob);
 
   return res;
+}
+
+// ── Buscar comprobantes sin barrer Xubio ─────────────────────────────────────────────
+//
+// `getComprobantes` pide un rango y, como Xubio corta en 100 resultados, parte el rango a
+// la mitad hasta que cada pedazo entre: con 120 días son varias rondas de llamadas
+// encadenadas, diez o quince segundos. Buscar UNA factura por número no justifica eso, y
+// menos dos veces en la misma operación —que es lo que pasaba al confirmar una nota de
+// crédito desde el asistente: una vez al rearmar la propuesta y otra al ejecutarla
+// (Marcos, 2-dic-2026: "tarda muchísimo en emitirse la NC").
+//
+// El caché ya tiene lo único que hace falta para encontrarla: número, tipo, fecha, importe
+// y el transaccionid con el que después se pide el detalle.
+//
+// Si alguna no está —una factura de hoy, emitida después del último snapshot— se cae a
+// Xubio como antes. Esa consulta es la lenta, pero es la correcta: no está en el caché no
+// significa que no exista, y dar por inexistente una factura que sí está sería peor que
+// tardar. Se acota a los últimos días, que es donde puede estar el hueco del snapshot.
+const DIAS_HUECO_SNAPSHOT = 10;
+
+export async function buscarComprobantes(
+  numeros: string[], claveDe: (n: any) => string, dias = 120,
+): Promise<Map<string, any>> {
+  const buscadas = new Set(numeros.map((n) => claveDe(n)).filter(Boolean));
+  const out = new Map<string, any>();
+  if (!buscadas.size) return out;
+
+  const hoy = new Date();
+  const iso = (d: Date) => d.toISOString().slice(0, 10);
+  const hasta = iso(hoy);
+  const desde = iso(new Date(hoy.getTime() - dias * 86400000));
+
+  for (const c of await leerComprobantesCache(desde, hasta)) {
+    const k = claveDe(c?.numeroDocumento);
+    if (k && buscadas.has(k) && !out.has(k)) out.set(k, c);
+  }
+  if (out.size === buscadas.size) return out;
+
+  // El hueco: lo que el snapshot de anoche todavía no vio.
+  const desdeHueco = iso(new Date(hoy.getTime() - DIAS_HUECO_SNAPSHOT * 86400000));
+  const { getComprobantes } = await import('./xubio');
+  for (const c of await getComprobantes(desdeHueco, hasta)) {
+    const k = claveDe(c?.numeroDocumento);
+    if (k && buscadas.has(k) && !out.has(k)) out.set(k, c);
+  }
+  if (out.size === buscadas.size) return out;
+
+  // Sigue faltando alguna: recién ahora se barre el rango entero.
+  for (const c of await getComprobantes(desde, hasta)) {
+    const k = claveDe(c?.numeroDocumento);
+    if (k && buscadas.has(k) && !out.has(k)) out.set(k, c);
+  }
+  return out;
+}
+
+// Una sola, por comodidad: es el caso de lejos más común.
+export async function buscarComprobante(
+  numero: string, claveDe: (n: any) => string, dias = 120,
+): Promise<any | undefined> {
+  return (await buscarComprobantes([numero], claveDe, dias)).get(claveDe(numero));
 }

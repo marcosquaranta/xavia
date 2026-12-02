@@ -20,7 +20,8 @@
 //    control que una persona hace a ojo y el que más seguido sale mal.
 
 import { registrarCobro } from '../cobros';
-import { getCuentas, getComprobantes, type CuentaXubio } from '../xubio';
+import { getCuentas, type CuentaXubio } from '../xubio';
+import { buscarComprobantes } from '../xubioCache';
 import { cuentasElegibles } from '../cuentasCobro';
 import { claveComprobante } from '../comprobantes';
 import { readSheet } from '../sheets';
@@ -104,23 +105,19 @@ export const ACCIONES_COBRO: Accion[] = [
 
       // Cada número tiene que existir de verdad. Imputar contra uno inventado deja la
       // factura real abierta y el cobro colgado, y eso aparece recién en el reclamo.
-      const desde = new Date(Date.parse(`${fechaArgentinaHoy()}T12:00:00Z`) - DIAS_FACTURAS * 86400000)
-        .toISOString().slice(0, 10);
-      const comps = await getComprobantes(desde, fechaArgentinaHoy()).catch(() => null);
-      if (comps === null) throw new Error('No se pudo leer Xubio para verificar las facturas. Probá de nuevo en un rato.');
-
-      const porClave = new Map<string, any>();
-      for (const c of comps) {
-        if (Number(c?.tipo) !== 1) continue;
-        const k = claveComprobante(c?.numeroDocumento);
-        if (k) porClave.set(k, c);
-      }
+      // Por el caché y no barriendo 180 días de Xubio, que son decenas de llamadas
+      // encadenadas (ver buscarComprobantes). Lo que no esté en el caché se busca igual.
+      const porClave = await buscarComprobantes(pedidos, claveComprobante, DIAS_FACTURAS)
+        .catch(() => null);
+      if (porClave === null) throw new Error('No se pudo leer Xubio para verificar las facturas. Probá de nuevo en un rato.');
 
       const detalles: string[] = [];
       let suma = 0;
       for (const n of pedidos) {
         const c = porClave.get(claveComprobante(n));
         if (!c) throw new Error(`La factura ${n} no está en Xubio en los últimos ${DIAS_FACTURAS} días. Revisá el número.`);
+        // Tipo 1 es factura. Una nota de crédito no se cobra: se descuenta.
+        if (Number(c?.tipo) !== 1) throw new Error(`${n} no es una factura (es una nota de crédito o un comprobante de otro tipo). Un cobro se imputa a facturas.`);
         const total = Math.round(Number(c?.importetotal) || 0);
         suma += total;
         detalles.push(`${String(c.numeroDocumento)} del ${String(c.fecha || '').slice(0, 10)}: ${$(total)}`);
