@@ -130,6 +130,23 @@ function cargado(v: any): boolean {
   return t !== '' && !isNaN(Number(t));
 }
 
+// Y un cero tampoco es un conteo.
+//
+// La celda vacía no es el único caso. Las filas del mes se crean solas cuando alguien carga
+// una compra o un gasto de ese insumo (api/stocks/comprar, gastos-aplicar, compras-masivas):
+// heredan el inicial del mes anterior, y si el mes anterior todavía no estaba cerrado,
+// heredan un 0. A partir de ahí la fila existe, el 0 pasa el filtro de `cargado`, y la
+// alerta sale diciendo "quedan ~0 días" de algo que está lleno. Es lo que vio Marcos el
+// 2-dic-2026 con las bolsas y las semillas.
+//
+// Un insumo que de verdad esté en cero se agota igual por la vía larga: el cierre contado
+// del mes anterior, que es un número que alguien escribió a propósito. Preferimos callar un
+// cero real antes que gritar cuatro ceros inventados — una alerta falsa por mes enseña a
+// ignorar el bloque entero.
+function contado(v: any): boolean {
+  return cargado(v) && Number(String(v).trim()) > 0;
+}
+
 // 🔴 Insumos con stock estimado por debajo de N días de uso — mismo motor que "Uso Teórico"
 // de Stocks (calcularUsoTeorico + drivers de producción/venta), pero acá se usa para proyectar
 // el stock ACTUAL (a hoy, no a fin de mes) y compararlo contra el ritmo de consumo diario.
@@ -274,14 +291,18 @@ export function alertasStockBajo(
     // mes, y se descuenta el uso teórico desde entonces. Si no hay ningún cierre real en
     // toda la historia del artículo, no se avisa nada: no se puede proyectar un stock a
     // partir de un número que nadie contó nunca.
-    const iniCargado = cargado(actualRow?.stock_inicial) || cargado(anteriorRow?.stock_final);
-    const ini = actualRow && cargado(actualRow.stock_inicial)
-      ? numAP(actualRow.stock_inicial)
-      : numAP(anteriorRow?.stock_final);
+    //
+    // Un 0 cuenta como "sin cargar" (ver `contado`): la fila del mes puede haberse creado
+    // sola al cargar una compra, con el inicial heredado en cero. Cuando eso pasa se usa el
+    // cierre del mes anterior, que es lo que Marcos pidió el 2-dic-2026: tomar el final del
+    // mes pasado hasta que alguien cargue el inicial nuevo.
+    const iniCargado = contado(actualRow?.stock_inicial) || contado(anteriorRow?.stock_final);
+    const iniPropio = !!actualRow && contado(actualRow.stock_inicial);
+    const ini = iniPropio ? numAP(actualRow!.stock_inicial) : numAP(anteriorRow?.stock_final);
 
     // El último mes con cierre contado, para poder estimar cuando falta el inicial.
     const ultimoCierre = iniCargado ? null : [...stockDelArticulo]
-      .filter((r) => cargado(r.stock_final) && numAP(r.stock_final) > 0)
+      .filter((r) => contado(r.stock_final))
       .sort((a, b) => (Number(b.anio) - Number(a.anio)) || (Number(b.mes) - Number(a.mes)))[0];
     if (!iniCargado && !ultimoCierre) continue;
     // Sin el cierre del mes anterior y recién empezado el mes: no hay con qué estimar bien.
@@ -332,7 +353,10 @@ export function alertasStockBajo(
         ? `stock final cargado ${fmt(finManual)} ${u} (conteo manual)`
         : estimado
           ? `estimado desde el último cierre contado (${ultimoCierre!.mes}/${ultimoCierre!.anio}: ${fmt(numAP(ultimoCierre!.stock_final))} ${u}) = ~${fmt(stockActual)} ${u} — falta cargar el cierre del mes anterior`
-          : `stock inicial ${fmt(ini)} ${u}${comp > 0 ? ` + compras ${fmt(comp)} ${u}` : ''} − uso teórico al día ${diasTranscurridos} (${fmt(usoTeoricoActual ?? 0)} ${u}) = stock teórico ${fmt(stockActual)} ${u}`;
+          // De dónde salió el inicial, dicho: "stock inicial 0" era justamente lo que no se
+          // entendía, porque no distinguía el cero contado del cero que nadie cargó.
+          : `stock inicial ${fmt(ini)} ${u}${iniPropio ? '' : ` (cierre de ${mesAnteriorNum}/${anioAnteriorNum}, falta cargar el inicial del mes)`}`
+            + `${comp > 0 ? ` + compras ${fmt(comp)} ${u}` : ''} − uso teórico al día ${diasTranscurridos} (${fmt(usoTeoricoActual ?? 0)} ${u}) = stock teórico ${fmt(stockActual)} ${u}`;
       // El motivo adelante, y la cuenta atrás.
       //
       // Antes el mensaje arrancaba con la cuenta y terminaba con "(mínimo 60d) — reponer", así
