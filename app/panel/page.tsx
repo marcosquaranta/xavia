@@ -514,9 +514,9 @@ export default async function PanelPage() {
             <h1 className="page-title">Panel de control</h1>
             <p className="page-subtitle">{hoyStr.charAt(0).toUpperCase()+hoyStr.slice(1)} · Bienvenido, {user.nombre}</p>
           </div>
-          {/* Arriba de todo, a pedido explícito: son las tres cargas que se hacen todos los
-              días, y bajar el Panel entero (o buscar la sección en el menú) cada vez era el
-              paso de más. Van juntas porque las tres son "cargar algo", no mirar algo. */}
+          {/* Arriba de todo, a pedido explícito: son las cargas que se hacen todos los días,
+              y bajar el Panel entero (o buscar la sección en el menú) cada vez era el paso
+              de más. Van juntas porque todas son "cargar algo", no mirar algo. */}
           <div style={{ display:'flex', gap:'7px', flexWrap:'wrap' }}>
             <Link href="/cultivos/nuevo" className="btn" style={{ whiteSpace:'nowrap' }}>+ Nuevo lote</Link>
             {/* Gasto y cobranza son plata: solo admin. Un usuario básico entra al Panel igual
@@ -526,6 +526,9 @@ export default async function PanelPage() {
               <>
                 <Link href="/gastos" className="btn" style={{ whiteSpace:'nowrap', background:'#92400e' }}>+ Nuevo gasto</Link>
                 <Link href="/cobranzas" className="btn" style={{ whiteSpace:'nowrap', background:'#1d4ed8' }}>+ Nueva cobranza</Link>
+                {/* La cuarta carga diaria. Estaba a dos clicks por el menú, siendo la que
+                    más veces por día se hace. */}
+                <Link href="/ventas" className="btn" style={{ whiteSpace:'nowrap', background:'#166534' }}>+ Nueva venta</Link>
               </>
             )}
           </div>

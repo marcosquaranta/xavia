@@ -24,7 +24,11 @@ interface Propuesta {
   boton: string;
 }
 
+// Las dos primeras son acciones, a propósito: es lo único que nadie va a adivinar que se
+// puede pedir. Las de abajo son las preguntas de siempre.
 const SUGERENCIAS_ADMIN = [
+  'Hacele una NC a La Gallega por 2 rúculas en la última factura',
+  'Cargame 85.000 de flete de hoy, pagado con Macro',
   '¿Cuánto nos debe cada cliente?',
   '¿Qué falta para cerrar el mes?',
   '¿Qué cuenta no cierra contra el banco?',
@@ -117,17 +121,44 @@ export default function AsistenteChat({ esAdmin, nombre }: { esAdmin: boolean; n
   const sugerencias = esAdmin ? SUGERENCIAS_ADMIN : SUGERENCIAS_OPERACION;
 
   return (
-    <div className="card" style={{ marginBottom: '14px', padding: abierto ? '14px 16px' : '10px 14px' }}>
+    <div className="card" style={{
+      marginBottom: '14px', padding: abierto ? '14px 16px' : '12px 15px',
+      // Mientras está plegado se destaca: era una línea gris igual a las demás y, desde
+      // que además de contestar puede preparar una factura o una nota de crédito, nadie
+      // iba a descubrirlo solo. Abierto vuelve a ser una tarjeta normal, porque ahí lo que
+      // tiene que destacarse es la conversación.
+      ...(abierto ? {} : { border: '2px solid #166534', background: '#f0fdf4' }),
+    }}>
       <div
         onClick={() => setAbierto((v) => !v)}
-        style={{ display: 'flex', alignItems: 'center', gap: '9px', cursor: 'pointer', flexWrap: 'wrap' }}
+        style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', flexWrap: 'wrap' }}
       >
-        <span style={{ fontSize: '18px', lineHeight: 1 }}>💬</span>
-        <span style={{ fontSize: '14px', fontWeight: 700, color: '#111827' }}>Preguntale a la app</span>
-        <span style={{ fontSize: '12px', color: '#9ca3af' }}>
-          {esAdmin ? 'stock, lotes, cosechas, deuda, saldos, resultado, cierre…' : 'tareas, siembra, lotes, cosechas, descarte y stock'}
+        <span style={{ fontSize: '20px', lineHeight: 1 }}>💬</span>
+        <div style={{ flex: 1, minWidth: '220px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap' }}>
+            <span style={{ fontSize: '15px', fontWeight: 800, color: abierto ? '#111827' : '#14532d' }}>
+              Pedile a la app
+            </span>
+            {esAdmin && !abierto && (
+              <span style={{ fontSize: '10.5px', fontWeight: 800, color: 'white', background: '#166534', borderRadius: '10px', padding: '2px 8px', letterSpacing: '0.02em' }}>
+                NUEVO
+              </span>
+            )}
+          </div>
+          <div style={{ fontSize: '12.5px', color: abierto ? '#9ca3af' : '#15803d', marginTop: '2px', lineHeight: 1.45 }}>
+            {esAdmin
+              ? 'Preguntale cualquier dato — y pedile que haga una nota de crédito, que facture una venta o que cargue un gasto.'
+              : 'tareas, siembra, lotes, cosechas, descarte y stock'}
+          </div>
+        </div>
+        <span style={{
+          fontSize: '12px', fontWeight: 700, whiteSpace: 'nowrap',
+          color: abierto ? '#9ca3af' : 'white',
+          background: abierto ? 'transparent' : '#166534',
+          borderRadius: '7px', padding: abierto ? 0 : '7px 13px',
+        }}>
+          {abierto ? 'cerrar' : 'Abrir'}
         </span>
-        <span style={{ marginLeft: 'auto', fontSize: '11px', color: '#9ca3af' }}>{abierto ? 'cerrar' : 'abrir'}</span>
       </div>
 
       {abierto && (
