@@ -66,8 +66,12 @@ export async function completarComprobante(args: {
       problemas.push(`${numero}: autorizado pero el cliente no tiene mail cargado, no se envio.`);
     } else {
       const m = await enviarComprobantePorMail({ transaccionid: args.transaccionid, destinatarios: destino.emails });
-      if (m.ok) mailEnviado = destino.emails.join(', ');
-      else problemas.push(`${numero}: CAE OK pero el mail fallo — ${m.error}`);
+      // Lo que se anota es a quien llego DE VERDAD, no a quien se intento: con dos
+      // direcciones puede llegar a una y a la otra no, y la red de seguridad se guia por
+      // este registro para decidir si tiene que reintentar.
+      if (m.ok) mailEnviado = (m.enviados?.length ? m.enviados : destino.emails).join(', ');
+      if (!m.ok) problemas.push(`${numero}: CAE OK pero el mail fallo — ${m.error}`);
+      else if (m.error) problemas.push(`${numero}: ${m.error}`);
     }
   } catch (e: any) {
     problemas.push(`${numero}: error completando el comprobante — ${e?.message || e}`);

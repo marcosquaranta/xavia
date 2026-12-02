@@ -169,6 +169,8 @@ export async function GET(req: NextRequest) {
       if (!sinMail && destinos.length) {
         mail = await enviarComprobantePorMail({ transaccionid: p.transaccionid, destinatarios: destinos });
         if (!mail.ok) errores.push(`${p.numero} (${p.cliente}): CAE OK pero el mail falló — ${mail.error}`);
+        // Llegó a unas y a otras no: no es un fracaso, pero hay que saber a cuál falta.
+        else if ((mail as any).error) errores.push(`${p.numero} (${p.cliente}): ${(mail as any).error}`);
       } else if (!sinMail && !destinos.length) {
         errores.push(`${p.numero} (${p.cliente}): CAE OK pero el cliente no tiene mail cargado.`);
       }
@@ -179,8 +181,10 @@ export async function GET(req: NextRequest) {
         // Cada comprobante se anota en SU registro. Una nota de crédito escrita en la hoja
         // de facturas emitidas contaría como facturación del día, que es justo lo contrario
         // de lo que es.
-        if (p.esNC) await updateRow(HOJA_NOTAS, 'numero_nc', p.numero, { cae: cae.cae, mail_enviado: destino }).catch(() => false);
-        else await registrarEmitidas([{ cliente: p.cliente, numero: p.numero, cae: cae.cae, fechaVenta: p.fecha, mailEnviado: destino }]);
+        // A quién llegó de verdad, que con varias direcciones no es siempre a todas.
+        const llegoA = ((mail as any).enviados?.length ? (mail as any).enviados : destinos).join(', ');
+        if (p.esNC) await updateRow(HOJA_NOTAS, 'numero_nc', p.numero, { cae: cae.cae, mail_enviado: llegoA }).catch(() => false);
+        else await registrarEmitidas([{ cliente: p.cliente, numero: p.numero, cae: cae.cae, fechaVenta: p.fecha, mailEnviado: llegoA }]);
       }
       hechos.push({ numero: p.numero, esNC: p.esNC, cliente: p.cliente, cae: cae.cae, mail: mail.ok ? destino : null, errorMail: mail.ok ? null : mail.error });
     }

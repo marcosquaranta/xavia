@@ -936,11 +936,28 @@ export async function solicitarCae(transaccionid: number): Promise<ResultadoCae>
   return { ok: true, cae, vencimiento: String(res.data?.CAEFechaVto || res.data?.caefechaVto || '') };
 }
 
-export interface ResultadoMailXubio { ok: boolean; error?: string }
+export interface ResultadoMailXubio {
+  ok: boolean;
+  error?: string;
+  // A quiénes llegó de verdad. Con varias direcciones puede llegar a unas y a otras no.
+  enviados?: string[];
+}
 
 // Manda el comprobante por mail desde Xubio, con el PDF adjunto como lo arma Xubio. Se
 // manda desde allá y no desde la app a propósito: el PDF oficial es el de Xubio, y armar
 // otro sería tener dos facturas distintas del mismo comprobante dando vueltas.
+//
+// ── Varias direcciones: una llamada por cada una ─────────────────────────────────
+//
+// Acá estaba escrito que Xubio separa varios destinatarios con coma. Era una suposición, y
+// el 2-dic-2026 se cayó: la NC de NAF —que tiene dos mails en la ficha— volvió con "el
+// formato de alguno de los correos del cliente es inválido" y no le llegó a NADIE. Es la
+// tercera vez en esta app que una conclusión sobre lo que la API ACEPTA sale de mirar lo
+// que la API DEVUELVE.
+//
+// Entonces: se prueba junto —por si de verdad lo acepta, y es un mail solo para el
+// cliente— y si falla se manda de a una. Que el cliente reciba dos mails es infinitamente
+// mejor que no reciba ninguno, que es lo que pasaba.
 export async function enviarComprobantePorMail(args: {
   transaccionid: number;
   destinatarios: string[];
@@ -950,16 +967,38 @@ export async function enviarComprobantePorMail(args: {
   const destinos = (args.destinatarios || []).map((x) => String(x || '').trim()).filter((x) => x.includes('@'));
   if (!(args.transaccionid > 0)) return { ok: false, error: 'Falta el transaccionid del comprobante.' };
   if (!destinos.length) return { ok: false, error: 'El cliente no tiene ninguna dirección de mail válida.' };
-  const res = await xubioPost<any>('enviarTransaccionPorMail', {
-    transaccionId: args.transaccionid,
-    // Coma: es como Xubio separa varios destinatarios en su propia pantalla.
-    destinatarios: destinos.join(','),
-    ...(args.asunto ? { asunto: args.asunto } : {}),
-    ...(args.cuerpo ? { cuerpo: args.cuerpo } : {}),
-  });
-  if (!res.ok) {
+
+  const mandarA = async (quienes: string[]): Promise<{ ok: boolean; error?: string }> => {
+    const res = await xubioPost<any>('enviarTransaccionPorMail', {
+      transaccionId: args.transaccionid,
+      destinatarios: quienes.join(','),
+      ...(args.asunto ? { asunto: args.asunto } : {}),
+      ...(args.cuerpo ? { cuerpo: args.cuerpo } : {}),
+    });
+    if (res.ok) return { ok: true };
     const err = res.data?.description || res.data?.error || res.crudo?.slice(0, 300) || `HTTP ${res.status}`;
     return { ok: false, error: String(err) };
+  };
+
+  const junto = await mandarA(destinos);
+  if (junto.ok) return { ok: true, enviados: destinos };
+  if (destinos.length === 1) return { ok: false, error: `${junto.error} (${destinos[0]})`, enviados: [] };
+
+  // De a una. Se informa a quién llegó y a quién no, con la dirección: "el formato de
+  // alguno de los correos es inválido" sin decir cuál obliga a adivinar entre dos.
+  const enviados: string[] = [];
+  const fallaron: string[] = [];
+  for (const uno of destinos) {
+    const r = await mandarA([uno]);
+    if (r.ok) enviados.push(uno);
+    else fallaron.push(`${uno}: ${r.error}`);
   }
-  return { ok: true };
+  if (!enviados.length) {
+    return { ok: false, error: `no se pudo mandar a ninguna dirección — ${fallaron.join(' · ')}`, enviados: [] };
+  }
+  return {
+    ok: true,
+    enviados,
+    error: fallaron.length ? `no llegó a ${fallaron.join(' · ')}` : undefined,
+  };
 }
