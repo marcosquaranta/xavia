@@ -30,6 +30,10 @@ export interface ClienteFacturado {
   cliente: string;
   numeros: string[];   // los comprobantes de ese día
   filas: number;
+  // Lo que se facturó, por artículo. Hace falta para poder decir si una venta que quedó
+  // pendiente se terminó facturando otro día: sin las cantidades, "el cliente tiene una
+  // factura al día siguiente" no distingue entre eso y una entrega nueva.
+  cantidades: Record<string, number>;
 }
 
 export interface ClientePendiente {
@@ -38,6 +42,34 @@ export interface ClientePendiente {
   filas: number;
   // Ese mismo día ese cliente SÍ tiene factura. Señal de carga repetida.
   tambienFacturado: boolean;
+  cantidades: Record<string, number>;
+}
+
+// ── ¿No se habrá facturado el día de al lado? ────────────────────────────────────────
+//
+// El caso que lo pidió (Marcos, 2-dic-2026): una venta queda sin facturar y al otro día se
+// factura la misma mercadería, con la fecha corrida. Avisar "esto no se facturó" sin mirar
+// eso es mandar a facturar algo que ya salió, o sea emitir la segunda factura a mano.
+//
+// No se decide nada: se informa qué factura se parece y cuánto. Las cantidades van a la
+// vista, que es lo único que permite decir si es la misma entrega o una nueva.
+export interface QuizasFacturado {
+  fecha: string;
+  numeros: string[];
+  // 0 a 100. Cuánto se parecen las cantidades.
+  parecido: number;
+  cantidades: Record<string, number>;
+}
+
+export interface PendienteVencido {
+  fecha: string;
+  dias: number;
+  id_control: string;
+  cliente: string;
+  filas: number;
+  cantidades: Record<string, number>;
+  tambienFacturado: boolean;
+  quizas?: QuizasFacturado;
 }
 
 export interface DiaFacturacion {
@@ -98,7 +130,11 @@ export function armarResumen(args: {
   ]));
 
   // fecha → id_control → acumulado
-  const porDia = new Map<string, Map<string, { numeros: Set<string>; facturadas: number; pendientes: number }>>();
+  // qF / qP: las cantidades de lo facturado y de lo pendiente, por artículo.
+  const porDia = new Map<string, Map<string, {
+    numeros: Set<string>; facturadas: number; pendientes: number;
+    qF: Record<string, number>; qP: Record<string, number>;
+  }>>();
 
   for (const v of ventas) {
     const fecha = soloDia(v.fecha);
@@ -108,16 +144,23 @@ export function armarResumen(args: {
     if (!id) continue;
 
     const delDia = porDia.get(fecha) || new Map();
-    const acc = delDia.get(id) || { numeros: new Set<string>(), facturadas: 0, pendientes: 0 };
+    const acc = delDia.get(id) || { numeros: new Set<string>(), facturadas: 0, pendientes: 0, qF: {} as Record<string, number>, qP: {} as Record<string, number> };
     const numero = String((v as any).exportado || '').trim();
     // "PENDIENTE" es la marca de que se mandó a facturar y Xubio todavía no devolvió el
     // número. No es una factura emitida: contarla como tal taparía justo el caso en que
     // algo se quedó a mitad de camino.
-    if (numero && numero.toUpperCase() !== 'PENDIENTE') {
+    const facturada = !!numero && numero.toUpperCase() !== 'PENDIENTE';
+    if (facturada) {
       acc.numeros.add(numero);
       acc.facturadas++;
     } else {
       acc.pendientes++;
+    }
+    // Las cantidades de esa fila, al lado que corresponda.
+    const destino = facturada ? acc.qF : acc.qP;
+    for (const k of [...PROD_KEYS, ...clavesExtra]) {
+      const q = Number((v as any)[k]) || 0;
+      if (q > 0) destino[k] = (destino[k] || 0) + q;
     }
     delDia.set(id, acc);
     porDia.set(fecha, delDia);
@@ -141,7 +184,7 @@ export function armarResumen(args: {
       const numeros = [...claves.values()].sort();
 
       if (numeros.length) {
-        const f: ClienteFacturado = { id_control: id, cliente, numeros, filas: acc.facturadas };
+        const f: ClienteFacturado = { id_control: id, cliente, numeros, filas: acc.facturadas, cantidades: acc.qF };
         facturados.push(f);
         if (numeros.length > 1) {
           conVarios.push(f);
@@ -150,7 +193,7 @@ export function armarResumen(args: {
       }
       if (acc.pendientes > 0) {
         const tambienFacturado = numeros.length > 0;
-        pendientes.push({ id_control: id, cliente, filas: acc.pendientes, tambienFacturado });
+        pendientes.push({ id_control: id, cliente, filas: acc.pendientes, tambienFacturado, cantidades: acc.qP });
         if (tambienFacturado) pendienteConFactura.push({ fecha, cliente });
       }
     }
@@ -183,8 +226,82 @@ export function diasConAlgo(r: ResumenFacturacion): DiaFacturacion[] {
 
 // Si hay algo que amerite mandar el mail. Un resumen que todos los días dice "todo bien" se
 // archiva sin abrir, y el día que trae algo se archiva igual.
+// ── Cuándo una venta sin facturar merece un mail ─────────────────────────────
+//
+// Dos días. Antes el mail salía con cualquier pendiente, incluido el de hoy, así que
+// llegaba casi todos los días con una venta que estaba por facturarse sola a las 14 —y un
+// mail que llega siempre deja de abrirse—. Decisión de Marcos (2-dic-2026): solo cuando
+// pasaron 48 horas.
+export const DIAS_PARA_AVISAR = 2;
+
+const totalDe = (q: Record<string, number>) => Object.values(q || {}).reduce((a, n) => a + (Number(n) || 0), 0);
+
+// Cuánto se parecen dos conjuntos de cantidades, de 0 a 100. 100 = iguales.
+//
+// Se mide por la diferencia absoluta artículo por artículo sobre el total: comparar solo
+// los totales diría que 50 rúcula es igual a 50 lechuga, que es justo el caso en que hay
+// que mirar.
+export function parecidoDeCantidades(a: Record<string, number>, b: Record<string, number>): number {
+  const keys = new Set([...Object.keys(a || {}), ...Object.keys(b || {})]);
+  if (!keys.size) return 0;
+  let diff = 0, base = 0;
+  for (const k of keys) {
+    const x = Number(a?.[k]) || 0, y = Number(b?.[k]) || 0;
+    diff += Math.abs(x - y);
+    base += Math.max(x, y);
+  }
+  if (base <= 0) return 0;
+  return Math.max(0, Math.round((1 - diff / base) * 100));
+}
+
+export function cantidadesEnTexto(q: Record<string, number>, etiqueta: (k: string) => string): string {
+  const partes = Object.entries(q || {})
+    .filter(([, n]) => (Number(n) || 0) > 0)
+    .sort((x, y) => (Number(y[1]) || 0) - (Number(x[1]) || 0))
+    .map(([k, n]) => `${Math.round(Number(n))} ${etiqueta(k)}`);
+  return partes.join(' · ') || 'sin cantidades';
+}
+
+// Las ventas sin facturar con más de `dias` de antigüedad, cada una con la factura del
+// día de al lado que más se le parece, si la hay.
+//
+// Se miran el día anterior y el siguiente, no una ventana ancha: el corrimiento normal
+// entre la entrega y la factura es de un día. Con una ventana de cinco, cualquier cliente
+// que compra seguido tendría siempre "una factura parecida" y el dato dejaría de decir
+// nada.
+export function pendientesVencidos(r: ResumenFacturacion, dias = DIAS_PARA_AVISAR): PendienteVencido[] {
+  const facturadosPorFechaCliente = new Map<string, ClienteFacturado>();
+  for (const d of r.dias) {
+    for (const f of d.facturados) facturadosPorFechaCliente.set(`${d.fecha}||${f.id_control}`, f);
+  }
+
+  const out: PendienteVencido[] = [];
+  for (const d of r.dias) {
+    if (d.dias < dias) continue;
+    for (const p of d.pendientes) {
+      let quizas: QuizasFacturado | undefined;
+      for (const salto of [1, -1]) {
+        const otra = sumarDias(d.fecha, salto);
+        const f = facturadosPorFechaCliente.get(`${otra}||${p.id_control}`);
+        if (!f) continue;
+        const parecido = parecidoDeCantidades(p.cantidades, f.cantidades);
+        if (!quizas || parecido > quizas.parecido) {
+          quizas = { fecha: otra, numeros: f.numeros, parecido, cantidades: f.cantidades };
+        }
+      }
+      out.push({
+        fecha: d.fecha, dias: d.dias, id_control: p.id_control, cliente: p.cliente,
+        filas: p.filas, cantidades: p.cantidades, tambienFacturado: p.tambienFacturado, quizas,
+      });
+    }
+  }
+  // Lo más viejo primero: es lo que más urge.
+  return out.sort((a, b) => b.dias - a.dias || a.cliente.localeCompare(b.cliente));
+}
+
+// El mail sale SOLO por esto. Las señales de duplicado siguen calculándose y se muestran
+// cuando el mail sale, pero ya no lo disparan: pedído de Marcos, que no quiere un mail
+// diario de facturación.
 export function valeLaPena(r: ResumenFacturacion): boolean {
-  return r.totalPendientes > 0
-    || r.sospechas.variosComprobantes.length > 0
-    || r.sospechas.pendienteConFactura.length > 0;
+  return pendientesVencidos(r).length > 0;
 }
