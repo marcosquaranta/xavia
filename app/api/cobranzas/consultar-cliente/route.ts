@@ -9,6 +9,7 @@ import { leerAjustes, ajustesPorFactura } from '@/lib/ajusteFactura';
 import { leerNotas } from '@/lib/notaCredito';
 import { correccionesPorFactura, importeAReclamar } from '@/lib/correccionesFactura';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
+import { getComprobantes } from '@/lib/xubio';
 import { enviarConsultaImputacion, type FacturaConsulta } from '@/lib/consultaImputacion';
 import type { ClienteVenta } from '@/lib/types';
 
@@ -87,6 +88,36 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Ninguna de esas facturas figura en Xubio a nombre de este cliente. No se mandó nada.' }, { status: 400 });
     }
 
+    // ── Contra Xubio en vivo, no contra la foto ─────────────────────────────────────
+    //
+    // Todo lo de arriba sale del caché de comprobantes, que es una foto que se saca una vez
+    // por día. Para una pantalla eso está bien: si trae algo de más, lo ve alguien de casa.
+    // Esto no es una pantalla — es un mail que sale para afuera, con el membrete de la
+    // empresa, a un cliente que va a leer que le debemos cobrar facturas que no existen.
+    //
+    // Pasó el 2-dic-2026 con Refinería: el caché tenía tres facturas del 26/11 por el mismo
+    // importe, dos de ellas borradas en Xubio hacía días, y el mail salió con las tres. El
+    // caché ya aprende a olvidarlas (ver xubioCache), pero eso corrige al día siguiente y
+    // este mail sale ahora.
+    //
+    // Se consulta solo el rango de las facturas de la lista, no un año: son unas semanas.
+    const fechas = facturas.map((f) => f.fecha).sort();
+    const vivas = await getComprobantes(fechas[0], fechas[fechas.length - 1]).catch(() => null);
+    if (vivas === null) {
+      return NextResponse.json({ error: 'No se pudo confirmar las facturas contra Xubio. Probá de nuevo en un rato — prefiero no mandarle al cliente una lista sin verificar.' }, { status: 502 });
+    }
+    const enXubio = new Set(
+      vivas.filter((c: any) => Number(c?.tipo) === 1).map((c: any) => claveComprobante(c?.numeroDocumento)).filter(Boolean),
+    );
+    const fantasmas = facturas.filter((f) => !enXubio.has(claveComprobante(f.numero))).map((f) => f.numero);
+    const reales = facturas.filter((f) => enXubio.has(claveComprobante(f.numero)));
+    if (!reales.length) {
+      return NextResponse.json({
+        error: `Ninguna de esas facturas está hoy en Xubio (${fantasmas.join(', ')}). No se mandó nada. `
+          + 'Corré el snapshot de Xubio desde Cobranzas y volvé a mirar la lista.',
+      }, { status: 409 });
+    }
+
     const r = await enviarConsultaImputacion({
       idItem,
       cliente: cli,
@@ -96,12 +127,14 @@ export async function POST(req: NextRequest) {
         retencion: Number(item.retencion) || 0,
         cuenta: String(item.cuenta_destino || ''),
       },
-      facturas,
+      facturas: reales,
       usuario: user.email,
     });
     if (!r.ok) return NextResponse.json({ error: r.error || 'No se pudo enviar.' }, { status: 502 });
 
-    return NextResponse.json({ ok: true, enviadoA: r.enviadoA, cantidad: r.cantidad });
+    // Las que se cayeron en la verificación se informan: que el mail haya salido con menos
+    // facturas de las que mostraba la pantalla es justamente lo que hay que mirar.
+    return NextResponse.json({ ok: true, enviadoA: r.enviadoA, cantidad: r.cantidad, fantasmas });
   } catch (err: any) {
     console.error('[api/cobranzas/consultar-cliente]', err);
     return NextResponse.json({ error: err?.message || 'server_error' }, { status: 500 });

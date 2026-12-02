@@ -202,7 +202,12 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
         body: JSON.stringify({ id_item: item.id_item, id_control: idControl, facturas: impagas.map((f) => f.numero) }),
       });
       const j = await r.json();
-      setConsulta(j?.ok ? `✉️ Enviado a ${j.enviadoA} con ${j.cantidad} factura(s).` : (j?.error || 'No se pudo enviar.'));
+      setConsulta(j?.ok
+        ? `✉️ Enviado a ${j.enviadoA} con ${j.cantidad} factura(s).`
+          // Si la verificación contra Xubio dejó afuera alguna, se dice: la pantalla mostraba
+          // una factura que ya no existe allá, y eso hay que mirarlo.
+          + (j.fantasmas?.length ? ` No se incluyeron ${j.fantasmas.join(', ')}: ya no están en Xubio. Corré el snapshot.` : '')
+        : (j?.error || 'No se pudo enviar.'));
     } catch { setConsulta('No se pudo enviar.'); }
     setConsultando(false);
   }
