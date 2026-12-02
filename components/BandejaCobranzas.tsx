@@ -295,7 +295,7 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
       if (!cuentaId) { setErr('Elegí en qué cuenta entró.'); return; }
       if (cargandoFacturas) { setErr('Esperá a que terminen de cargar las facturas del cliente.'); return; }
       if (!elegidas.length && !aCuenta) {
-        setErr('Decidí qué facturas cubre este cobro, o marcá "no asignar" si va a cuenta.');
+        setErr('Decidí qué facturas cubre este cobro. Si no se sabe, usá "Preguntarle al cliente".');
         return;
       }
       const nombre = clientes.find(c => c.id_control === idControl)?.nombre || '';
@@ -844,17 +844,13 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
             );
           })()}
 
-          {/* La decisión tiene que ser explícita. Un cobro sin facturas asignadas puede ser
-              correcto —un pago a cuenta lo es— pero tiene que decirse, no pasar por omisión. */}
-          {!cargandoFacturas && !elegidas.length && (
-            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '7px', margin: '0 0 8px', fontSize: '11.5px', color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '6px', padding: '7px 9px', cursor: 'pointer' }}>
-              <input type="checkbox" checked={aCuenta} onChange={e => setACuenta(e.target.checked)} disabled={trabajando} style={{ marginTop: '2px' }} />
-              <span>
-                <strong>No asignar a ninguna factura</strong> — entra como cobro a cuenta del cliente.
-                Marcalo solo si de verdad no se sabe qué cancela: después no queda registro de a qué correspondía.
-              </span>
-            </label>
-          )}
+          {/* ── "No asignar a ninguna factura", sacado ──────────────────────────────
+              Era la válvula de escape para un cobro que no se podía imputar, y por eso se
+              usaba para los casos difíciles en vez de para los que de verdad van a cuenta:
+              el cobro entraba, las facturas quedaban abiertas y no quedaba registro de a
+              qué correspondía. Ahora la salida para ese caso es preguntarle al cliente.
+              Marcos lo sacó el 2-dic-2026, por el momento. El estado y la validación
+              siguen acá: volver a mostrarlo es descomentar esto. */}
 
           {err && <p style={{ margin: '0 0 8px', fontSize: '11.5px', color: '#dc2626' }}>{err}</p>}
 
