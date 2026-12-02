@@ -472,7 +472,7 @@ export function cuerpoRecordatorioTexto(envio: EnvioRecordatorio, datosPago: str
   return L.join('\n');
 }
 
-async function enviarMail(args: { to: string[]; cc?: string[]; asunto: string; html: string; texto: string }): Promise<{ ok: boolean; error?: string; id?: string }> {
+export async function enviarMail(args: { to: string[]; cc?: string[]; asunto: string; html: string; texto: string }): Promise<{ ok: boolean; error?: string; id?: string }> {
   if (!process.env.RESEND_API_KEY) return { ok: false, error: 'RESEND_API_KEY no configurada' };
   try {
     const res = await fetch('https://api.resend.com/emails', {

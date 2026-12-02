@@ -175,6 +175,38 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
     } catch { setReintento('No se pudo probar de nuevo.'); }
     setReintentando(false);
   }
+  // ── Preguntarle al cliente ────────────────────────────────────────────────────────
+  //
+  // Cuando ninguna combinación cierra, el que sabe la respuesta es el que pagó. Esto le
+  // manda la lista de sus facturas impagas y le pregunta cuáles cubre el pago.
+  //
+  // Se confirma antes de mandar: es un mail que sale para afuera, a un cliente, y la
+  // diferencia entre apretar por error y mandarlo a propósito no se puede deshacer.
+  const [consultando, setConsultando] = useState(false);
+  const [consulta, setConsulta] = useState<string | null>(null);
+  const impagas = facturas.filter((f) => !f.yaCobrada && !f.cubierta && !f.saldadaManual && !f.imputadaManual);
+
+  async function consultarCliente() {
+    if (!idControl) { setConsulta('Elegí primero de qué cliente es.'); return; }
+    if (!impagas.length) { setConsulta('Este cliente no tiene facturas impagas para mostrarle.'); return; }
+    const nombreCli = clientes.find((c) => c.id_control === idControl)?.nombre || 'este cliente';
+    const ok = window.confirm(
+      `Se le manda un mail a ${nombreCli} preguntándole a qué facturas aplicar el pago de ${fmt$(item.importe)}, `
+      + `con las ${impagas.length} facturas que le figuran impagas y sus importes.\n\n¿Lo mando?`,
+    );
+    if (!ok) return;
+    setConsultando(true); setConsulta(null);
+    try {
+      const r = await fetch('/api/cobranzas/consultar-cliente', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id_item: item.id_item, id_control: idControl, facturas: impagas.map((f) => f.numero) }),
+      });
+      const j = await r.json();
+      setConsulta(j?.ok ? `✉️ Enviado a ${j.enviadoA} con ${j.cantidad} factura(s).` : (j?.error || 'No se pudo enviar.'));
+    } catch { setConsulta('No se pudo enviar.'); }
+    setConsultando(false);
+  }
+
   const [err, setErr] = useState<string | null>(null);
   // Cuando Xubio rechaza la cuenta de la retención, se ofrece registrar igual dejando la
   // retención anotada solo acá. No se hace solo: cambia lo que va a quedar en la
@@ -596,7 +628,25 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
                 style={{ fontSize: '10.5px', fontWeight: 700, padding: '3px 9px', borderRadius: '5px', border: '1px solid #fcd34d', background: 'white', color: '#92400e', cursor: 'pointer' }}>
                 {reintentando ? 'Probando…' : '↻ Probar de nuevo'}
               </button>
+              {/* El que sabe qué paga este pago es el que pagó. Antes la única salida era
+                  tildar a ojo hasta que cerrara, o marcarlo "a cuenta" y perder el detalle. */}
+              <button type="button" onClick={consultarCliente} disabled={consultando || trabajando || !idControl || !impagas.length}
+                title={!idControl ? 'Elegí primero de qué cliente es' : !impagas.length ? 'Este cliente no tiene facturas impagas' : `Le manda las ${impagas.length} facturas impagas y le pregunta cuáles cubre`}
+                style={{ fontSize: '10.5px', fontWeight: 700, padding: '3px 9px', borderRadius: '5px', border: '1px solid #93c5fd',
+                  background: (!idControl || !impagas.length) ? '#f3f4f6' : 'white', color: (!idControl || !impagas.length) ? '#9ca3af' : '#1d4ed8',
+                  cursor: (consultando || !idControl || !impagas.length) ? 'default' : 'pointer' }}>
+                {consultando ? 'Enviando…' : '✉️ Preguntarle al cliente'}
+              </button>
             </div>
+          )}
+
+          {consulta && (
+            <p style={{ margin: '0 0 6px', fontSize: '11px', padding: '4px 8px', borderRadius: '5px',
+              color: consulta.startsWith('✉️') ? '#166534' : '#991b1b',
+              background: consulta.startsWith('✉️') ? '#f0fdf4' : '#fef2f2',
+              border: `1px solid ${consulta.startsWith('✉️') ? '#bbf7d0' : '#fecaca'}` }}>
+              {consulta}
+            </p>
           )}
 
           {sugerencias.length > 0 && (
