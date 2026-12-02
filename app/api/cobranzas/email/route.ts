@@ -212,7 +212,17 @@ async function acusarRecibo(args: {
              <span style="font-size:12.5px;color:#555">Aparecen tildadas en la bandeja. Confirmalas vos: lo escribió el cliente, no se imputa solo.</span>
            </p>`
         : `<p style="font-size:13px;color:#92400e">No nombra ningún número de factura. Hay que leer qué dice.</p>`}
-      ${rsp.guardada ? '' : `<p style="font-size:13px;color:#b91c1c">No se pudo guardar en la bandeja${rsp.error ? `: ${rsp.error}` : ''}. El texto está abajo.</p>`}`;
+      ${rsp.guardada ? '' : `<p style="font-size:13px;color:#b91c1c">No se pudo guardar en la bandeja${rsp.error ? `: ${rsp.error}` : ''}. El texto está abajo.</p>`}
+      ${r.auto?.registrado
+        ? `<p style="font-size:14px;color:#166534;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:6px;padding:9px 11px">
+             <strong>Ya quedó registrado en Xubio.</strong> Las facturas que nombró suman exactamente lo que entró,
+             así que no hacía falta revisarlo. No hay nada que hacer.
+           </p>`
+        : r.auto
+          ? `<p style="font-size:13px;color:#92400e">No se registró solo${r.auto.motivo ? `: ${r.auto.motivo}` : ''}. Queda en la bandeja con lo que contestó a la vista.</p>`
+          : rsp.comprobantes?.length
+            ? `<p style="font-size:13px;color:#92400e">No se pudo separar la respuesta de la parte citada, así que no se imputó sola: los números podrían ser los de la tabla que le mandamos nosotros. Miralo en la bandeja.</p>`
+            : ''}`;
   } else if (r.motivo === 'duplicado') {
     titulo = 'Ese aviso ya estaba cargado';
     color = '#6b7280';
@@ -349,6 +359,30 @@ export async function POST(req: NextRequest) {
       });
       // Nuestra propia copia volviendo por el reenvío: no se acusa ni se guarda nada.
       if (rsp.propia) return NextResponse.json({ ok: true, ignorado: 'copia_propia' });
+
+      // ── Si contestó bien, se registra solo ──────────────────────────────────────
+      //
+      // Las facturas que nombró ya quedaron en la columna del aviso, así que esto es
+      // exactamente el mismo camino que un aviso de pago que nombra sus facturas: pasa por
+      // las mismas verificaciones —existen en Xubio, son de este cliente, están abiertas,
+      // suman exacto, no hay un cobro igual ya registrado— y si alguna no da, no registra.
+      //
+      // No hay una imputación nueva acá. Preguntar le dio al aviso el dato que le faltaba;
+      // lo que decide sigue siendo la aritmética.
+      let autoRsp: any = null;
+      if (rsp.confiable && rsp.guardada) {
+        try {
+          const ev = await evaluarBandeja({ soloItem: idConsulta });
+          const reg = ev.registrados.find((x: any) => String(x.idItem) === idConsulta);
+          const rech = ev.rechazados.find((x: any) => String(x.idItem) === idConsulta);
+          const errAuto = ev.errores.find((x: any) => String(x.idItem) === idConsulta);
+          autoRsp = reg
+            ? { registrado: true, idCobro: (reg as any).idCobro }
+            : { registrado: false, motivo: (errAuto as any)?.error || (rech as any)?.motivo || (ev.activo ? '' : 'el registro automático está apagado en la configuración') };
+        } catch (e: any) {
+          autoRsp = { registrado: false, motivo: e?.message || 'falló el intento de registrarlo' };
+        }
+      }
       // Va a administración y a quien sigue las cobranzas. De todos los acuses, este es el
       // único que contesta una pregunta que alguien hizo a propósito y está esperando.
       const cfgRsp = await readSheet<ConfigItem>('Configuracion').catch(() => [] as ConfigItem[]);
@@ -356,9 +390,9 @@ export async function POST(req: NextRequest) {
       const acuseRsp = await acusarRecibo({
         asunto: String(data?.subject || ''), remitente: String(data?.from || ''),
         texto: cuerpo, adjuntos: [], destinos: destinosRsp,
-        resultado: { motivo: 'respuesta', respuesta: rsp },
+        resultado: { motivo: 'respuesta', respuesta: rsp, auto: autoRsp },
       });
-      return NextResponse.json({ ok: true, respuesta: rsp, acuse: acuseRsp });
+      return NextResponse.json({ ok: true, respuesta: rsp, auto: autoRsp, acuse: acuseRsp });
     }
 
     // El webhook trae SOLO metadatos —así lo diseñó Resend, para no mandar adjuntos

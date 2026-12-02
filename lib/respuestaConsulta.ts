@@ -48,6 +48,8 @@ export interface RespuestaGuardada {
   propia: boolean;            // era nuestra propia copia, no una respuesta
   comprobantes: string[];     // las facturas que nombra, si nombra alguna
   guardada: boolean;
+  // Si los números de arriba se pueden usar para imputar sola. Ver `SEPARABLE`.
+  confiable: boolean;
   error?: string;
 }
 
@@ -84,32 +86,53 @@ export function textoDeRespuesta(texto: string): string {
 // en la casilla; acá va lo que hay que leer para decidir.
 const MAX_RESPUESTA = 1500;
 
+// Hasta acá se da por separada la respuesta de la cita. Ver `confiable`.
+const SEPARABLE = 600;
+
 export async function guardarRespuestaConsulta(args: {
   idItem: string;
   texto: string;
   remitente: string;
 }): Promise<RespuestaGuardada> {
   const idItem = String(args.idItem || '').trim();
-  const base: RespuestaGuardada = { idItem, propia: false, comprobantes: [], guardada: false };
+  const base: RespuestaGuardada = { idItem, propia: false, comprobantes: [], guardada: false, confiable: false };
   if (!idItem) return { ...base, error: 'La etiqueta no trae el aviso.' };
 
   // Nuestra propia copia volviendo. No es una respuesta de nadie.
   if (esDireccionNuestra(String(args.remitente || ''))) return { ...base, propia: true };
 
   const limpio = textoDeRespuesta(args.texto).slice(0, MAX_RESPUESTA);
-  // Las facturas que nombra. Se detectan para poder ofrecerlas tildadas, nunca para
-  // imputarlas solas: lo escribió un tercero.
+  // Las facturas que nombra.
   const comprobantes = comprobantesDeTexto(limpio);
+
+  // ── Cuándo esos números sirven para imputar sola ─────────────────────────────────
+  //
+  // El mail que le mandamos lleva la tabla con TODAS sus facturas impagas. Si la cita no se
+  // pudo separar, esos números quedan adentro de `limpio` y parecerían dichos por el
+  // cliente cuando en realidad los escribimos nosotros.
+  //
+  // Una respuesta de verdad es corta: "sí, son la 1048 y la 1052". Si lo que quedó después
+  // de sacar la cita sigue siendo largo, es que no se pudo separar — se guarda igual, se
+  // muestra igual, pero no se imputa sola. Que una persona lo mire es barato; imputar un
+  // cobro contra la lista que mandamos nosotros no se ve hasta el reclamo.
+  const confiable = limpio.length <= SEPARABLE && comprobantes.length > 0;
 
   try {
     await asegurarColumnas(HOJA_BANDEJA, COLS_RESPUESTA);
-    const ok = await updateRow(HOJA_BANDEJA, 'id_item', idItem, {
+    // Las facturas que nombró pasan a la columna del aviso. Es lo que lee el registro
+    // automático para saber qué dice pagar este cobro, y ahora quien lo dice es el cliente
+    // contestando —el dato más directo que puede tener este aviso—. Nada se imputa por
+    // escribirlas: lo que decide es la verificación de autoCobro (que existan, que sean de
+    // este cliente, que estén abiertas y que sumen exacto).
+    const campos: Record<string, any> = {
       respuesta: limpio,
       respuesta_fecha: new Date().toISOString(),
       respuesta_de: String(args.remitente || '').slice(0, 200),
-    });
-    return { ...base, comprobantes, guardada: ok, error: ok ? undefined : 'No se encontró ese aviso en la bandeja.' };
+    };
+    if (confiable) campos.comprobantes = comprobantes.join(',');
+    const ok = await updateRow(HOJA_BANDEJA, 'id_item', idItem, campos);
+    return { ...base, comprobantes, confiable, guardada: ok, error: ok ? undefined : 'No se encontró ese aviso en la bandeja.' };
   } catch (e: any) {
-    return { ...base, comprobantes, error: e?.message || 'No se pudo guardar la respuesta.' };
+    return { ...base, comprobantes, confiable, error: e?.message || 'No se pudo guardar la respuesta.' };
   }
 }
