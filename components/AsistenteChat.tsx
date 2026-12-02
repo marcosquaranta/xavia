@@ -227,8 +227,8 @@ export default function AsistenteChat({ esAdmin, nombre }: { esAdmin: boolean; n
 
           <p style={{ margin: '8px 0 0', fontSize: '10.5px', color: '#9ca3af', lineHeight: 1.5 }}>
             Contesta leyendo los mismos cálculos que las pantallas, así que los números coinciden. Si un dato no está
-            cargado te lo dice, en vez de darte un cero.{esAdmin ? <> <strong>Puede preparar una nota de crédito</strong>, pero
-            no la emite: te muestra qué va a hacer y sale recién cuando apretás el botón.</> : <> <strong>No carga ni corrige nada</strong>: para eso están las pantallas.</>}
+            cargado te lo dice, en vez de darte un cero.{esAdmin ? <> <strong>Puede preparar una nota de crédito, facturar una venta, cargar un gasto o borrar un lote</strong>,
+            pero no hace nada solo: te muestra qué va a hacer y pasa recién cuando apretás el botón.</> : <> <strong>No carga ni corrige nada</strong>: para eso están las pantallas.</>}
             {!esAdmin && ' La información de plata (resultados, deudas, sueldos, precios) es solo para administración.'}
           </p>
         </div>

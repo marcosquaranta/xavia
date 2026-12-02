@@ -37,6 +37,7 @@ import { emitirNCDeFactura } from '../notaCredito';
 import { lineasParaCredito } from '../ncPorImporte';
 import { lineasPorPrecio, renglonesDeFactura } from '../ncPorPrecio';
 import { IVA_FACTURA_A } from '../estadisticasVentas';
+import { ACCIONES_OPERATIVAS } from './accionesOperativas';
 
 export interface Propuesta {
   accion: string;
@@ -352,8 +353,11 @@ export const ACCIONES: Accion[] = [
   },
 ];
 
+// Las de los comprobantes viven arriba; las operativas, en accionesOperativas.ts. Ese
+// archivo importa el tipo Accion de acá —solo el tipo, que se borra al compilar— así que
+// no hay ciclo en tiempo de ejecución.
 export function accionesPara(rol: Rol): Accion[] {
-  return ACCIONES.filter((a) => !a.soloAdmin || rol === 'admin');
+  return TODAS.filter((a) => !a.soloAdmin || rol === 'admin');
 }
 
 export function accionPorNombre(nombre: string, rol: Rol): Accion | undefined {
@@ -363,3 +367,6 @@ export function accionPorNombre(nombre: string, rol: Rol): Accion | undefined {
 export function schemasAcciones(rol: Rol): any[] {
   return accionesPara(rol).map((a) => ({ name: a.nombre, description: a.descripcion, input_schema: a.schema }));
 }
+
+// Todas juntas, que es lo único que mira el asistente.
+const TODAS: Accion[] = [...ACCIONES, ...ACCIONES_OPERATIVAS];
