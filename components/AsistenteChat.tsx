@@ -13,6 +13,17 @@ import { useEffect, useRef, useState } from 'react';
 
 interface Msg { rol: 'user' | 'assistant'; texto: string }
 
+// Lo que el asistente propone hacer. Llega armado del servidor: la pantalla no calcula ni
+// un numero de esto, solo lo muestra y lo devuelve tal cual al confirmar.
+interface Propuesta {
+  accion: string;
+  args: Record<string, any>;
+  titulo: string;
+  detalles: string[];
+  advertencias: string[];
+  boton: string;
+}
+
 const SUGERENCIAS_ADMIN = [
   '¿Cuánto nos debe cada cliente?',
   '¿Qué falta para cerrar el mes?',
@@ -38,6 +49,13 @@ export default function AsistenteChat({ esAdmin, nombre }: { esAdmin: boolean; n
   const [texto, setTexto] = useState('');
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // ── Lo que el asistente quiere hacer ──────────────────────────────────────
+  //
+  // Una sola propuesta a la vez, y la última pisa a la anterior. Dos tarjetas abiertas
+  // en un chat es la forma más rápida de confirmar la que no era.
+  const [propuesta, setPropuesta] = useState<Propuesta | null>(null);
+  const [haciendo, setHaciendo] = useState(false);
+  const [hecho, setHecho] = useState<string | null>(null);
   const finRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => { finRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [msgs, cargando]);
@@ -47,6 +65,9 @@ export default function AsistenteChat({ esAdmin, nombre }: { esAdmin: boolean; n
     if (!q || cargando) return;
     const nuevos: Msg[] = [...msgs, { rol: 'user', texto: q }];
     setMsgs(nuevos); setTexto(''); setError(null); setCargando(true);
+    // Una pregunta nueva deja sin efecto la propuesta anterior: contestar otra cosa es
+    // cambiar de tema, y la tarjeta vieja quedaría ahí para confirmarse por error.
+    setPropuesta(null); setHecho(null);
     try {
       const r = await fetch('/api/asistente', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -54,11 +75,42 @@ export default function AsistenteChat({ esAdmin, nombre }: { esAdmin: boolean; n
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
-      setMsgs([...nuevos, { rol: 'assistant', texto: String(j.texto || '').trim() || 'No encontré nada para contestar eso.' }]);
+      setMsgs([...nuevos, { rol: 'assistant', texto: String(j.texto || '').trim() || (j.propuesta ? 'Mirá si es esto:' : 'No encontré nada para contestar eso.') }]);
+      if (j.propuesta) setPropuesta(j.propuesta as Propuesta);
     } catch (e: any) {
       setError(e?.message || 'No se pudo consultar.');
     } finally {
       setCargando(false);
+    }
+  }
+
+  // La huella de lo que se está mirando. El servidor vuelve a armar la propuesta y la
+  // compara contra esto: si cambió algo en el medio, no ejecuta y lo dice.
+  const huellaDe = (p: Propuesta) => [p.accion, p.titulo, ...p.detalles].join('|');
+
+  async function confirmar(p: Propuesta) {
+    if (haciendo) return;
+    setHaciendo(true); setError(null);
+    try {
+      const r = await fetch('/api/asistente/ejecutar', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ accion: p.accion, args: p.args, huella: huellaDe(p) }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 409 && j?.propuesta) {
+        // Cambió algo: se muestra lo que queda ahora y se vuelve a pedir el sí.
+        setPropuesta(j.propuesta as Propuesta);
+        setError(j?.error || 'Cambió algo desde que te lo mostré.');
+        return;
+      }
+      if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+      setPropuesta(null);
+      setHecho(String(j.mensaje || 'Listo.'));
+      setMsgs((prev) => [...prev, { rol: 'assistant', texto: `✓ ${String(j.mensaje || 'Listo.')}` }]);
+    } catch (e: any) {
+      setError(e?.message || 'No se pudo hacer.');
+    } finally {
+      setHaciendo(false);
     }
   }
 
@@ -110,6 +162,46 @@ export default function AsistenteChat({ esAdmin, nombre }: { esAdmin: boolean; n
                 </div>
               ))}
               {cargando && <p style={{ margin: 0, fontSize: '12px', color: '#9ca3af' }}>Buscando el dato…</p>}
+
+              {/* ── La tarjeta ───────────────────────────────────────────────────
+                  Esto es lo único que puede escribir, y escribe recién cuando alguien
+                  aprieta. Un "sí" escrito en el chat no alcanza: en un chat el sí puede
+                  estar contestando otra cosa, y en un mes nadie puede reconstruir a qué se
+                  le dijo que sí. El botón con los datos a la vista, sí. */}
+              {propuesta && (
+                <div style={{ border: '2px solid #b45309', background: '#fffbeb', borderRadius: '10px', padding: '11px 13px' }}>
+                  <div style={{ fontSize: '13px', fontWeight: 800, color: '#92400e', marginBottom: '6px' }}>
+                    {propuesta.titulo}
+                  </div>
+                  <ul style={{ margin: '0 0 8px', paddingLeft: '17px', fontSize: '12.5px', color: '#78350f', lineHeight: 1.65 }}>
+                    {propuesta.detalles.map((d, i) => <li key={i}>{d}</li>)}
+                  </ul>
+                  {propuesta.advertencias.length > 0 && (
+                    <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '7px', padding: '7px 9px', marginBottom: '9px' }}>
+                      {propuesta.advertencias.map((a, i) => (
+                        <div key={i} style={{ fontSize: '12px', color: '#b91c1c', fontWeight: i === 0 ? 700 : 400, lineHeight: 1.5 }}>{a}</div>
+                      ))}
+                    </div>
+                  )}
+                  <div style={{ display: 'flex', gap: '7px', flexWrap: 'wrap' }}>
+                    <button type="button" onClick={() => confirmar(propuesta)} disabled={haciendo}
+                      style={{ background: haciendo ? '#d1d5db' : '#b91c1c', color: 'white', border: 'none', borderRadius: '7px', padding: '9px 15px', fontSize: '13px', fontWeight: 800, cursor: haciendo ? 'default' : 'pointer' }}>
+                      {haciendo ? 'Haciendo…' : propuesta.boton}
+                    </button>
+                    <button type="button" onClick={() => setPropuesta(null)} disabled={haciendo}
+                      style={{ background: 'white', border: '1px solid #e5e7eb', borderRadius: '7px', padding: '9px 15px', fontSize: '13px', fontWeight: 600, color: '#6b7280', cursor: 'pointer' }}>
+                      Cancelar
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {hecho && (
+                <div style={{ border: '1px solid #bbf7d0', background: '#f0fdf4', borderRadius: '10px', padding: '9px 12px', fontSize: '12.5px', color: '#166534', fontWeight: 600 }}>
+                  ✓ {hecho}
+                </div>
+              )}
+
               <div ref={finRef} />
             </div>
           )}
@@ -134,8 +226,9 @@ export default function AsistenteChat({ esAdmin, nombre }: { esAdmin: boolean; n
           {error && <p style={{ margin: '7px 0 0', fontSize: '12px', color: '#dc2626' }}>{error}</p>}
 
           <p style={{ margin: '8px 0 0', fontSize: '10.5px', color: '#9ca3af', lineHeight: 1.5 }}>
-            Contesta leyendo los mismos cálculos que las pantallas, así que los números coinciden. <strong>No carga ni
-            corrige nada</strong>: para eso están las pantallas. Si un dato no está cargado te lo dice, en vez de darte un cero.
+            Contesta leyendo los mismos cálculos que las pantallas, así que los números coinciden. Si un dato no está
+            cargado te lo dice, en vez de darte un cero.{esAdmin ? <> <strong>Puede preparar una nota de crédito</strong>, pero
+            no la emite: te muestra qué va a hacer y sale recién cuando apretás el botón.</> : <> <strong>No carga ni corrige nada</strong>: para eso están las pantallas.</>}
             {!esAdmin && ' La información de plata (resultados, deudas, sueldos, precios) es solo para administración.'}
           </p>
         </div>

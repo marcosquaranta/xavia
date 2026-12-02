@@ -1,6 +1,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { Planillas } from './datos';
 import { herramientasPara, schemasPara } from './herramientas';
+import { accionPorNombre, schemasAcciones, accionesPara, type Propuesta } from './acciones';
 import { fechaArgentinaHoy } from '../ocupacion';
 import type { Rol } from '../types';
 
@@ -11,10 +12,9 @@ import type { Rol } from '../types';
 // de la pantalla salen de la misma cuenta. Dos caminos distintos para el mismo dato terminan
 // siendo dos verdades, y en esta app eso ya pasó varias veces.
 //
-// Es de SOLO LECTURA. Ninguna herramienta escribe nada: no registra cobros, no carga gastos,
-// no mueve lotes. Un asistente que puede escribir necesita una confirmación por cada acción
-// y un registro de quién la pidió, y eso es otro problema — este resuelve "dónde está el
-// dato", que es el que hace perder tiempo todos los días.
+// Ninguna herramienta escribe nada. Lo único que el modelo puede hacer fuera de leer es
+// PROPONER una acción (ver acciones.ts): la propuesta vuelve a la pantalla como una
+// tarjeta con lo que va a pasar, y recién el botón ejecuta. El modelo nunca ejecuta.
 
 const MODELO = 'claude-sonnet-5-5';
 const MAX_VUELTAS = 6;
@@ -28,9 +28,12 @@ export interface RespuestaAsistente {
   texto: string;
   herramientasUsadas: string[];
   error?: string;
+  // Lo que el modelo quiere hacer, para que la pantalla lo muestre y lo confirme. Nunca
+  // se ejecuta acá: esto es una propuesta y nada más.
+  propuesta?: Propuesta;
 }
 
-function prompt(rol: Rol, nombre: string, hoy: string, nombresHerramientas: string[]): string {
+function prompt(rol: Rol, nombre: string, hoy: string, nombresHerramientas: string[], acciones: string[]): string {
   return [
     'Sos el asistente de Xavia, una empresa que produce rúcula, lechuga y albahaca en naves hidropónicas en Argentina.',
     `Hoy es ${hoy}. Estás hablando con ${nombre}${rol === 'admin' ? ' (admin)' : ' (operación)'}.`,
@@ -52,7 +55,17 @@ function prompt(rol: Rol, nombre: string, hoy: string, nombresHerramientas: stri
     '· Si tenés que elegir un mes y no te lo dicen, usá el último mes cerrado y aclarálo.',
     '',
     'LÍMITES',
-    '· Sos de solo lectura: no podés cargar, corregir ni borrar nada. Si te lo piden, decí en qué pantalla se hace.',
+    acciones.length
+      ? [
+        '· Podés PROPONER estas acciones: ' + acciones.join(', ') + '.',
+        '· Proponer NO es hacer. La propuesta se le muestra a la persona con un botón y recién ahí se ejecuta. Vos nunca ejecutás nada.',
+        '· Antes de proponer, buscá los datos reales con las herramientas. Nunca inventes un número de factura, ni un precio, ni un id de cliente: si no lo leíste, preguntá.',
+        '· Si algo es ambiguo —cuál factura, cuál cliente, cuánto acreditar— preguntá en vez de elegir por tu cuenta. Una nota de crédito sobre la factura equivocada no se deshace.',
+        '· Una sola propuesta por respuesta. Si hacen falta dos cosas, proponé la primera y decí que después sigue la otra.',
+        '· Cuando propongas, tu texto es corto: qué entendiste y qué vas a hacer. El detalle ya lo muestra la tarjeta, no lo repitas.',
+        '· Lo demás es de solo lectura: no podés cargar, corregir ni borrar nada más. Si te lo piden, decí en qué pantalla se hace.',
+      ].join('\n')
+      : '· Sos de solo lectura: no podés cargar, corregir ni borrar nada. Si te lo piden, decí en qué pantalla se hace.',
     rol === 'admin'
       ? '· Tenés acceso a todo, incluida la plata.'
       : '· No tenés acceso a información de plata (resultados, sueldos, deudas, precios, saldos). Si te preguntan algo de eso, decí que esa información es solo para administración, sin rodeos y sin pedir disculpas.',
@@ -73,6 +86,10 @@ export async function preguntarAlAsistente(args: {
   const hoy = fechaArgentinaHoy();
   const disponibles = herramientasPara(args.rol);
   const porNombre = new Map(disponibles.map((h) => [h.nombre, h]));
+  // Las acciones que este rol puede PROPONER. Se filtran acá, igual que las herramientas:
+  // el modelo de alguien que no es admin no sabe que existen.
+  const acciones = accionesPara(args.rol);
+  const accionPorN = new Map(acciones.map((a) => [a.nombre, a]));
   const ctx = { p: new Planillas(), rol: args.rol, hoy };
 
   const client = new Anthropic();
@@ -87,8 +104,8 @@ export async function preguntarAlAsistente(args: {
       const res = await client.messages.create({
         model: MODELO,
         max_tokens: 1500,
-        system: prompt(args.rol, args.nombre, hoy, disponibles.map((h) => h.nombre)),
-        tools: schemasPara(args.rol),
+        system: prompt(args.rol, args.nombre, hoy, disponibles.map((h) => h.nombre), acciones.map((a) => a.nombre)),
+        tools: [...schemasPara(args.rol), ...schemasAcciones(args.rol)] as any,
         messages: mensajes,
       });
 
@@ -96,6 +113,28 @@ export async function preguntarAlAsistente(args: {
       if (!pedidos.length) {
         const texto = res.content.filter((b) => b.type === 'text').map((b: any) => b.text).join('\n').trim();
         return { texto, herramientasUsadas: usadas };
+      }
+
+      // ── Una propuesta termina la vuelta ───────────────────────────────────────────
+      //
+      // Cuando el modelo pide una acción, se arma la propuesta y se corta: no se le
+      // devuelve un resultado para que siga pensando, porque no hay resultado todavía.
+      // Lo que sigue depende de una persona apretando un botón.
+      const pedidoAccion = pedidos.find((pd) => accionPorN.has(pd.name));
+      if (pedidoAccion) {
+        const accion = accionPorN.get(pedidoAccion.name)!;
+        const texto = res.content.filter((b) => b.type === 'text').map((b: any) => b.text).join('\n').trim();
+        try {
+          const propuesta = await accion.proponer(pedidoAccion.input, hoy);
+          usadas.push(accion.nombre);
+          return { texto, herramientasUsadas: usadas, propuesta };
+        } catch (e: any) {
+          // El motivo por el que no se puede va derecho al chat: está escrito para leerse.
+          return {
+            texto: [texto, `No lo puedo preparar: ${e?.message || 'no se pudo armar la acción'}`].filter(Boolean).join('\n\n'),
+            herramientasUsadas: usadas,
+          };
+        }
       }
 
       mensajes.push({ role: 'assistant', content: res.content });

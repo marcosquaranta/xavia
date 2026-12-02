@@ -24,6 +24,8 @@ import { HOJA_COBROS, type CobroRegistrado } from '../cobros';
 import { calcularCapacidad, diasCicloDefault } from '../planificacionServer';
 import { calcularPlan, parseReparto, REPARTO_DEFAULT, tareasDelDia, siembraDelDia, planchasSiembra, MARGEN_SIEMBRA } from '../planificacion';
 import { CATEGORIAS_GASTO } from '../types';
+import { clavesDeVenta } from '../clavesVenta';
+import { precioFinal } from '../estadisticasVentas';
 
 // ── Las herramientas del asistente ────────────────────────────────────────────────────
 //
@@ -1067,6 +1069,76 @@ export const HERRAMIENTAS: Herramienta[] = [
             ultimo_conteo: String(r.base?.fecha || '').split(/[T ]/)[0],
           };
         }),
+      };
+    },
+  },
+  // ── Las facturas de un cliente ────────────────────────────────────────────
+  //
+  // Para poder contestar "la última factura de la gallega" y, sobre todo, para que una
+  // acción pueda apuntar a un número concreto: "la última" es ambiguo más seguido de lo
+  // que parece —la última emitida no es siempre la de la última entrega— así que lo que
+  // se devuelve es la lista con fecha y número, y el número es el que viaja.
+  {
+    nombre: 'facturas_de_cliente',
+    descripcion: 'Las últimas facturas emitidas de un cliente, con su número, la fecha de la '
+      + 'venta y qué artículos y cantidades lleva cada una. Usá esto antes de proponer una nota '
+      + 'de crédito: hace falta el número exacto y saber qué tiene adentro.',
+    soloAdmin: true,
+    schema: {
+      type: 'object',
+      properties: {
+        cliente: { type: 'string', description: 'Nombre o parte del nombre del cliente.' },
+        cuantas: { type: 'number', description: 'Cuántas traer. Por defecto 5.' },
+      },
+      required: ['cliente'],
+    },
+    async ejecutar(args, ctx) {
+      const buscado = String(args?.cliente || '').trim().toLowerCase();
+      if (!buscado) return { error: 'Decíme de qué cliente.' };
+      const [ventas, clientes, precios, claves] = await Promise.all([
+        ctx.p.ventas(), ctx.p.clientes(), ctx.p.precios(), clavesDeVenta(),
+      ]);
+      const norm = (x: any) => String(x || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+      const candidatos = clientes.filter((c) => {
+        const n = norm(nombreClienteVisible(c)) + ' ' + norm(c.nombre_xubio);
+        return n.includes(norm(buscado));
+      });
+      if (!candidatos.length) return { error: `No encontré ningún cliente que se parezca a "${args.cliente}".` };
+      if (candidatos.length > 1) {
+        return { error: 'Hay varios clientes que coinciden, preguntá cuál.', clientes: candidatos.map((c) => nombreClienteVisible(c)) };
+      }
+      const cli = candidatos[0];
+      const mias = ventas.filter((v) => String(v.id_control) === String(cli.id_control));
+
+      const porNumero = new Map<string, { numero: string; fecha: string; articulos: Record<string, number>; importe: number }>();
+      for (const v of mias) {
+        const numero = String(v.exportado || '').trim();
+        if (!numero || numero.toUpperCase() === 'PENDIENTE' || numero.toUpperCase() === 'FACTURADO') continue;
+        const k = claveComprobante(numero);
+        const fecha = String(v.fecha || '').split(/[T ]/)[0];
+        let f = porNumero.get(k);
+        if (!f) { f = { numero, fecha, articulos: {}, importe: 0 }; porNumero.set(k, f); }
+        if (fecha && fecha < f.fecha) f.fecha = fecha;
+        for (const key of claves) {
+          const cant = num((v as any)[key]);
+          if (cant <= 0) continue;
+          f.articulos[key] = (f.articulos[key] || 0) + cant;
+          f.importe += cant * precioFinal(precios, String(v.id_control), v.sucursal, key, cli);
+        }
+      }
+      const cuantas = Math.min(20, Math.max(1, Math.round(num(args?.cuantas)) || 5));
+      const facturas = [...porNumero.values()]
+        .sort((a, b) => b.fecha.localeCompare(a.fecha))
+        .slice(0, cuantas)
+        .map((f) => ({ ...f, importe: $(f.importe) }));
+
+      return {
+        cliente: nombreClienteVisible(cli),
+        id_control: String(cli.id_control),
+        tipo_factura: String(cli.tipo_factura || ''),
+        nota: 'El importe sale de los precios de la app. Las cantidades son las de la venta, '
+          + 'que es lo que se facturó. "La última" es la de la venta más reciente.',
+        facturas,
       };
     },
   },

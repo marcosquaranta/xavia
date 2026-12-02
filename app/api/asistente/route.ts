@@ -26,7 +26,9 @@ export async function POST(req: NextRequest) {
 
     const r = await preguntarAlAsistente({ mensajes, rol: user.rol, nombre: user.nombre });
     if (r.error) return NextResponse.json({ error: r.error }, { status: 500 });
-    return NextResponse.json({ ok: true, texto: r.texto, herramientas: r.herramientasUsadas });
+    // La propuesta viaja a la pantalla para que la muestre y la confirme. No se ejecuta
+    // nada acá: para eso está api/asistente/ejecutar, al que solo se llega por el botón.
+    return NextResponse.json({ ok: true, texto: r.texto, herramientas: r.herramientasUsadas, propuesta: r.propuesta || null });
   } catch (err: any) {
     return NextResponse.json({ error: err?.message || 'server_error' }, { status: 500 });
   }
