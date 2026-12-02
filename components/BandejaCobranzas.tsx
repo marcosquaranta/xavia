@@ -145,6 +145,8 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
   // cuando ninguna cierra —un pago parcial, una factura de hace seis meses, dos cobros que
   // cancelan la misma— la única salida era marcar "a cuenta" y perder el detalle.
   const [verTodas, setVerTodas] = useState(false);
+  // Qué factura tiene abierto el detalle de cómo se cerró.
+  const [verCierre, setVerCierre] = useState<string | null>(null);
   const [trabajando, setTrabajando] = useState(false);
   // El resultado de volver a probar el automático, para contestar ahí mismo.
   const [reintento, setReintento] = useState<string | null>(null);
@@ -770,15 +772,42 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
                 <div style={{ marginTop: '5px', maxHeight: '190px', overflowY: 'auto', border: '1px solid #e5e7eb', borderRadius: '6px', padding: '4px 6px' }}>
                   {facturas.map((f) => {
                     const cerrada = f.yaCobrada || f.saldadaManual || f.cubierta || f.imputadaManual;
+                    // ── Cómo se cerró, no solo que se cerró ─────────────────────────
+                    //
+                    // Las cuatro formas de estar cerrada se veían como un mismo "ya cobrada",
+                    // y ninguna decía cuándo ni con qué plata. La diferencia importa: un
+                    // cobro que alguien imputó es un hecho con fecha y recibo; el reparto es
+                    // una deducción de la app y es la única que puede estar errada.
+                    const cp = (f as any).cerradaPor as { via: string; detalle: string; fecha?: string } | undefined;
+                    const etiqueta = !cerrada ? ''
+                      : cp?.via === 'cobro' ? `cobrada ${cp.fecha ? fmtDia(cp.fecha) : ''}`
+                      : cp?.via === 'imputada' ? 'imputada a mano'
+                      : cp?.via === 'manual' ? 'saldada a mano'
+                      : cp?.via === 'reparto' ? 'cubierta (deducido)'
+                      : 'ya cobrada';
+                    // El reparto en otro color: es la única que no es un hecho.
+                    const colorEtiqueta = cp?.via === 'reparto' ? '#b45309' : '#166534';
+                    const abierta = verCierre === f.numero;
                     return (
-                      <label key={f.numero}
-                        style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '11.5px', padding: '2px 0', cursor: 'pointer', opacity: cerrada ? 0.5 : 1 }}>
+                      <div key={f.numero} style={{ padding: '2px 0' }}>
+                      <label
+                        style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '11.5px', cursor: 'pointer', opacity: cerrada ? 0.5 : 1 }}>
                         <input type="checkbox" checked={elegidas.includes(f.numero)}
                           onChange={() => alternarFactura(f.numero)} disabled={trabajando} />
                         <span style={{ fontFamily: 'monospace', fontSize: '10.5px' }}>{f.numero}</span>
                         <span style={{ color: '#9ca3af' }}>{fmtDia(f.fecha)}</span>
                         <span style={{ marginLeft: 'auto', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>{fmt$(f.importe)}</span>
-                        {cerrada && <span style={{ fontSize: '9.5px', color: '#166534' }}>ya cobrada</span>}
+                        {cerrada && (
+                          <span
+                            role="button"
+                            tabIndex={0}
+                            title={cp?.detalle || 'Sin detalle de cómo se cerró'}
+                            onClick={(e) => { e.preventDefault(); e.stopPropagation(); setVerCierre(abierta ? null : f.numero); }}
+                            onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); setVerCierre(abierta ? null : f.numero); } }}
+                            style={{ fontSize: '9.5px', color: colorEtiqueta, cursor: 'pointer', borderBottom: `1px dashed ${colorEtiqueta}`, whiteSpace: 'nowrap' }}>
+                            {etiqueta} {abierta ? '▾' : '▸'}
+                          </span>
+                        )}
                         {/* Corregir el importe sin salir de la bandeja. No toca Xubio: es el
                             mismo ajuste de la pantalla de comprobantes. */}
                         <button type="button" title="Corregir el importe de esta factura"
@@ -786,6 +815,14 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
                           disabled={trabajando}
                           style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#9ca3af', fontSize: '11px', padding: '0 2px' }}>✎</button>
                       </label>
+                      {abierta && (
+                        <p style={{ margin: '2px 0 4px 22px', fontSize: '10.5px', lineHeight: 1.45, color: cp?.via === 'reparto' ? '#92400e' : '#374151',
+                          background: cp?.via === 'reparto' ? '#fffbeb' : '#f9fafb',
+                          border: `1px solid ${cp?.via === 'reparto' ? '#fde68a' : '#e5e7eb'}`, borderRadius: '5px', padding: '5px 8px' }}>
+                          {cp?.detalle || 'La app la da por cerrada pero no quedó registrado cómo. Avisá: es un problema de la app.'}
+                        </p>
+                      )}
+                      </div>
                     );
                   })}
                 </div>

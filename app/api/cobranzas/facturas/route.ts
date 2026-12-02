@@ -11,7 +11,7 @@ import type { ClienteVenta } from '@/lib/types';
 import { getCobranzas, importeCobranza } from '@/lib/xubio';
 import { leerSaldadas, numerosSaldados } from '@/lib/facturasSaldadas';
 import { claveComprobante } from '@/lib/comprobantes';
-import { cubrirConCobrosDeXubio } from '@/lib/facturasCliente';
+import { cubrirConCobrosDeXubio, cierresDeCobrosApp, type CierreFactura } from '@/lib/facturasCliente';
 import { comprobantesParaMirar, cobranzasParaMirar } from '@/lib/xubioLectura';
 import { leerEdiciones, imputacionesManuales } from '@/lib/cobranzasEdit';
 import { leerAjustes, ajustesPorFactura } from '@/lib/ajusteFactura';
@@ -71,6 +71,28 @@ export async function GET(req: NextRequest) {
     const correcciones = correccionesPorFactura(ajustesPorFactura(ajustesRaw), notasRaw);
 
     const k = norm(cli.nombre_xubio || cli.nombre_display);
+
+    // Por qué cada factura figura cerrada (ver facturasCliente.ts). Sin el nombre de la
+    // cuenta: traerlo serían una consulta más a Xubio en el camino que se recorre cada vez
+    // que alguien abre una fila, y el cobro ya se puede abrir para verla.
+    const porCobroApp = cierresDeCobrosApp(cobros, claveComprobante);
+    const cierreDe = (kf: string): CierreFactura | undefined => {
+      const imp = imputadas.porFactura.get(kf);
+      if (imp) {
+        return {
+          via: 'imputada', fecha: '',
+          detalle: `Alguien la relacionó a mano con un cobro de Xubio desde la app`
+            + (imp.transaccionid ? ` (movimiento ${imp.transaccionid})` : '') + '.',
+          transaccionid: String(imp.transaccionid || ''),
+        };
+      }
+      const c = porCobroApp.get(kf);
+      if (c) return c;
+      if (saldadas.has(kf)) {
+        return { via: 'manual', fecha: '', detalle: 'Alguien la dio por saldada a mano, sin movimiento en Xubio. El motivo está en la pantalla de facturas saldadas.' };
+      }
+      return undefined;
+    };
     const facturas = comps
       .filter((c: any) => Number(c?.tipo) === 1 && norm(nombreClienteComprobante(c)) === k)
       .map((c: any) => {
@@ -180,6 +202,9 @@ export async function GET(req: NextRequest) {
           // llegar al movimiento: la pregunta que sigue siempre es "¿a cuál?", y había que
           // buscarlo a ojo entre todos los cobros del cliente.
           imputadaA: imputadas.porFactura.get(claveComprobante(f.numero))?.transaccionid || '',
+          // Y POR QUÉ figura cerrada. Mismo criterio que la precarga de la pantalla: si los
+          // dos caminos lo explicaran distinto, la misma factura tendría dos historias.
+          cerradaPor: cierreDe(claveComprobante(f.numero)),
         })),
         cobradoTotal,
       ).map((f) => ({ ...f, reclamadaEl: reclamadas.get(f.numero) || '' })),

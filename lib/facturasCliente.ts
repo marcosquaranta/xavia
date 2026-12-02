@@ -42,6 +42,64 @@ export interface FacturaCliente {
   // Las notas de crédito que bajaron esta factura. Van enteras y no solo el total: cuando
   // alguien discute un importe, lo que necesita es el número del comprobante.
   notasCredito?: { numero: string; importe: number; fecha: string }[];
+  // ── Por qué esta factura figura cerrada ──────────────────────────────────────────
+  //
+  // Los cuatro campos de arriba dicen QUE está cerrada; ninguno dice CÓMO. En la pantalla
+  // se veían los cuatro como un mismo "YA COBRADA", así que un cobro que alguien imputó el
+  // martes y una deducción aritmética de la app se leían igual, y no había forma de llegar
+  // al movimiento. Marcos lo pidió con el caso delante (2-dic-2026): recibió dos pagos de
+  // Refinería por el mismo importe y necesitaba ver si el primero ya había cancelado esa
+  // factura, cuándo y cómo.
+  cerradaPor?: CierreFactura;
+}
+
+export interface CierreFactura {
+  // 'cobro': la app registró un cobro con esta factura adentro. Es un hecho, con fecha,
+  //          cuenta y quién lo cargó.
+  // 'imputada': alguien relacionó a mano esta factura con un cobro de Xubio. También un
+  //          hecho: una persona miró el movimiento y dijo qué paga.
+  // 'manual': alguien la dio por saldada sin movimiento, con un motivo escrito.
+  // 'reparto': NO es un hecho. Es la deducción de la app repartiendo lo que el cliente
+  //          cobró en Xubio de la factura más vieja a la más nueva, porque Xubio no dice
+  //          qué cancela cada cobranza. Es la única de las cuatro que puede estar errada.
+  via: 'cobro' | 'imputada' | 'manual' | 'reparto';
+  fecha: string;
+  detalle: string;
+  idCobro?: string;
+  transaccionid?: string;
+}
+
+const $f = (n: any) => '$' + Math.round(Number(n) || 0).toLocaleString('es-AR');
+
+// Factura (por clave) → el cobro de la app que la cerró. Si hay más de uno —no debería,
+// pero pasa cuando algo se imputó dos veces— gana el más viejo: es el que la canceló, y los
+// que vinieron después son justamente lo que hay que ver.
+export function cierresDeCobrosApp(
+  cobros: any[], claveDe: (n: any) => string, nombreCuenta?: (id: any) => string,
+): Map<string, CierreFactura> {
+  const out = new Map<string, CierreFactura>();
+  const ordenados = [...(cobros || [])]
+    .filter((c) => String(c?.estado) !== 'anulado')
+    .sort((a, b) => String(a?.fecha || '').localeCompare(String(b?.fecha || '')));
+  for (const c of ordenados) {
+    const cuenta = nombreCuenta ? nombreCuenta(c?.cuenta_id) : '';
+    const fecha = soloFecha(c?.fecha);
+    const detalle = `Cobro ${String(c?.id_cobro || '')} de ${$f(c?.importe)}`
+      + (cuenta ? ` en ${cuenta}` : '')
+      + ` · ${fecha}`
+      + (String(c?.numero_recibo || '').trim() ? ` · recibo ${String(c.numero_recibo).trim()}` : '')
+      + (String(c?.usuario || '').trim() ? ` · lo cargó ${String(c.usuario).trim()}` : '');
+    for (const n of String(c?.comprobantes || '').split(',')) {
+      const k = claveDe(n);
+      if (!k || out.has(k)) continue;
+      out.set(k, {
+        via: 'cobro', fecha, detalle,
+        idCobro: String(c?.id_cobro || ''),
+        transaccionid: String(c?.transaccionid || ''),
+      });
+    }
+  }
+  return out;
 }
 
 const norm = (s: any) => String(s || '')
@@ -141,7 +199,23 @@ export function cubrirConCobrosDeXubio(
 ): FacturaCliente[] {
   if (!REPARTIR_COBROS_DE_XUBIO) return facturas.map((f) => ({ ...f, cubierta: false }));
   const { cubiertas } = repartir(facturas, totalCobrado);
-  return facturas.map((f) => ({ ...f, cubierta: cubiertas.has(f.numero) }));
+  return facturas.map((f) => {
+    const cubierta = cubiertas.has(f.numero);
+    // El porqué solo se pone si no lo puso ya algo más firme. Un hecho le gana siempre a
+    // una deducción: si la app registró el cobro, eso es lo que hay que mostrar.
+    if (!cubierta || f.cerradaPor) return { ...f, cubierta };
+    return {
+      ...f,
+      cubierta,
+      cerradaPor: {
+        via: 'reparto' as const,
+        fecha: '',
+        detalle: `No hay un cobro imputado a esta factura. La app la da por cubierta repartiendo `
+          + `${$f(totalCobrado)} que el cliente tiene cobrados en Xubio sin asignar, de la más vieja a la más nueva. `
+          + `Xubio no dice qué factura cancela cada cobranza, así que esto es una deducción y puede estar errada.`,
+      },
+    };
+  });
 }
 
 // El mismo reparto, mirado por dentro. Un solo loop y dos vistas: si fueran dos funciones
@@ -258,6 +332,27 @@ export function facturasPorCliente(
 
   const porNombre = indicePorNombre(clientes);
 
+  // Por qué cada factura figura cerrada. Un hecho le gana a una deducción, y entre los
+  // hechos gana el más explícito: alguien que miró el movimiento y dijo qué paga.
+  const porCobro = cierresDeCobrosApp(cobros || [], claveComprobante);
+  const cierreDe = (k: string): CierreFactura | undefined => {
+    const imp = imputadas?.porFactura.get(k);
+    if (imp) {
+      return {
+        via: 'imputada', fecha: '',
+        detalle: `Alguien la relacionó a mano con un cobro de Xubio desde la app`
+          + (imp.transaccionid ? ` (movimiento ${imp.transaccionid})` : '') + '.',
+        transaccionid: String(imp.transaccionid || ''),
+      };
+    }
+    const c = porCobro.get(k);
+    if (c) return c;
+    if (saldadas?.has(k)) {
+      return { via: 'manual', fecha: '', detalle: 'Alguien la dio por saldada a mano, sin movimiento en Xubio. El motivo está en la pantalla de facturas saldadas.' };
+    }
+    return undefined;
+  };
+
   const out: Record<string, FacturaCliente[]> = {};
   for (const c of comprobantes || []) {
     // Solo facturas (tipo 1). Las notas de crédito no se cobran.
@@ -284,6 +379,7 @@ export function facturasPorCliente(
       yaCobrada: yaCobradas.has(claveComprobante(numero)),
       saldadaManual: !!saldadas?.has(claveComprobante(numero)),
       imputadaManual: !!imputadas?.porFactura.has(claveComprobante(numero)),
+      cerradaPor: cierreDe(claveComprobante(numero)),
     });
   }
 
