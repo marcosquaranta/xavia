@@ -29,10 +29,20 @@ const COLOR: Record<string, string> = {
 // son distintas entre sí —una anula en Xubio, otra solo saca de esta cuenta— y un botón que
 // diga lo mismo para las cuatro invita a apretarlas como si fueran lo mismo.
 const BOTON: Record<string, string> = {
-  anular_cobro: '✕ Anular',
+  anular_cobro: '✕ Anular (y en Xubio)',
+  eliminar_local: '🗑 Eliminar (sin Xubio)',
   sacar_cobro: '✕ Sacar de la cuenta',
   volver_cobro: '↩ Volver a poner',
+  restaurar_cobro: '↩ Volver a poner',
   revertir_saldada: '↩ Quitar la marca',
+};
+
+// El que toca Xubio va en rojo fuerte; el que solo toca lo nuestro, en gris. Son dos cosas
+// distintas y el color es lo primero que se lee.
+const COLOR_BOTON: Record<string, string> = {
+  anular_cobro: '#dc2626',
+  eliminar_local: '#6b7280',
+  sacar_cobro: '#6b7280',
 };
 
 const ETIQUETA: Record<string, string> = {
@@ -86,18 +96,36 @@ export default function MayorCliente({ idControl, nombre, deuda }: {
   // `AccionMayor` en lib/libroMayorCliente.ts). Acá no se decide nada: se pregunta, se
   // llama a la misma ruta que ya hace ese trabajo en su pantalla, y se vuelve a pedir el
   // mayor. Ninguna de estas acciones tiene una versión propia acá.
-  async function ejecutar(m: MovimientoMayor, clave: string) {
-    const a = m.accion;
-    if (!a || a.que === 'ninguna') return;
+  async function ejecutar(m: MovimientoMayor, a: AccionMayor, clave: string) {
+    if (a.que === 'ninguna') return;
     const plata = fmt(m.debe || m.haber);
 
     let url = '', opts: RequestInit = {}, pregunta = '';
     if (a.que === 'anular_cobro') {
       pregunta = `¿Anular el cobro de ${plata} del ${fmtFecha(m.fecha)}?
 
-${a.explica}`;
+${a.explica}
+
+Si lo que querés es solo sacarlo de nuestro registro, cancelá y usá "Eliminar (sin Xubio)".`;
       url = '/api/cobranzas/cobro';
       opts = { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_cobro: a.id }) };
+    } else if (a.que === 'eliminar_local') {
+      // Mismo motivo obligatorio que al sacar una cobranza de Xubio, y por la misma razón:
+      // queda un movimiento en Xubio que no está en nuestra cuenta, y eso sin explicación
+      // es una pregunta abierta para siempre.
+      const motivo = prompt(`¿Por qué sacar de nuestro registro el cobro de ${plata} del ${fmtFecha(m.fecha)}?
+
+${a.explica}`, '');
+      if (motivo === null) return;
+      if (!motivo.trim()) { setAviso('Hace falta el motivo: en Xubio el movimiento queda, así que sin esto nadie va a entender la diferencia.'); return; }
+      url = '/api/cobranzas/cobro';
+      opts = { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_cobro: a.id, sin_xubio: true, motivo: motivo.trim() }) };
+    } else if (a.que === 'restaurar_cobro') {
+      pregunta = `¿Volver a poner el cobro de ${plata} del ${fmtFecha(m.fecha)}?
+
+${a.explica}`;
+      url = '/api/cobranzas/cobro';
+      opts = { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_cobro: a.id }) };
     } else if (a.que === 'sacar_cobro') {
       // El motivo es obligatorio a propósito: dentro de seis meses, "por qué este cobro no
       // está en la cuenta" no se puede reconstruir de ningún otro lado.
@@ -205,16 +233,20 @@ ${a.explica}`;
                             el lugar vacío: "esta factura no se borra" es la respuesta, y
                             una celda en blanco parece un botón que falta. */}
                         <td style={{ padding: '4px 6px', whiteSpace: 'nowrap' }}>
-                          {m.accion && m.accion.que !== 'ninguna' ? (
-                            <button type="button"
-                              onClick={() => ejecutar(m, `${m.tipo}-${m.numero}-${i}`)}
-                              disabled={tocando !== null}
-                              title={m.accion.explica}
-                              style={{ background: 'none', border: '1px solid #fca5a5', borderRadius: '6px', padding: '2px 8px', fontSize: '10.5px', cursor: 'pointer', color: '#dc2626' }}>
-                              {tocando === `${m.tipo}-${m.numero}-${i}` ? '…' : BOTON[m.accion.que]}
-                            </button>
+                          {(m.acciones || []).filter((a) => a.que !== 'ninguna').length > 0 ? (
+                            <span style={{ display: 'inline-flex', gap: '4px' }}>
+                              {(m.acciones || []).filter((a) => a.que !== 'ninguna').map((a) => (
+                                <button key={a.que} type="button"
+                                  onClick={() => ejecutar(m, a, `${m.tipo}-${m.numero}-${i}-${a.que}`)}
+                                  disabled={tocando !== null}
+                                  title={a.explica}
+                                  style={{ background: 'none', border: `1px solid ${COLOR_BOTON[a.que] === '#dc2626' ? '#fca5a5' : '#d1d5db'}`, borderRadius: '6px', padding: '2px 8px', fontSize: '10.5px', cursor: 'pointer', color: COLOR_BOTON[a.que] || '#1e40af' }}>
+                                  {tocando === `${m.tipo}-${m.numero}-${i}-${a.que}` ? '…' : BOTON[a.que]}
+                                </button>
+                              ))}
+                            </span>
                           ) : (
-                            <span title={m.accion?.explica || ''} style={{ fontSize: '10.5px', color: '#d1d5db', cursor: 'help' }}>no se borra</span>
+                            <span title={(m.acciones || [])[0]?.explica || ''} style={{ fontSize: '10.5px', color: '#d1d5db', cursor: 'help' }}>no se borra</span>
                           )}
                         </td>
                       </tr>
@@ -269,15 +301,15 @@ ${a.explica}`;
                             </td>
                             <td style={{ padding: '4px 6px', textAlign: 'right', color: '#9ca3af', whiteSpace: 'nowrap' }}>{fmt(m.debe || m.haber)}</td>
                             <td style={{ padding: '4px 6px', whiteSpace: 'nowrap' }}>
-                              {m.accion && m.accion.que !== 'ninguna' && (
-                                <button type="button"
-                                  onClick={() => ejecutar(m, `sac-${m.tipo}-${m.numero}-${i}`)}
+                              {(m.acciones || []).filter((a) => a.que !== 'ninguna').map((a) => (
+                                <button key={a.que} type="button"
+                                  onClick={() => ejecutar(m, a, `sac-${m.tipo}-${m.numero}-${i}-${a.que}`)}
                                   disabled={tocando !== null}
-                                  title={m.accion.explica}
+                                  title={a.explica}
                                   style={{ background: 'none', border: '1px solid #bfdbfe', borderRadius: '6px', padding: '2px 8px', fontSize: '10.5px', cursor: 'pointer', color: '#1e40af' }}>
-                                  {tocando === `sac-${m.tipo}-${m.numero}-${i}` ? '…' : BOTON[m.accion.que]}
+                                  {tocando === `sac-${m.tipo}-${m.numero}-${i}-${a.que}` ? '…' : BOTON[a.que]}
                                 </button>
-                              )}
+                              ))}
                             </td>
                           </tr>
                         ))}

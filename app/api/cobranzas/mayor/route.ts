@@ -105,10 +105,14 @@ export async function GET(req: NextRequest) {
     // Que cobranzas de Xubio salieron de la app. Es lo que decide si un movimiento se puede
     // anular de verdad o solamente sacar de esta cuenta. Las anuladas no cuentan: su
     // movimiento ya no esta en Xubio.
+    // Las anuladas entran igual, marcadas: una anulada "sin Xubio" sigue teniendo su
+    // movimiento allá, y es justo la que hay que poder restaurar desde acá. Dejarlas afuera
+    // haría que apareciera como un cobro cualquiera de Xubio y el botón ofreciera volver a
+    // mostrarla sin desanularla.
     const appPorTid = new Map(
       cobrosApp
-        .filter((c) => String(c.estado) !== 'anulado' && String(c.transaccionid || '').trim())
-        .map((c) => [String(c.transaccionid), String(c.id_cobro)]),
+        .filter((c) => Number(c.transaccionid) > 0)
+        .map((c) => [String(Number(c.transaccionid)), { id: String(c.id_cobro), anulado: String(c.estado) === 'anulado' }]),
     );
 
     const cobros = cobranzas
@@ -129,7 +133,8 @@ export async function GET(req: NextRequest) {
           numero: String(cob?.numeroDocumento || cob?.numero || '').trim(),
           cuenta: cuentaDeCobranza(cob),
           transaccionid: tid,
-          idCobro: appPorTid.get(tid) || '',
+          idCobro: appPorTid.get(tid)?.id || '',
+          anuladoLocal: !!appPorTid.get(tid)?.anulado,
           oculto: String(ed?.oculta || '').toUpperCase() === 'SI',
           motivoOculto: String(ed?.nota || ''),
         };

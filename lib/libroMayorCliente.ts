@@ -32,8 +32,10 @@ export interface MovimientoMayor {
   // entrado un peso, y mostrarla igual que un cobro haría pensar que el cliente pagó.
   esPlata: boolean;
   nota?: string;
-  // Qué se puede hacer con esta línea. Lo decide el servidor: ver `AccionMayor`.
-  accion?: AccionMayor;
+  // Qué se puede hacer con esta línea. Lo decide el servidor: ver `AccionMayor`. Son
+  // varias porque un cobro nuestro se puede anular (también en Xubio) o eliminar solo de
+  // nuestro registro, y son decisiones distintas.
+  acciones?: AccionMayor[];
   // Está sacado de la cuenta a mano: no suma ni resta, y se lista aparte.
   oculto?: boolean;
 }
@@ -67,6 +69,8 @@ export interface CobroMayor {
   // Ya estaba sacado a mano. No entra en el saldo; se muestra aparte para poder volver
   // atrás.
   oculto?: boolean;
+  // El cobro de la app está anulado. Con `oculto`, es el resultado de "eliminar sin Xubio".
+  anuladoLocal?: boolean;
   // Por qué se sacó, si se sacó.
   motivoOculto?: string;
 }
@@ -93,10 +97,25 @@ export interface CobroMayor {
 // La decisión se toma acá, una sola vez, y viaja con el movimiento. Si la pantalla
 // decidiera por su cuenta qué botón dibujar, tendría su propia idea de qué se puede
 // borrar — y el día que cambie una regla habría dos.
+//
+// ── Y borrar SIN tocar Xubio ──
+//
+// Marcos lo pidió aparte (3-dic-2026): "necesito una opción que sea ELIMINAR (sin xubio),
+// para sacarlo de nuestro registro... sin hacer nada en xubio".
+//
+// No es lo mismo que anular. Anular borra el movimiento del otro lado, y eso está bien
+// cuando el cobro nunca existió —se cargó por error—. Pero hay un caso distinto y más
+// común: el asiento de Xubio está bien, o ya lo borraron a mano allá, y lo que está mal es
+// nuestro registro. Ahí tocar Xubio es meterse donde no hay nada roto.
+//
+// `eliminar_local` hace las dos cosas que son nuestras y ninguna que no lo sea: marca el
+// cobro como anulado en nuestra hoja y lo saca de esta cuenta. Cero llamadas a Xubio.
 export type AccionMayor =
   | { que: 'anular_cobro'; id: string; explica: string }
+  | { que: 'eliminar_local'; id: string; explica: string }
   | { que: 'sacar_cobro'; id: string; explica: string }
   | { que: 'volver_cobro'; id: string; explica: string }
+  | { que: 'restaurar_cobro'; id: string; explica: string }
   | { que: 'revertir_saldada'; id: string; explica: string }
   | { que: 'ninguna'; explica: string };
 
@@ -137,20 +156,30 @@ const ORDEN: Record<TipoMovimientoMayor, number> = {
 // de no verlo. Uno que registró la app se anula de verdad. Uno que vive solo en Xubio no
 // se puede borrar desde acá, y eso se dice con todas las letras en vez de ofrecer un botón
 // que después falla.
-export function accionDeCobro(c: CobroMayor): AccionMayor {
+export function accionesDeCobro(c: CobroMayor): AccionMayor[] {
   const tid = String(c.transaccionid || '');
   if (c.oculto) {
+    // Si además está anulado en nuestra hoja, volver a ponerlo tiene que deshacer las DOS
+    // cosas. Un cobro que vuelve a la cuenta pero sigue anulado en el registro deja las
+    // facturas que cubría figurando impagas: la pantalla diría una cosa y los reclamos
+    // otra.
+    if (c.idCobro && c.anuladoLocal) {
+      return [{ que: 'restaurar_cobro', id: c.idCobro, explica: 'Vuelve a la cuenta y deja de estar anulado en nuestro registro. En Xubio no se toca nada.' }];
+    }
     return tid
-      ? { que: 'volver_cobro', id: tid, explica: 'Está sacado de esta cuenta a mano. Volver a ponerlo lo hace contar de nuevo en el saldo.' }
-      : { que: 'ninguna', explica: 'Está sacado de esta cuenta a mano y no tiene con qué identificarlo en Xubio.' };
+      ? [{ que: 'volver_cobro', id: tid, explica: 'Está sacado de esta cuenta a mano. Volver a ponerlo lo hace contar de nuevo en el saldo.' }]
+      : [{ que: 'ninguna', explica: 'Está sacado de esta cuenta a mano y no tiene con qué identificarlo en Xubio.' }];
   }
   if (c.idCobro) {
-    return { que: 'anular_cobro', id: c.idCobro, explica: 'Lo registró la app: se anula acá y se borra también en Xubio. Queda el rastro de que existió y se dio de baja.' };
+    return [
+      { que: 'anular_cobro', id: c.idCobro, explica: 'Lo registró la app: se anula acá y SE BORRA TAMBIÉN EN XUBIO. Es para un cobro que nunca existió, cargado por error.' },
+      { que: 'eliminar_local', id: c.idCobro, explica: 'Lo saca de nuestro registro y de esta cuenta. En Xubio no se toca nada: el movimiento sigue estando allá.' },
+    ];
   }
   if (tid) {
-    return { que: 'sacar_cobro', id: tid, explica: 'Está cargado directo en Xubio, así que la app no lo puede borrar: lo saca de esta cuenta, con el motivo escrito. En Xubio sigue estando.' };
+    return [{ que: 'sacar_cobro', id: tid, explica: 'Está cargado directo en Xubio, así que la app no lo puede borrar: lo saca de esta cuenta, con el motivo escrito. En Xubio sigue estando.' }];
   }
-  return { que: 'ninguna', explica: 'No tiene número de movimiento en Xubio, así que no hay con qué identificarlo para sacarlo.' };
+  return [{ que: 'ninguna', explica: 'No tiene número de movimiento en Xubio, así que no hay con qué identificarlo para sacarlo.' }];
 }
 
 export function libroMayorCliente({
@@ -190,7 +219,7 @@ export function libroMayorCliente({
       nota: f.ajustada && f.importeFactura !== undefined && num(f.importeFactura) !== importe
         ? `corregida: el comprobante dice ${num(f.importeFactura).toLocaleString('es-AR')}`
         : undefined,
-      accion: { que: 'ninguna', explica: 'Está emitida en AFIP: no se borra. Se compensa con una nota de crédito, o se da por saldada a mano si la plata no se va a perseguir.' },
+      acciones: [{ que: 'ninguna', explica: 'Está emitida en AFIP: no se borra. Se compensa con una nota de crédito, o se da por saldada a mano si la plata no se va a perseguir.' }],
     });
 
     // Dada por saldada a mano: baja el saldo pero NO es plata. Va como movimiento propio y
@@ -206,7 +235,7 @@ export function libroMayorCliente({
         saldo: 0,
         esPlata: false,
         nota: 'no entró plata: alguien decidió que esta factura ya estaba',
-        accion: { que: 'revertir_saldada', id: f.numero, explica: 'Es una marca nuestra, no un movimiento: se quita y la factura vuelve a los reclamos.' },
+        acciones: [{ que: 'revertir_saldada', id: f.numero, explica: 'Es una marca nuestra, no un movimiento: se quita y la factura vuelve a los reclamos.' }],
       });
     }
   }
@@ -224,7 +253,7 @@ export function libroMayorCliente({
       saldo: 0,
       esPlata: false,
       nota: 'baja la deuda sin que entre plata',
-      accion: { que: 'ninguna', explica: 'Está emitida en AFIP: no se borra.' },
+      acciones: [{ que: 'ninguna', explica: 'Está emitida en AFIP: no se borra.' }],
     });
   }
 
@@ -246,7 +275,7 @@ export function libroMayorCliente({
         ? `sacado de la cuenta a mano${c.motivoOculto ? `: ${c.motivoOculto}` : ' (sin motivo escrito)'}`
         : (c.cuenta ? `entró en ${c.cuenta}` : undefined),
       oculto: !!c.oculto,
-      accion: accionDeCobro(c),
+      acciones: accionesDeCobro(c),
     });
   }
 
