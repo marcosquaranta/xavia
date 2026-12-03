@@ -12,6 +12,8 @@ import { leerNotas } from '@/lib/notaCredito';
 import { claveComprobante } from '@/lib/comprobantes';
 import { cuentaDeCobranza } from '@/lib/xubioCache';
 import { libroMayorCliente } from '@/lib/libroMayorCliente';
+import { leerEdiciones } from '@/lib/cobranzasEdit';
+import { HOJA_COBROS, type CobroRegistrado } from '@/lib/cobros';
 import type { ClienteVenta } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -47,12 +49,17 @@ export async function GET(req: NextRequest) {
 
     const hoy = fechaArgentinaHoy();
     const desde = sumarDias(hoy, -dias);
-    const [comps, cobranzas, saldadasFilas, ajustesRaw, notasRaw] = await Promise.all([
+    const [comps, cobranzas, saldadasFilas, ajustesRaw, notasRaw, ediciones, cobrosApp] = await Promise.all([
       comprobantesParaMirar(desde, hoy),
       cobranzasParaMirar(desde, hoy),
       leerSaldadas(),
       leerAjustes(),
       leerNotas(),
+      // Las correcciones a mano sobre las cobranzas de Xubio. El mayor las ignoraba: una
+      // cobranza sacada de la lista en "Cobranzas del mes" seguia sumando aca, asi que las
+      // dos pantallas decian cosas distintas del mismo movimiento.
+      leerEdiciones(),
+      readSheet<CobroRegistrado>(HOJA_COBROS).catch(() => [] as CobroRegistrado[]),
     ]);
 
     const saldadas = numerosSaldados(saldadasFilas);
@@ -94,14 +101,39 @@ export async function GET(req: NextRequest) {
     // TODAS las cobranzas del cliente, estén imputadas o no. El mayor suma y resta: una
     // cobranza que ya se imputó a facturas concretas igual entró como plata, y sacarla
     // dejaría el saldo diciendo que el cliente debe algo que ya pagó.
+    const edicionPorTid = new Map(ediciones.map((e) => [String(e.transaccionid || ''), e]));
+    // Que cobranzas de Xubio salieron de la app. Es lo que decide si un movimiento se puede
+    // anular de verdad o solamente sacar de esta cuenta. Las anuladas no cuentan: su
+    // movimiento ya no esta en Xubio.
+    const appPorTid = new Map(
+      cobrosApp
+        .filter((c) => String(c.estado) !== 'anulado' && String(c.transaccionid || '').trim())
+        .map((c) => [String(c.transaccionid), String(c.id_cobro)]),
+    );
+
     const cobros = cobranzas
       .filter((cob: any) => delCliente(cob))
-      .map((cob: any) => ({
-        fecha: soloFecha(cob?.fecha),
-        importe: importeCobranza(cob),
-        numero: String(cob?.numeroDocumento || cob?.numero || '').trim(),
-        cuenta: cuentaDeCobranza(cob),
-      }));
+      .map((cob: any) => {
+        // Un 0 es "no tiene", no un id: String(0) seria un id falso con el que despues
+        // se ofreceria sacarlo y la llamada fallaria.
+        const tidNum = Number(cob?.transaccionid ?? cob?.transaccionId) || 0;
+        const tid = tidNum > 0 ? String(tidNum) : '';
+        const ed = edicionPorTid.get(tid);
+        // Un importe corregido a mano gana sobre el de Xubio, igual que en Cobranzas del
+        // mes. Si aca se usara el de Xubio, la correccion arreglaria una pantalla y dejaria
+        // la otra con el numero viejo.
+        const corregido = ed && String(ed.importe ?? '').trim() !== '' ? Number(ed.importe) : NaN;
+        return {
+          fecha: soloFecha(cob?.fecha),
+          importe: Number.isFinite(corregido) ? corregido : importeCobranza(cob),
+          numero: String(cob?.numeroDocumento || cob?.numero || '').trim(),
+          cuenta: cuentaDeCobranza(cob),
+          transaccionid: tid,
+          idCobro: appPorTid.get(tid) || '',
+          oculto: String(ed?.oculta || '').toUpperCase() === 'SI',
+          motivoOculto: String(ed?.nota || ''),
+        };
+      });
 
     const mayor = libroMayorCliente({ facturas, notas, cobros, desde, hasta: hoy, deudaAbierta });
     return NextResponse.json({ ok: true, cliente: cli.nombre_display || cli.nombre_xubio, dias, ...mayor });

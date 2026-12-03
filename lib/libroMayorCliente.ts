@@ -32,6 +32,10 @@ export interface MovimientoMayor {
   // entrado un peso, y mostrarla igual que un cobro haría pensar que el cliente pagó.
   esPlata: boolean;
   nota?: string;
+  // Qué se puede hacer con esta línea. Lo decide el servidor: ver `AccionMayor`.
+  accion?: AccionMayor;
+  // Está sacado de la cuenta a mano: no suma ni resta, y se lista aparte.
+  oculto?: boolean;
 }
 
 export interface FacturaMayor {
@@ -54,7 +58,47 @@ export interface CobroMayor {
   importe: number;
   numero?: string;            // número de recibo en Xubio
   cuenta?: string;            // dónde entró la plata
+  // El movimiento en Xubio. Es lo que permite sacarlo de la cuenta a mano.
+  transaccionid?: string;
+  // Si este cobro lo registró la app (hoja CobrosRegistrados). Cambia por completo lo que
+  // se puede hacer con él: uno nuestro se anula de verdad —también en Xubio—, uno que
+  // alguien cargó del otro lado solo se puede sacar de esta cuenta.
+  idCobro?: string;
+  // Ya estaba sacado a mano. No entra en el saldo; se muestra aparte para poder volver
+  // atrás.
+  oculto?: boolean;
+  // Por qué se sacó, si se sacó.
+  motivoOculto?: string;
 }
+
+// ══ Qué se puede borrar a mano, y qué no ══════════════════════════════════════════════
+//
+// Pedido de Marcos (3-dic-2026): "me gustaría poder entrar a ver la cuenta corriente de
+// cada cliente y borrar a mano movimientos si quiero".
+//
+// La respuesta honesta es que depende del movimiento, y la diferencia no es un capricho de
+// la app: es de dónde viene el movimiento.
+//
+//  · Una FACTURA o una NOTA DE CRÉDITO están en AFIP. No existe borrarlas: una factura
+//    emitida se compensa con una nota de crédito, o se da por saldada a mano si la plata
+//    no se va a perseguir. Un botón de borrar acá sería mentirle al que lo aprieta.
+//  · Un COBRO que registró la app se anula de verdad, y se borra también en Xubio. Para
+//    eso existe: para deshacer una carga equivocada.
+//  · Un COBRO que alguien cargó directo en Xubio no lo puede borrar la app. Lo que sí se
+//    puede es sacarlo de esta cuenta, con un motivo escrito. Y eso tampoco se guarda en la
+//    caché: la caché se reescribe sola desde Xubio y la fila volvería sola a la siguiente
+//    actualización (ver lib/cobranzasEdit.ts).
+//  · Una factura DADA POR SALDADA a mano es una marca nuestra, y se quita.
+//
+// La decisión se toma acá, una sola vez, y viaja con el movimiento. Si la pantalla
+// decidiera por su cuenta qué botón dibujar, tendría su propia idea de qué se puede
+// borrar — y el día que cambie una regla habría dos.
+export type AccionMayor =
+  | { que: 'anular_cobro'; id: string; explica: string }
+  | { que: 'sacar_cobro'; id: string; explica: string }
+  | { que: 'volver_cobro'; id: string; explica: string }
+  | { que: 'revertir_saldada'; id: string; explica: string }
+  | { que: 'ninguna'; explica: string };
 
 export interface LibroMayor {
   movimientos: MovimientoMayor[];
@@ -71,6 +115,9 @@ export interface LibroMayor {
   deudaAbierta?: number;
   // Por qué los dos números pueden no coincidir. Vacío cuando coinciden.
   diferencia: string[];
+  // Los movimientos sacados de la cuenta a mano. No entran en el saldo ni en los totales;
+  // se devuelven para poder verlos y volver atrás.
+  sacados: MovimientoMayor[];
 }
 
 const soloFecha = (v: any) => String(v || '').split(/[T ]/)[0];
@@ -85,6 +132,26 @@ const ORDEN: Record<TipoMovimientoMayor, number> = {
   cobro: 2,
   saldada: 3,
 };
+
+// Un cobro sacado a mano se puede volver a poner: lo único que se guardó fue la decisión
+// de no verlo. Uno que registró la app se anula de verdad. Uno que vive solo en Xubio no
+// se puede borrar desde acá, y eso se dice con todas las letras en vez de ofrecer un botón
+// que después falla.
+export function accionDeCobro(c: CobroMayor): AccionMayor {
+  const tid = String(c.transaccionid || '');
+  if (c.oculto) {
+    return tid
+      ? { que: 'volver_cobro', id: tid, explica: 'Está sacado de esta cuenta a mano. Volver a ponerlo lo hace contar de nuevo en el saldo.' }
+      : { que: 'ninguna', explica: 'Está sacado de esta cuenta a mano y no tiene con qué identificarlo en Xubio.' };
+  }
+  if (c.idCobro) {
+    return { que: 'anular_cobro', id: c.idCobro, explica: 'Lo registró la app: se anula acá y se borra también en Xubio. Queda el rastro de que existió y se dio de baja.' };
+  }
+  if (tid) {
+    return { que: 'sacar_cobro', id: tid, explica: 'Está cargado directo en Xubio, así que la app no lo puede borrar: lo saca de esta cuenta, con el motivo escrito. En Xubio sigue estando.' };
+  }
+  return { que: 'ninguna', explica: 'No tiene número de movimiento en Xubio, así que no hay con qué identificarlo para sacarlo.' };
+}
 
 export function libroMayorCliente({
   facturas = [],
@@ -123,6 +190,7 @@ export function libroMayorCliente({
       nota: f.ajustada && f.importeFactura !== undefined && num(f.importeFactura) !== importe
         ? `corregida: el comprobante dice ${num(f.importeFactura).toLocaleString('es-AR')}`
         : undefined,
+      accion: { que: 'ninguna', explica: 'Está emitida en AFIP: no se borra. Se compensa con una nota de crédito, o se da por saldada a mano si la plata no se va a perseguir.' },
     });
 
     // Dada por saldada a mano: baja el saldo pero NO es plata. Va como movimiento propio y
@@ -138,6 +206,7 @@ export function libroMayorCliente({
         saldo: 0,
         esPlata: false,
         nota: 'no entró plata: alguien decidió que esta factura ya estaba',
+        accion: { que: 'revertir_saldada', id: f.numero, explica: 'Es una marca nuestra, no un movimiento: se quita y la factura vuelve a los reclamos.' },
       });
     }
   }
@@ -155,6 +224,7 @@ export function libroMayorCliente({
       saldo: 0,
       esPlata: false,
       nota: 'baja la deuda sin que entre plata',
+      accion: { que: 'ninguna', explica: 'Está emitida en AFIP: no se borra.' },
     });
   }
 
@@ -170,7 +240,13 @@ export function libroMayorCliente({
       haber: num(c.importe),
       saldo: 0,
       esPlata: true,
-      nota: c.cuenta ? `entró en ${c.cuenta}` : undefined,
+      // Cuando está sacado, lo que hay que leer es POR QUÉ se sacó, no en qué cuenta
+      // entró: es el único dato que no se puede reconstruir de ningún otro lado.
+      nota: c.oculto
+        ? `sacado de la cuenta a mano${c.motivoOculto ? `: ${c.motivoOculto}` : ' (sin motivo escrito)'}`
+        : (c.cuenta ? `entró en ${c.cuenta}` : undefined),
+      oculto: !!c.oculto,
+      accion: accionDeCobro(c),
     });
   }
 
@@ -179,8 +255,20 @@ export function libroMayorCliente({
     || ORDEN[a.tipo] - ORDEN[b.tipo]
     || String(a.numero).localeCompare(String(b.numero)));
 
+  // ── Lo sacado a mano no cuenta, pero no desaparece ────────────────────────────────
+  //
+  // Antes el mayor ignoraba las ediciones: una cobranza "sacada de la lista" en Cobranzas
+  // del mes seguía sumando acá. O sea que sacarla arreglaba una pantalla y dejaba la otra
+  // diciendo lo contrario, que es la peor forma de corregir algo.
+  //
+  // Sale del saldo, y se devuelve aparte. Un movimiento que se borra sin dejar rastro no se
+  // puede discutir con el cliente ni deshacer: lo único que se sabría es que el número
+  // cambió.
+  const sacados = movimientos.filter((m) => m.oculto);
+  const vivos = movimientos.filter((m) => !m.oculto);
+
   let saldo = 0;
-  for (const m of movimientos) {
+  for (const m of vivos) {
     saldo += m.debe - m.haber;
     m.saldo = saldo;
   }
@@ -188,10 +276,12 @@ export function libroMayorCliente({
   const sumar = (filas: MovimientoMayor[], campo: 'debe' | 'haber') =>
     filas.reduce((a, m) => a + m[campo], 0);
 
-  const totalFacturado = sumar(movimientos.filter((m) => m.tipo === 'factura'), 'debe');
-  const totalNotas = sumar(movimientos.filter((m) => m.tipo === 'nota_credito'), 'haber');
-  const totalCobrado = sumar(movimientos.filter((m) => m.tipo === 'cobro'), 'haber');
-  const totalSaldadoAMano = sumar(movimientos.filter((m) => m.tipo === 'saldada'), 'haber');
+  // Los totales salen de `vivos` por la misma razón que el saldo: si "cobrado" incluyera
+  // lo sacado a mano, el pie de la tabla no daría con la columna de al lado.
+  const totalFacturado = sumar(vivos.filter((m) => m.tipo === 'factura'), 'debe');
+  const totalNotas = sumar(vivos.filter((m) => m.tipo === 'nota_credito'), 'haber');
+  const totalCobrado = sumar(vivos.filter((m) => m.tipo === 'cobro'), 'haber');
+  const totalSaldadoAMano = sumar(vivos.filter((m) => m.tipo === 'saldada'), 'haber');
 
   // ── Por qué puede no coincidir con la deuda abierta ────────────────────────────────
   //
@@ -210,7 +300,8 @@ export function libroMayorCliente({
   }
 
   return {
-    movimientos,
+    movimientos: vivos,
+    sacados,
     desde,
     hasta,
     totalFacturado,

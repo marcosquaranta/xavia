@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import type { LibroMayor, MovimientoMayor } from '@/lib/libroMayorCliente';
+import type { LibroMayor, MovimientoMayor, AccionMayor } from '@/lib/libroMayorCliente';
 
 // ── La cuenta corriente, en orden ────────────────────────────────────────────────────
 //
@@ -25,6 +25,16 @@ const COLOR: Record<string, string> = {
   saldada: '#6b7280',
 };
 
+// El texto del botón dice lo que pasa, no "borrar". Las cuatro cosas que se pueden hacer
+// son distintas entre sí —una anula en Xubio, otra solo saca de esta cuenta— y un botón que
+// diga lo mismo para las cuatro invita a apretarlas como si fueran lo mismo.
+const BOTON: Record<string, string> = {
+  anular_cobro: '✕ Anular',
+  sacar_cobro: '✕ Sacar de la cuenta',
+  volver_cobro: '↩ Volver a poner',
+  revertir_saldada: '↩ Quitar la marca',
+};
+
 const ETIQUETA: Record<string, string> = {
   factura: 'Factura',
   nota_credito: 'Nota de crédito',
@@ -43,16 +53,17 @@ export default function MayorCliente({ idControl, nombre, deuda }: {
   const [datos, setDatos] = useState<LibroMayor | null>(null);
   const [cargando, setCargando] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Qué línea se está tocando, y qué contestó el servidor.
+  const [tocando, setTocando] = useState<string | null>(null);
+  const [aviso, setAviso] = useState<string | null>(null);
+  const [verSacados, setVerSacados] = useState(false);
 
-  async function abrir() {
-    if (abierto) { setAbierto(false); return; }
-    setAbierto(true);
-    if (datos || cargando) return;
+  async function recargar() {
     setCargando(true); setError(null);
     try {
       const qs = new URLSearchParams({ id_control: idControl });
       if (deuda !== undefined) qs.set('deuda', String(Math.round(deuda)));
-      const r = await fetch(`/api/cobranzas/mayor?${qs}`);
+      const r = await fetch(`/api/cobranzas/mayor?${qs}`, { cache: 'no-store' });
       const j = await r.json();
       if (!r.ok) throw new Error(j?.error || 'No se pudo armar el libro mayor');
       setDatos(j);
@@ -60,6 +71,68 @@ export default function MayorCliente({ idControl, nombre, deuda }: {
       setError(e?.message || 'No se pudo armar el libro mayor');
     }
     setCargando(false);
+  }
+
+  async function abrir() {
+    if (abierto) { setAbierto(false); return; }
+    setAbierto(true);
+    if (datos || cargando) return;
+    await recargar();
+  }
+
+  // ── Borrar un movimiento a mano ───────────────────────────────────────────────────
+  //
+  // Qué se puede hacer con cada línea lo decidió el servidor y viene en `m.accion` (ver
+  // `AccionMayor` en lib/libroMayorCliente.ts). Acá no se decide nada: se pregunta, se
+  // llama a la misma ruta que ya hace ese trabajo en su pantalla, y se vuelve a pedir el
+  // mayor. Ninguna de estas acciones tiene una versión propia acá.
+  async function ejecutar(m: MovimientoMayor, clave: string) {
+    const a = m.accion;
+    if (!a || a.que === 'ninguna') return;
+    const plata = fmt(m.debe || m.haber);
+
+    let url = '', opts: RequestInit = {}, pregunta = '';
+    if (a.que === 'anular_cobro') {
+      pregunta = `¿Anular el cobro de ${plata} del ${fmtFecha(m.fecha)}?
+
+${a.explica}`;
+      url = '/api/cobranzas/cobro';
+      opts = { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id_cobro: a.id }) };
+    } else if (a.que === 'sacar_cobro') {
+      // El motivo es obligatorio a propósito: dentro de seis meses, "por qué este cobro no
+      // está en la cuenta" no se puede reconstruir de ningún otro lado.
+      const motivo = prompt(`¿Por qué sacar de la cuenta el cobro de ${plata} del ${fmtFecha(m.fecha)}?
+
+${a.explica}`, '');
+      if (motivo === null) return;
+      if (!motivo.trim()) { setAviso('Hace falta el motivo: sin eso, dentro de seis meses nadie va a saber por qué este cobro no está.'); return; }
+      url = '/api/cobranzas/editar';
+      opts = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ transaccionid: a.id, oculta: true, nota: motivo.trim() }) };
+    } else if (a.que === 'volver_cobro') {
+      pregunta = `¿Volver a poner en la cuenta el cobro de ${plata} del ${fmtFecha(m.fecha)}?`;
+      url = '/api/cobranzas/editar';
+      opts = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ transaccionid: a.id, oculta: false }) };
+    } else if (a.que === 'revertir_saldada') {
+      pregunta = `¿Quitar la marca de saldada de ${a.id}?
+
+${a.explica}`;
+      url = '/api/cobranzas/saldadas';
+      opts = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ accion: 'revertir', numero: a.id }) };
+    }
+    if (pregunta && !confirm(pregunta)) return;
+
+    setTocando(clave); setAviso(null);
+    try {
+      const r = await fetch(url, opts);
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j?.error || 'No se pudo.');
+      setAviso(j?.mensaje || '✓ Listo.');
+      // Se vuelve a pedir entero en vez de tocar la fila en pantalla: el saldo corre de
+      // arriba abajo, así que sacar un movimiento cambia todas las líneas que siguen.
+      setDatos(null);
+      await recargar();
+    } catch (e: any) { setAviso(e?.message || 'No se pudo.'); }
+    setTocando(null);
   }
 
   return (
@@ -78,17 +151,20 @@ export default function MayorCliente({ idControl, nombre, deuda }: {
           {cargando && <p style={{ margin: 0, fontSize: '12px', color: '#6b7280' }}>Buscando las facturas y los cobros de {nombre} en Xubio…</p>}
           {error && <p style={{ margin: 0, fontSize: '12px', color: '#dc2626' }}>{error}</p>}
 
-          {datos && datos.movimientos.length === 0 && (
+          {datos && datos.movimientos.length === 0 && (datos.sacados || []).length === 0 && (
             <p style={{ margin: 0, fontSize: '12px', color: '#6b7280' }}>
               No hay ni facturas ni cobros de {nombre} en los últimos {datos.desde ? '365 días' : 'meses mirados'}.
             </p>
           )}
 
-          {datos && datos.movimientos.length > 0 && (
+          {datos && (datos.movimientos.length > 0 || (datos.sacados || []).length > 0) && (
             <>
               <p style={{ margin: '0 0 8px', fontSize: '11px', color: '#9ca3af' }}>
                 Desde el {fmtFecha(datos.desde)} hasta el {fmtFecha(datos.hasta)} · {datos.movimientos.length} movimiento(s)
               </p>
+              {aviso && (
+                <p style={{ margin: '0 0 8px', fontSize: '11.5px', color: '#374151', background: '#f9fafb', border: '1px solid #e5e7eb', borderRadius: '6px', padding: '6px 9px' }}>{aviso}</p>
+              )}
 
               <div style={{ overflowX: 'auto' }}>
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
@@ -99,6 +175,7 @@ export default function MayorCliente({ idControl, nombre, deuda }: {
                       <th style={{ padding: '4px 6px', fontWeight: 600, textAlign: 'right' }}>Debe</th>
                       <th style={{ padding: '4px 6px', fontWeight: 600, textAlign: 'right' }}>Haber</th>
                       <th style={{ padding: '4px 6px', fontWeight: 600, textAlign: 'right' }}>Saldo</th>
+                      <th style={{ padding: '4px 6px', fontWeight: 600 }}></th>
                     </tr>
                   </thead>
                   <tbody>
@@ -123,6 +200,23 @@ export default function MayorCliente({ idControl, nombre, deuda }: {
                         <td style={{ padding: '4px 6px', textAlign: 'right', fontWeight: 700, whiteSpace: 'nowrap' }}>
                           {m.saldo < 0 ? `-${fmt(m.saldo)}` : fmt(m.saldo)}
                         </td>
+                        {/* Lo que se puede hacer con esta línea lo decidió el servidor.
+                            Cuando no se puede hacer nada se dice por qué, en vez de dejar
+                            el lugar vacío: "esta factura no se borra" es la respuesta, y
+                            una celda en blanco parece un botón que falta. */}
+                        <td style={{ padding: '4px 6px', whiteSpace: 'nowrap' }}>
+                          {m.accion && m.accion.que !== 'ninguna' ? (
+                            <button type="button"
+                              onClick={() => ejecutar(m, `${m.tipo}-${m.numero}-${i}`)}
+                              disabled={tocando !== null}
+                              title={m.accion.explica}
+                              style={{ background: 'none', border: '1px solid #fca5a5', borderRadius: '6px', padding: '2px 8px', fontSize: '10.5px', cursor: 'pointer', color: '#dc2626' }}>
+                              {tocando === `${m.tipo}-${m.numero}-${i}` ? '…' : BOTON[m.accion.que]}
+                            </button>
+                          ) : (
+                            <span title={m.accion?.explica || ''} style={{ fontSize: '10.5px', color: '#d1d5db', cursor: 'help' }}>no se borra</span>
+                          )}
+                        </td>
                       </tr>
                     ))}
                   </tbody>
@@ -141,6 +235,7 @@ export default function MayorCliente({ idControl, nombre, deuda }: {
                       <td style={{ padding: '6px', textAlign: 'right', fontWeight: 800, fontSize: '14px', whiteSpace: 'nowrap' }}>
                         {datos.saldo < 0 ? `-${fmt(datos.saldo)}` : fmt(datos.saldo)}
                       </td>
+                      <td />
                     </tr>
                   </tfoot>
                 </table>
@@ -150,6 +245,46 @@ export default function MayorCliente({ idControl, nombre, deuda }: {
                 <p style={{ margin: '8px 0 0', fontSize: '11.5px', color: '#15803d' }}>
                   Saldo a favor de {nombre}: en esta ventana pagó más de lo que se le facturó.
                 </p>
+              )}
+
+              {/* ── Lo que se sacó a mano ──────────────────────────────────────────
+                  No entra en el saldo, pero tampoco desaparece. Un movimiento borrado sin
+                  rastro no se puede discutir con el cliente ni deshacer: lo único que se
+                  sabría es que el número cambió. */}
+              {(datos.sacados || []).length > 0 && (
+                <div style={{ marginTop: '10px', border: '1px solid #e5e7eb', borderRadius: '6px', padding: '8px 10px', background: '#fafafa' }}>
+                  <button type="button" onClick={() => setVerSacados((v) => !v)}
+                    style={{ background: 'none', border: 'none', padding: 0, fontSize: '11.5px', fontWeight: 700, color: '#6b7280', cursor: 'pointer' }}>
+                    {verSacados ? '▾' : '▸'} {datos.sacados.length} movimiento(s) sacado(s) de esta cuenta a mano
+                  </button>
+                  {verSacados && (
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11.5px', marginTop: '6px' }}>
+                      <tbody>
+                        {datos.sacados.map((m: MovimientoMayor, i: number) => (
+                          <tr key={`sac-${m.tipo}-${m.numero}-${i}`} style={{ borderTop: '1px solid #f3f4f6' }}>
+                            <td style={{ padding: '4px 6px', color: '#6b7280', whiteSpace: 'nowrap' }}>{fmtFecha(m.fecha)}</td>
+                            <td style={{ padding: '4px 6px', color: '#6b7280' }}>
+                              <s>{ETIQUETA[m.tipo]} {m.numero}</s>
+                              {m.nota && <div style={{ fontSize: '10.5px', color: '#9ca3af' }}>{m.nota}</div>}
+                            </td>
+                            <td style={{ padding: '4px 6px', textAlign: 'right', color: '#9ca3af', whiteSpace: 'nowrap' }}>{fmt(m.debe || m.haber)}</td>
+                            <td style={{ padding: '4px 6px', whiteSpace: 'nowrap' }}>
+                              {m.accion && m.accion.que !== 'ninguna' && (
+                                <button type="button"
+                                  onClick={() => ejecutar(m, `sac-${m.tipo}-${m.numero}-${i}`)}
+                                  disabled={tocando !== null}
+                                  title={m.accion.explica}
+                                  style={{ background: 'none', border: '1px solid #bfdbfe', borderRadius: '6px', padding: '2px 8px', fontSize: '10.5px', cursor: 'pointer', color: '#1e40af' }}>
+                                  {tocando === `sac-${m.tipo}-${m.numero}-${i}` ? '…' : BOTON[m.accion.que]}
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+                </div>
               )}
 
               {/* Los dos números pueden no coincidir, y taparlo sería peor que mostrarlo:
