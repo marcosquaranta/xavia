@@ -35,6 +35,8 @@ const BOTON: Record<string, string> = {
   volver_cobro: '↩ Volver a poner',
   restaurar_cobro: '↩ Volver a poner',
   revertir_saldada: '↩ Quitar la marca',
+  excluir_comprobante: '🗑 Que no cuente',
+  restaurar_comprobante: '↩ Que vuelva a contar',
 };
 
 // El que toca Xubio va en rojo fuerte; el que solo toca lo nuestro, en gris. Son dos cosas
@@ -43,6 +45,7 @@ const COLOR_BOTON: Record<string, string> = {
   anular_cobro: '#dc2626',
   eliminar_local: '#6b7280',
   sacar_cobro: '#6b7280',
+  excluir_comprobante: '#6b7280',
 };
 
 const ETIQUETA: Record<string, string> = {
@@ -140,6 +143,23 @@ ${a.explica}`, '');
       pregunta = `¿Volver a poner en la cuenta el cobro de ${plata} del ${fmtFecha(m.fecha)}?`;
       url = '/api/cobranzas/editar';
       opts = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ transaccionid: a.id, oculta: false }) };
+    } else if (a.que === 'excluir_comprobante') {
+      // Motivo obligatorio, igual que al sacar un cobro: el comprobante sigue en AFIP y
+      // acá no cuenta. Esa diferencia, sin explicación, es una pregunta abierta para
+      // siempre — y es exactamente la que uno se hace cuando un total no cierra.
+      const motivo = prompt(`¿Por qué ${a.id} deja de contar en la app?
+
+${a.explica}`, '');
+      if (motivo === null) return;
+      if (!motivo.trim()) { setAviso('Hace falta el motivo: el comprobante sigue en AFIP, así que sin esto nadie va a entender por qué no está en la cuenta.'); return; }
+      url = '/api/cobranzas/excluir';
+      opts = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ numero: a.id, motivo: motivo.trim() }) };
+    } else if (a.que === 'restaurar_comprobante') {
+      pregunta = `¿Que ${a.id} vuelva a contar en la app?
+
+${a.explica}`;
+      url = '/api/cobranzas/excluir';
+      opts = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ numero: a.id, accion: 'restaurar' }) };
     } else if (a.que === 'revertir_saldada') {
       pregunta = `¿Quitar la marca de saldada de ${a.id}?
 

@@ -47,12 +47,18 @@ export interface FacturaMayor {
   importeFactura?: number;    // lo que dice el comprobante, si se corrigió después
   ajustada?: boolean;
   saldadaManual?: boolean;
+  // La app dejó de contarla (ver lib/comprobantesExcluidos.ts). Sigue existiendo en Xubio
+  // y en AFIP: lo que no cuenta es acá.
+  excluido?: boolean;
+  motivoExcluido?: string;
 }
 
 export interface NotaMayor {
   numero: string;
   fecha: string;
   importe: number;
+  excluido?: boolean;
+  motivoExcluido?: string;
 }
 
 export interface CobroMayor {
@@ -117,6 +123,8 @@ export type AccionMayor =
   | { que: 'volver_cobro'; id: string; explica: string }
   | { que: 'restaurar_cobro'; id: string; explica: string }
   | { que: 'revertir_saldada'; id: string; explica: string }
+  | { que: 'excluir_comprobante'; id: string; explica: string }
+  | { que: 'restaurar_comprobante'; id: string; explica: string }
   | { que: 'ninguna'; explica: string };
 
 export interface LibroMayor {
@@ -156,6 +164,20 @@ const ORDEN: Record<TipoMovimientoMayor, number> = {
 // de no verlo. Uno que registró la app se anula de verdad. Uno que vive solo en Xubio no
 // se puede borrar desde acá, y eso se dice con todas las letras en vez de ofrecer un botón
 // que después falla.
+// Una factura o una NC no se borran: están en AFIP. Lo único que la app puede hacer es
+// dejar de contarlas, y eso no es lo mismo que darlas por saldadas —ver el comentario de
+// lib/comprobantesExcluidos.ts— así que se ofrece aparte y se dice qué hace cada una.
+export function accionesDeComprobante(c: { numero: string; excluido?: boolean }, esNota: boolean): AccionMayor[] {
+  const qué = esNota ? 'La nota de crédito' : 'La factura';
+  if (c.excluido) {
+    return [{ que: 'restaurar_comprobante', id: c.numero, explica: `${qué} vuelve a contar en la app. En Xubio nunca dejó de estar.` }];
+  }
+  return [{
+    que: 'excluir_comprobante', id: c.numero,
+    explica: `${qué} queda igual en Xubio y en AFIP: no se borra nada. Deja de contar en la app —en esta cuenta, en las impagas, en los reclamos y en el informe de facturación—. Es para un comprobante que no existe de este lado: borrado en Xubio, de otro cliente o duplicado.`,
+  }];
+}
+
 export function accionesDeCobro(c: CobroMayor): AccionMayor[] {
   const tid = String(c.transaccionid || '');
   if (c.oculto) {
@@ -216,10 +238,13 @@ export function libroMayorCliente({
       esPlata: true,
       // Si la venta se corrigió después de emitir, el mayor usa lo que hay que cobrar y
       // deja dicho de dónde salió: el número de la factura ya no es el que se reclama.
-      nota: f.ajustada && f.importeFactura !== undefined && num(f.importeFactura) !== importe
-        ? `corregida: el comprobante dice ${num(f.importeFactura).toLocaleString('es-AR')}`
-        : undefined,
-      acciones: [{ que: 'ninguna', explica: 'Está emitida en AFIP: no se borra. Se compensa con una nota de crédito, o se da por saldada a mano si la plata no se va a perseguir.' }],
+      nota: f.excluido
+        ? `la app dejó de contarla${f.motivoExcluido ? `: ${f.motivoExcluido}` : ''} — en Xubio sigue estando`
+        : (f.ajustada && f.importeFactura !== undefined && num(f.importeFactura) !== importe
+          ? `corregida: el comprobante dice ${num(f.importeFactura).toLocaleString('es-AR')}`
+          : undefined),
+      oculto: !!f.excluido,
+      acciones: accionesDeComprobante(f, false),
     });
 
     // Dada por saldada a mano: baja el saldo pero NO es plata. Va como movimiento propio y
@@ -234,6 +259,9 @@ export function libroMayorCliente({
         haber: importe,
         saldo: 0,
         esPlata: false,
+        // Si la factura dejó de contar, su marca de saldada tampoco cuenta: el haber sin
+        // el debe dejaría el saldo a favor del cliente por una factura que no existe.
+        oculto: !!f.excluido,
         nota: 'no entró plata: alguien decidió que esta factura ya estaba',
         acciones: [{ que: 'revertir_saldada', id: f.numero, explica: 'Es una marca nuestra, no un movimiento: se quita y la factura vuelve a los reclamos.' }],
       });
@@ -252,8 +280,11 @@ export function libroMayorCliente({
       haber: num(n.importe),
       saldo: 0,
       esPlata: false,
-      nota: 'baja la deuda sin que entre plata',
-      acciones: [{ que: 'ninguna', explica: 'Está emitida en AFIP: no se borra.' }],
+      nota: n.excluido
+        ? `la app dejó de contarla${n.motivoExcluido ? `: ${n.motivoExcluido}` : ''} — en Xubio sigue estando`
+        : 'baja la deuda sin que entre plata',
+      oculto: !!n.excluido,
+      acciones: accionesDeComprobante(n, true),
     });
   }
 

@@ -50,7 +50,9 @@ export async function GET(req: NextRequest) {
     const hoy = fechaArgentinaHoy();
     const desde = sumarDias(hoy, -dias);
     const [comps, cobranzas, saldadasFilas, ajustesRaw, notasRaw, ediciones, cobrosApp] = await Promise.all([
-      comprobantesParaMirar(desde, hoy),
+      // Con los excluidos adentro, marcados: esta es la pantalla donde se los ve
+      // tachados y se los puede volver a poner. En el resto de la app no llegan.
+      comprobantesParaMirar(desde, hoy, { incluirExcluidos: true }),
       cobranzasParaMirar(desde, hoy),
       leerSaldadas(),
       leerAjustes(),
@@ -84,6 +86,8 @@ export async function GET(req: NextRequest) {
           importeFactura: importeXubio,
           ajustada: !!aj,
           saldadaManual: saldadas.has(claveComprobante(numero)),
+          excluido: !!c?.excluido,
+          motivoExcluido: String(c?.motivoExcluido || ''),
         };
       })
       .filter((f) => f.numero);
@@ -96,6 +100,8 @@ export async function GET(req: NextRequest) {
         numero: String(c?.numeroDocumento || '').trim(),
         fecha: soloFecha(c?.fecha),
         importe: Number(c?.importetotal) || 0,
+        excluido: !!c?.excluido,
+        motivoExcluido: String(c?.motivoExcluido || ''),
       }));
 
     // TODAS las cobranzas del cliente, estén imputadas o no. El mayor suma y resta: una
