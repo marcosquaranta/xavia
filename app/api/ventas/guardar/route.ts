@@ -17,6 +17,19 @@ import { leerArticulosExtra } from '@/lib/articulosVenta';
 import { clavesDeVenta } from '@/lib/clavesVenta';
 import { emitirNCPorCorreccion } from '@/lib/notaCredito';
 import { emitirFacturaPorCorreccion } from '@/lib/facturaCorreccion';
+
+// ── Por qué 120 segundos ─────────────────────────────────────────────────────────────
+//
+// Esta ruta no solo guarda ventas: cuando una corrección baja el importe de una factura
+// ya emitida, acá mismo se emite la nota de crédito, se le pide el CAE y se le manda al
+// cliente. Sin este export, Next le da a la función el tope por defecto (15 s), y eso
+// alcanza para emitir la NC en Xubio pero no para lo que viene después: la nota quedaba
+// creada, sin CAE y sin mandar, sin ningún error a la vista.
+//
+// Fue justo lo que pasó con las NC emitidas desde "editar" en historial de facturación
+// (Marcos, 3-dic-2026). Todas las otras rutas que emiten comprobantes ya tenían su tope
+// propio; esta era la única que no, y era la única que fallaba.
+export const maxDuration = 120;
 export async function POST(req: NextRequest) {
   // Las columnas de los artículos nuevos tienen que existir antes de escribir por nombre.
   await asegurarColumnasArticulos();
