@@ -4,7 +4,11 @@ import { readSheet } from '@/lib/sheets';
 import type { VentaDia, ClienteVenta, ConfigItem } from '@/lib/types';
 import { mapaNombresClientes } from '@/lib/clientes';
 import { catalogoDeVenta } from '@/lib/articulosVenta';
-import { KEYS_ROLLUP, otrosDeVenta, type EntradaExpCliente, type EntradaPend } from '@/lib/historialVentas';
+import {
+  KEYS_ROLLUP, otrosDeVenta, esperaElReparto, horaArgentina, HORA_CIERRE_ENTREGAS,
+  type EntradaExpCliente, type EntradaPend,
+} from '@/lib/historialVentas';
+import { fechaArgentinaHoy } from '@/lib/ocupacion';
 
 export async function GET() {
   const user = await getCurrentUser();
@@ -83,6 +87,12 @@ export async function GET() {
           facturadoMismoDia: [], marcada,
         };
         p.filas++;
+        // La carga MÁS NUEVA del grupo: si alguien tocó la venta a las 16:40, lo que vale
+        // para saber si llegó antes del cierre es esa, no la primera fila del día.
+        const fcar = String(v.fecha_carga || '').split(/[T ]/)[0];
+        if (fcar && fcar > String(p.fecha_carga || '')) p.fecha_carga = fcar;
+        const mcar = Number(v.momento_carga) || 0;
+        if (mcar > (p.momento_carga || 0)) p.momento_carga = mcar;
         if (suc && !p.sucursales.includes(suc)) p.sucursales.push(suc);
         p.rucula    += Number(v.rucula || 0);
         p.lechuga   += Number(v.lechuga_crespa || 0) + Number(v.hoja_roble || 0);
@@ -108,18 +118,39 @@ export async function GET() {
       .sort((a, b) => b.fecha.localeCompare(a.fecha) || b.id_exportacion.localeCompare(a.id_exportacion) || a.cliente.localeCompare(b.cliente))
       .slice(0, 600);
 
-    const pendientesArr = [...pendientes.values()]
+    // ── Lo que espera al reparto va aparte ──────────────────────────────────────────
+    //
+    // Quién decide la hora es el servidor, no el navegador: el reloj de la máquina del que
+    // mira puede estar en otro huso y decir que el cierre de las 14 ya pasó cuando el
+    // camión todavía está saliendo. La pantalla recibe la raya ya trazada.
+    const hoyAR = fechaArgentinaHoy();
+    const horaAR = horaArgentina();
+
+    const todosPend = [...pendientes.values()]
       .filter(tieneAlgo)
-      .map((p) => ({ ...p, facturadoMismoDia: facturadoPorClienteFecha.get(`${p.fecha}__${p.id_control}`) || [] }))
-      .sort((a, b) => b.fecha.localeCompare(a.fecha) || a.cliente.localeCompare(b.cliente))
-      // Por cliente son más filas que por fecha. 10 alcanzaba cuando era una por día y
-      // ahora esconde pendientes reales.
-      .slice(0, 80);
+      .map((p) => ({
+        ...p,
+        facturadoMismoDia: facturadoPorClienteFecha.get(`${p.fecha}__${p.id_control}`) || [],
+        espera: esperaElReparto(p, hoyAR, horaAR),
+      }))
+      .sort((a, b) => b.fecha.localeCompare(a.fecha) || a.cliente.localeCompare(b.cliente));
+
+    // El tope se aplica a cada lista por separado. Con un solo tope, las que esperan al
+    // reparto —que son siempre las más nuevas, y por lo tanto las primeras— empujaban fuera
+    // de la lista justamente a las viejas, que son las que hay que mirar.
+    // Por cliente son más filas que por fecha. 10 alcanzaba cuando era una por día y
+    // ahora esconde pendientes reales.
+    const pendientesArr = [
+      ...todosPend.filter((p) => !p.espera).slice(0, 80),
+      ...todosPend.filter((p) => p.espera).slice(0, 80),
+    ];
 
     const lastA = Number(config.find(c => c.clave === 'last_factura_a')?.valor || 665);
     const lastB = Number(config.find(c => c.clave === 'last_factura_b')?.valor || 575);
     return NextResponse.json({
       exportaciones, pendientes: pendientesArr, lastA, lastB,
+      // Para que la pantalla pueda explicar la raya con las mismas palabras que la usó.
+      cierre: { hoy: hoyAR, hora: horaAR, horaCierre: HORA_CIERRE_ENTREGAS },
       // Las columnas que la pantalla tiene que saber dibujar, con su etiqueta. Los artículos
       // de la hoja no están en el código del navegador, así que el nombre tiene que viajar.
       articulos: keysOtros.map((k) => ({ key: k, label: cat.labels[k] || k })),

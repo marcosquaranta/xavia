@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
-import { appendRowsObj, batchUpdateRows, readSheet, filaDe } from '@/lib/sheets';
+import { appendRowsObj, batchUpdateRows, readSheet, filaDe, asegurarColumnas } from '@/lib/sheets';
 import { nuevoIdVenta, leerVentasConIdsUnicos } from '@/lib/ventasIds';
 import type { VentaDia } from '@/lib/types';
 import { KEYS_UNIDAD } from '@/lib/articulos';
@@ -20,6 +20,9 @@ import { emitirFacturaPorCorreccion } from '@/lib/facturaCorreccion';
 export async function POST(req: NextRequest) {
   // Las columnas de los artículos nuevos tienen que existir antes de escribir por nombre.
   await asegurarColumnasArticulos();
+  // Sin esto, `momento_carga` se escribe en una columna que no existe y appendRowsObj lo
+  // tira en silencio: la hora de carga nunca llegaría a la planilla.
+  await asegurarColumnas('Ventas', ['momento_carga']).catch(() => null);
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: 'no_auth' }, { status: 401 });
   // Las claves de artículo incluyen las dadas de alta desde Admin. Si salieran solo del
@@ -40,6 +43,10 @@ export async function POST(req: NextRequest) {
     // Con ids únicos garantizados: si quedaron repetidos de antes, se corrigen acá.
     const ventas = await leerVentasConIdsUnicos();
     const fechaCarga = new Date().toISOString().split('T')[0];
+    // La HORA, no solo el día: es lo único que después permite distinguir una venta que
+    // entró a la mañana y espera al reparto de una que entró a las 16:40, cuando el cierre
+    // de las 14 ya había pasado y ya no la va a facturar nadie. Ver VentaDia.momento_carga.
+    const momentoCarga = Date.now();
     const soloDia = (v: any) => String(v || '').split(/[T ]/)[0];
     const sinExportar = (v: VentaDia) => !v.exportado || v.exportado === '';
     const KG = ['rucula_kg', 'lechuga_kg_crespa', 'lechuga_kg_roble'] as const;
@@ -90,7 +97,7 @@ export async function POST(req: NextRequest) {
             bandeja_rucula: valor('bandeja_rucula', (existente as any).bandeja_rucula),
             lechuga_kg: valor('lechuga_kg', existente.lechuga_kg),
             ...Object.fromEntries(KG.map((k) => [k, valor(k, (existente as any)[k])])),
-            usuario: user.email, fecha_carga: fechaCarga,
+            usuario: user.email, fecha_carga: fechaCarga, momento_carga: momentoCarga,
           },
         });
         // ── Una sola fila por cliente, sucursal y día ───────────────────────────────
@@ -141,7 +148,7 @@ export async function POST(req: NextRequest) {
           bandeja_rucula: valor('bandeja_rucula', 0),
           lechuga_kg: valor('lechuga_kg', 0),
           ...Object.fromEntries(KG.map((k) => [k, valor(k, 0)])),
-          exportado: '', usuario: user.email, fecha_carga: fechaCarga,
+          exportado: '', usuario: user.email, fecha_carga: fechaCarga, momento_carga: momentoCarga,
         };
         // Una fila toda en cero no es una venta: no se crea.
         const tieneAlgo = [...clavesUnidad, 'bandeja_rucula', 'lechuga_kg', ...KG].some((k) => Number((fila as any)[k]) > 0);

@@ -39,6 +39,59 @@ export interface EntradaPend {
   // Se marcó para facturar (exportado = PENDIENTE) pero Xubio no llegó a emitirla. No está
   // facturada: se reintenta desde Facturación.
   marcada?: boolean;
+  // Todavía le toca al reparto. No es algo que haya quedado sin facturar: es el estado
+  // normal mientras el camión está en la calle. Ver `esperaElReparto`.
+  espera?: boolean;
+  // Cuándo se cargó esta venta: el día siempre, la hora solo en las filas nuevas (ver
+  // VentaDia.momento_carga). Es la diferencia entre "entró a la mañana y el reparto todavía
+  // no confirmó" y "entró a las 16:40, con el cierre de las 14 ya pasado".
+  fecha_carga?: string;
+  momento_carga?: number;
+}
+
+// ══ Lo que espera al reparto NO es lo que quedó sin facturar ══════════════════════════
+//
+// Desde que la factura sale después de la entrega (ver lib/entregas.ts), una venta de hoy
+// sin facturar es lo esperable casi todo el día: se carga a la mañana, el repartidor
+// confirma a media mañana y recién ahí sale la factura; lo que nadie confirmó se factura
+// solo a las 14.
+//
+// Mezcladas en una sola lista, esas filas normales hacen bulto arriba de todo —son las más
+// nuevas— y empujan hacia abajo las que de verdad hay que mirar. Marcos lo pidió así
+// (3-dic-2026): "todas estas facturas no se emitieron pero porque están esperando la regla
+// del repartidor... deberíamos diferenciar esas de las que no se emitieron por otro
+// problema".
+//
+// ── Por qué el día de ayer ya no espera a nadie ──
+//
+// El cierre de las 14 (app/api/cron/cierre-entregas) solo mira las ventas cuya fecha es
+// HOY. Una venta que quedó sin confirmar y sin facturar en un día anterior no la vuelve a
+// tomar nadie: se quedó ahí. Por eso la raya no es "¿la confirmó el reparto?" sino "¿ya
+// pasó su cierre?".
+
+// Las 14 h de Argentina. El cron está programado a las 17 UTC, que es la misma hora.
+export const HORA_CIERRE_ENTREGAS = 14;
+
+export function horaArgentina(momento: Date = new Date()): number {
+  return Number(new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Argentina/Buenos_Aires', hour: 'numeric', hour12: false,
+  }).format(momento));
+}
+
+// `hora` se pasa para que la decida el servidor una sola vez: el reloj del navegador puede
+// estar en otro huso y decir que ya pasó el cierre cuando el camión todavía está saliendo.
+export function esperaElReparto(
+  p: { fecha: string; marcada?: boolean }, hoy: string, hora: number,
+): boolean {
+  // Ya salió del circuito del reparto: está en la cola de Xubio, que es otro problema.
+  if (p.marcada) return false;
+  const f = String(p.fecha || '');
+  if (!f) return false;
+  // Cargada para un día que todavía no llegó.
+  if (f > hoy) return true;
+  // El cierre de ese día ya pasó y no vuelve.
+  if (f < hoy) return false;
+  return hora < HORA_CIERRE_ENTREGAS;
 }
 
 // Suma al acumulador lo cargado en los artículos que no son de las cuatro columnas fijas.

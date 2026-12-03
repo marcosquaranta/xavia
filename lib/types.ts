@@ -307,6 +307,18 @@ export interface VentaDia {
   exportado: string;
   usuario: string;
   fecha_carga: string;
+  // ── A qué hora se cargó ────────────────────────────────────────────────────────────
+  //
+  // `fecha_carga` es solo la fecha, y con eso no se puede responder la pregunta que
+  // importa: si la venta se cargó ANTES o DESPUÉS del cierre de las 14 (ver
+  // app/api/cron/cierre-entregas). Una venta de hoy cargada a las 16:40 no es "el reparto
+  // todavía no confirmó": es una venta que entró cuando el cierre ya había pasado, y que
+  // nadie va a facturar sola. Las dos se veían igual.
+  //
+  // Milisegundos desde epoch (Date.now()), igual que `momento_carga` en los conteos de
+  // cámara. Vacío en las filas cargadas antes de que esta columna existiera: ahí lo único
+  // que se sabe es el día.
+  momento_carga?: number | string;
   lechuga_kg_crespa: string;
   lechuga_kg_roble: string;
 }

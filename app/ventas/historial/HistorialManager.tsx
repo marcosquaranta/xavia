@@ -23,6 +23,12 @@ interface EntradaPend {
   facturadoMismoDia?: { id_exportacion: string; fecha_exportacion: string }[];
   // Marcada para facturar pero Xubio no la emitió.
   marcada?: boolean;
+  // La decide el servidor: todavía le toca al reparto, no es algo que haya quedado sin
+  // facturar. Ver `esperaElReparto` en lib/historialVentas.ts.
+  espera?: boolean;
+  // Cuándo se cargó. La hora solo en las filas nuevas (ver VentaDia.momento_carga).
+  fecha_carga?: string;
+  momento_carga?: number;
 }
 interface ArticuloCol { key: string; label: string }
 
@@ -913,6 +919,12 @@ export default function HistorialManager() {
   const [pagina, setPagina] = useState(1);
   const [verRepetidas, setVerRepetidas] = useState(false);
   const [borrandoRepetidas, setBorrandoRepetidas] = useState(false);
+  // La raya entre "espera al reparto" y "quedó sin facturar", tal como la trazó el
+  // servidor. Se guarda para poder explicarla con la misma hora con la que se decidió.
+  const [cierre, setCierre] = useState<{ hoy: string; hora: number; horaCierre: number } | null>(null);
+  // Qué grupo se está emitiendo: la clave de la fila, o 'espera'/'faltan' para el botón
+  // general de cada lista.
+  const [facturando, setFacturando] = useState<string | null>(null);
 
   // ── Llegar directo a una factura por su número ──────────────────────────────────────
   //
@@ -935,6 +947,7 @@ export default function HistorialManager() {
       setExportaciones(j.exportaciones || []);
       setPendientes(j.pendientes || []);
       setArticulos(j.articulos || []);
+      setCierre(j.cierre || null);
     }).catch(() => {}).finally(() => setLoading(false));
   }
   useEffect(() => { cargar(); }, []);
@@ -997,6 +1010,41 @@ export default function HistorialManager() {
     }
     catch (e: any) { setMsg(e.message); }
     setEliminandoTodosPend(false);
+  }
+
+  // ── "Facturar así" ────────────────────────────────────────────────────────────────
+  //
+  // Facturar = mandarla a Xubio, sacar el CAE y mandarle el mail al cliente. Es lo que hace
+  // /api/ventas/facturar-ahora, que es el mismo camino del cierre de las 14 adelantado a
+  // mano. No es lo mismo que "Modificar", que solo abre la carga.
+  async function facturarAsi(
+    grupo: string, pares: { id_control: string; fecha: string }[], aviso: string,
+  ) {
+    if (!pares.length) return;
+    if (!confirm(`${aviso}
+
+Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una factura emitida no se borra: se corrige con una nota de crédito.`)) return;
+    setFacturando(grupo); setMsg(null);
+    try {
+      const r = await fetch('/api/ventas/facturar-ahora', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pares }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j?.error || 'No se pudo facturar.');
+      const ok = (j.emitidas || []).length;
+      const mal = (j.errores || []) as { cliente?: string; error?: string }[];
+      setMsg(
+        `${ok ? `✓ Se ${ok === 1 ? 'emitió 1 factura' : `emitieron ${ok} facturas`}.` : ''}`
+        + (mal.length
+          ? ` ${mal.length === 1 ? 'Una quedó sin emitir' : `${mal.length} quedaron sin emitir`}: `
+            + mal.map((e) => `${e.cliente || ''} — ${e.error || ''}`).join(' · ')
+            + '. Quedaron en la cola; se reintentan desde Facturación.'
+          : ''),
+      );
+      cargar();
+    } catch (e: any) { setMsg(e?.message || 'No se pudo facturar.'); }
+    setFacturando(null);
   }
 
   async function eliminarRepetidas() {
@@ -1070,7 +1118,21 @@ export default function HistorialManager() {
   const esRepetida = (p: EntradaPend) => !p.marcada && (p.facturadoMismoDia || []).length > 0;
   const repetidas = pendientes.filter(esRepetida);
   const pendVisibles = verRepetidas ? pendientes : pendientes.filter((p) => !esRepetida(p));
-  const colsPend = colsCon(pendVisibles);
+  // ── Las dos listas ────────────────────────────────────────────────────────────────
+  //
+  // Las que esperan al reparto no son un problema: es el estado normal de la mañana. Las
+  // otras sí: el cierre de las 14 de su día ya pasó y ese cron solo mira las ventas de HOY,
+  // así que no las va a tomar nadie. Mezcladas, las normales —que son las más nuevas, y por
+  // lo tanto las primeras— tapaban justo a las que hay que mirar.
+  const pendEspera = pendVisibles.filter((p) => p.espera);
+  const pendFaltan = pendVisibles.filter((p) => !p.espera);
+  const parDe = (p: EntradaPend) => ({ id_control: p.id_control, fecha: p.fecha });
+  // Lo que se puede facturar de una: lo marcado ya está en la cola de Xubio y se reintenta
+  // desde Facturación, y lo repetido se borra, no se factura.
+  const facturables = (filas: EntradaPend[]) => filas.filter((p) => !p.marcada && !esRepetida(p));
+  const hhmm = (ms?: number) => (ms
+    ? new Intl.DateTimeFormat('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms))
+    : '');
 
   if (loading) return <p style={{ color: '#9ca3af', fontSize: '13px' }}>Cargando…</p>;
 
@@ -1090,46 +1152,19 @@ export default function HistorialManager() {
         </div>
       )}
 
-      {/* ── No facturado ── */}
-      <div style={{ marginBottom: '24px' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '8px', marginBottom: '2px' }}>
-          <p className="card-title" style={{ margin: 0 }}>🕓 No facturado</p>
-          {pendientes.length > 0 && (
-            <button onClick={eliminarTodosPendientes} disabled={eliminandoTodosPend}
-              style={{ background: 'none', border: '1px solid #fca5a5', borderRadius: '6px', padding: '4px 10px', fontSize: '11px', cursor: 'pointer', color: '#dc2626' }}>
-              {eliminandoTodosPend ? 'Eliminando…' : '🗑 Eliminar todos'}
-            </button>
-          )}
-        </div>
-        <p className="card-sub">Cargado en Ventas pero todavía sin enviar a Xubio</p>
-        {/* El resultado de borrar va ACÁ, al lado del botón. Antes salía al pie de la página,
-            debajo de cientos de líneas facturadas: se apretaba "Eliminar todos" y no se veía
-            que hubiera pasado nada. */}
-        {msg && (
-          <p style={{ fontSize: '12.5px', color: '#374151', margin: '0 0 8px', padding: '7px 10px', background: '#f9fafb', border: '1px solid #e5e7eb', borderRadius: '6px' }}>{msg}</p>
-        )}
-        {repetidas.length > 0 && (
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', margin: '0 0 8px', padding: '7px 10px', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '6px', fontSize: '12px', color: '#1e40af' }}>
-            <span style={{ flex: 1, minWidth: '220px' }}>
-              {verRepetidas ? 'Se están mostrando' : 'No se muestran'} <strong>{repetidas.length}</strong> carga(s) de clientes que ese mismo día ya
-              tienen factura emitida: casi siempre es la misma venta guardada dos veces.
-            </span>
-            <button onClick={() => setVerRepetidas((v) => !v)}
-              style={{ background: 'white', border: '1px solid #bfdbfe', borderRadius: '6px', padding: '4px 10px', fontSize: '11px', cursor: 'pointer', color: '#1e40af' }}>
-              {verRepetidas ? 'Ocultar' : 'Ver'}
-            </button>
-            <button onClick={eliminarRepetidas} disabled={borrandoRepetidas}
-              style={{ background: 'white', border: '1px solid #fca5a5', borderRadius: '6px', padding: '4px 10px', fontSize: '11px', cursor: 'pointer', color: '#dc2626' }}>
-              {borrandoRepetidas ? 'Borrando…' : '🗑 Borrar repetidas'}
-            </button>
-          </div>
-        )}
-        {pendVisibles.length === 0 ? (
-          <p style={{ color: '#9ca3af', fontSize: '13px' }}>No hay nada pendiente de facturar.</p>
-        ) : (
+      {/* ── Lo que no se facturó ─────────────────────────────────────────────────────
+          Dos listas, no una. Ver `pendEspera` / `pendFaltan` más arriba y
+          `esperaElReparto` en lib/historialVentas.ts. */}
+      {(() => {
+        // Una sola tabla, dibujada dos veces. Duplicar el JSX sería duplicar el criterio de
+        // qué columnas se muestran y qué dice cada fila, que es exactamente lo que después
+        // se desincroniza.
+        const tablaPend = (filas: EntradaPend[], grupo: string) => {
+          const colsPend = colsCon(filas);
+          return (
           <div style={{ overflowX: 'auto' }}>
             <table style={{ fontSize: '13px', width: '100%' }}>
-              <thead><tr style={{ background: '#fefce8', borderBottom: '1px solid #fde68a' }}>
+              <thead><tr style={{ background: grupo === 'espera' ? '#f8fafc' : '#fefce8', borderBottom: `1px solid ${grupo === 'espera' ? '#e2e8f0' : '#fde68a'}` }}>
                 <th style={{ textAlign: 'left', padding: '6px 10px' }}>Fecha</th>
                 <th style={{ textAlign: 'left', padding: '6px 10px' }}>Cliente</th>
                 <th style={{ textAlign: 'right', padding: '6px 10px' }}>Rúcula</th>
@@ -1141,11 +1176,23 @@ export default function HistorialManager() {
                 <th style={{ padding: '6px 10px' }}></th>
               </tr></thead>
               <tbody>
-                {pendVisibles.map(h => {
+                {filas.map(h => {
                   const kp = `${h.fecha}__${h.id_control}__${h.marcada ? 'M' : ''}`;
                   return (
                   <tr key={kp} style={{ borderBottom: '1px solid #f3f4f6' }}>
-                    <td style={{ padding: '7px 10px', fontWeight: 600, whiteSpace: 'nowrap' }}>{h.fecha}</td>
+                    <td style={{ padding: '7px 10px', fontWeight: 600, whiteSpace: 'nowrap' }}>
+                      {h.fecha}
+                      {/* Cuándo entró la carga. Una venta de hoy cargada a las 16:40 no es
+                          lo mismo que una cargada a las 8: la primera entró con el cierre
+                          de las 14 ya pasado. El día se muestra solo cuando NO es el de la
+                          venta, que es el otro caso que confunde. */}
+                      {(h.momento_carga || (h.fecha_carga && h.fecha_carga !== h.fecha)) && (
+                        <span style={{ display: 'block', fontSize: '10.5px', color: '#9ca3af', fontWeight: 400 }}>
+                          se cargó {h.fecha_carga && h.fecha_carga !== h.fecha ? `el ${h.fecha_carga} ` : ''}
+                          {hhmm(h.momento_carga)}
+                        </span>
+                      )}
+                    </td>
                     <td style={{ padding: '7px 10px', color: '#374151' }}>
                       {h.cliente}
                       {(h.sucursales || []).length > 0 && (
@@ -1159,8 +1206,8 @@ export default function HistorialManager() {
                     {colsPend.map(a => (
                       <td key={a.key} style={{ textAlign: 'right', padding: '7px 10px', color: '#0f766e' }}>{celdaOtro(h, a.key)}</td>
                     ))}
-                    {/* La respuesta a \"¿esto quedó sin facturar o ya se facturó en otra
-                        carga?\". Si ese día salieron facturas a ESE cliente, lo más probable
+                    {/* La respuesta a "¿esto quedó sin facturar o ya se facturó en otra
+                        carga?". Si ese día salieron facturas a ESE cliente, lo más probable
                         es que esta fila sea una carga repetida y haya que borrarla, no
                         facturarla de nuevo. */}
                     <td style={{ padding: '7px 10px', fontSize: '11.5px' }}>
@@ -1168,13 +1215,25 @@ export default function HistorialManager() {
                         <span style={{ color: '#b91c1c', fontWeight: 600 }}>
                           No — se mandó a facturar y Xubio no la emitió
                         </span>
-                      ) : (h.facturadoMismoDia || []).length === 0 ? (
-                        <span style={{ color: '#b45309', fontWeight: 600 }}>No — falta facturar</span>
-                      ) : (
+                      ) : (h.facturadoMismoDia || []).length > 0 ? (
                         <span style={{ color: '#1e40af' }}>
                           Sí: {(h.facturadoMismoDia || []).map(x => x.id_exportacion).join(', ')}
                           <span style={{ display: 'block', color: '#9ca3af', fontSize: '10.5px' }}>
                             puede ser una carga repetida
+                          </span>
+                        </span>
+                      ) : h.espera ? (
+                        <span style={{ color: '#475569' }}>
+                          Todavía no — le toca al reparto
+                          <span style={{ display: 'block', color: '#9ca3af', fontSize: '10.5px' }}>
+                            sale sola a las {cierre?.horaCierre ?? 14} si nadie la confirma
+                          </span>
+                        </span>
+                      ) : (
+                        <span style={{ color: '#b45309', fontWeight: 600 }}>
+                          No — ya pasó su cierre
+                          <span style={{ display: 'block', color: '#9ca3af', fontSize: '10.5px', fontWeight: 400 }}>
+                            no la va a facturar nadie solo
                           </span>
                         </span>
                       )}
@@ -1183,7 +1242,20 @@ export default function HistorialManager() {
                       {h.marcada ? (
                         <Link href="/facturacion" className="btn secondary small">Reintentar en Facturación →</Link>
                       ) : (<>
-                      <Link href={`/ventas?fecha=${h.fecha}`} className="btn secondary small">Ir a cargar →</Link>
+                      {/* Facturar DE VERDAD: va a Xubio, saca el CAE y le manda el mail al
+                          cliente. Es lo que antes había que ir a buscar a otra pantalla. */}
+                      <button onClick={() => facturarAsi(kp, [parDe(h)],
+                        `Facturar a ${h.cliente} el ${h.fecha} con lo que está cargado, sin esperar la confirmación del reparto.`)}
+                        disabled={!!facturando || esRepetida(h)}
+                        title={esRepetida(h) ? 'Ese cliente ya tiene factura ese día: revisá si esta carga está repetida antes de emitir otra.' : ''}
+                        className="btn small"
+                        style={{ opacity: esRepetida(h) ? 0.45 : 1 }}>
+                        {facturando === kp ? 'Facturando…' : '🧾 Facturar así'}
+                      </button>
+                      {/* Antes decía "Ir a cargar". No facturaba nada: abre la pantalla de
+                          carga para cambiar las cantidades. El nombre prometía lo que hace
+                          el botón de al lado. */}
+                      <Link href={`/ventas?fecha=${h.fecha}`} className="btn secondary small">Modificar →</Link>
                       <button onClick={() => eliminarPendiente(h.fecha, h.id_control, h.cliente)} disabled={eliminando === kp}
                         style={{ background: 'none', border: '1px solid #fca5a5', borderRadius: '6px', padding: '5px 10px', fontSize: '11px', cursor: 'pointer', color: '#dc2626' }}>
                         {eliminando === kp ? 'Eliminando…' : '🗑 Eliminar'}
@@ -1196,9 +1268,84 @@ export default function HistorialManager() {
               </tbody>
             </table>
           </div>
-        )}
-      </div>
+          );
+        };
 
+        // El botón general de cada lista: emite todo lo facturable de esa lista de una.
+        const botonTodas = (grupo: string, filas: EntradaPend[], aviso: string) => {
+          const listas = facturables(filas);
+          if (!listas.length) return null;
+          return (
+            <button onClick={() => facturarAsi(grupo, listas.map(parDe), `${aviso}\n\nSon ${listas.length} factura(s).`)}
+              disabled={!!facturando} className="btn small">
+              {facturando === grupo ? 'Facturando…' : `🧾 Facturar las ${listas.length} así`}
+            </button>
+          );
+        };
+
+        return (<>
+        {/* ── No facturado: lo que hay que mirar ── */}
+        <div style={{ marginBottom: '24px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '8px', marginBottom: '2px' }}>
+            <p className="card-title" style={{ margin: 0 }}>🕓 No facturado</p>
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+              {botonTodas('faltan', pendFaltan, 'Facturar todo lo que quedó sin facturar, con lo que está cargado.')}
+              {pendientes.length > 0 && (
+                <button onClick={eliminarTodosPendientes} disabled={eliminandoTodosPend}
+                  style={{ background: 'none', border: '1px solid #fca5a5', borderRadius: '6px', padding: '4px 10px', fontSize: '11px', cursor: 'pointer', color: '#dc2626' }}>
+                  {eliminandoTodosPend ? 'Eliminando…' : '🗑 Eliminar todos'}
+                </button>
+              )}
+            </div>
+          </div>
+          <p className="card-sub">
+            Ya pasó el cierre de las {cierre?.horaCierre ?? 14} de su día y siguen sin salir. El cierre automático solo
+            mira las ventas del día en curso: estas no las va a tomar nadie solo.
+          </p>
+          {/* El resultado de facturar o borrar va ACÁ, al lado del botón. Antes salía al pie
+              de la página, debajo de cientos de líneas facturadas: se apretaba y no se veía
+              que hubiera pasado nada. */}
+          {msg && (
+            <p style={{ fontSize: '12.5px', color: '#374151', margin: '0 0 8px', padding: '7px 10px', background: '#f9fafb', border: '1px solid #e5e7eb', borderRadius: '6px' }}>{msg}</p>
+          )}
+          {repetidas.length > 0 && (
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', margin: '0 0 8px', padding: '7px 10px', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '6px', fontSize: '12px', color: '#1e40af' }}>
+              <span style={{ flex: 1, minWidth: '220px' }}>
+                {verRepetidas ? 'Se están mostrando' : 'No se muestran'} <strong>{repetidas.length}</strong> carga(s) de clientes que ese mismo día ya
+                tienen factura emitida: casi siempre es la misma venta guardada dos veces.
+              </span>
+              <button onClick={() => setVerRepetidas((v) => !v)}
+                style={{ background: 'white', border: '1px solid #bfdbfe', borderRadius: '6px', padding: '4px 10px', fontSize: '11px', cursor: 'pointer', color: '#1e40af' }}>
+                {verRepetidas ? 'Ocultar' : 'Ver'}
+              </button>
+              <button onClick={eliminarRepetidas} disabled={borrandoRepetidas}
+                style={{ background: 'white', border: '1px solid #fca5a5', borderRadius: '6px', padding: '4px 10px', fontSize: '11px', cursor: 'pointer', color: '#dc2626' }}>
+                {borrandoRepetidas ? 'Borrando…' : '🗑 Borrar repetidas'}
+              </button>
+            </div>
+          )}
+          {pendFaltan.length === 0
+            ? <p style={{ color: '#9ca3af', fontSize: '13px' }}>Nada quedó sin facturar.</p>
+            : tablaPend(pendFaltan, 'faltan')}
+        </div>
+
+        {/* ── Esperando al reparto: lo normal ── */}
+        {pendEspera.length > 0 && (
+          <div style={{ marginBottom: '24px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '8px', marginBottom: '2px' }}>
+              <p className="card-title" style={{ margin: 0 }}>🚚 Esperando al reparto</p>
+              {botonTodas('espera', pendEspera, 'Facturar ahora todo lo que está esperando al reparto, con lo que está cargado, sin esperar la confirmación.')}
+            </div>
+            <p className="card-sub">
+              No hay nada que hacer con estas: la factura sale cuando el repartidor confirma lo que dejó, y lo que
+              nadie confirme se factura solo a las {cierre?.horaCierre ?? 14} con lo que está cargado.
+              {cierre?.hoy ? ` Son del ${cierre.hoy} o posteriores.` : ''}
+            </p>
+            {tablaPend(pendEspera, 'espera')}
+          </div>
+        )}
+        </>);
+      })()}
       {/* ── Facturado ── */}
       <div>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '8px', marginBottom: '2px' }}>
