@@ -235,6 +235,22 @@ export interface ClienteVenta {
   // exactamente lo que se facturo. '' o 'NO' = se le manda a mano desde el historial,
   // cuando alguien lo pide.
   remito_por_mail: 'SI' | 'NO' | '';
+  // ── El comprobante no se le manda al emitirlo, sino a la mañana siguiente ──────────
+  //
+  // 'SI' = la factura se emite y se autoriza en el momento, como siempre, pero el mail al
+  // cliente lo manda la pasada de las 8 (api/cron/cae-y-mail). Lo pidió Marcos para La
+  // Gallega (3-dic-2026): "así tengo un tiempo para editarlas por las dudas (repartidor o
+  // Juan Pablo)".
+  //
+  // Lo que se gana es que el cliente no vea una versión que todavía puede cambiar. Lo que
+  // NO cambia: el CAE sale igual en el momento —un comprobante sin autorizar no existe para
+  // AFIP— así que corregir una factura ya emitida sigue siendo una nota de crédito. La
+  // diferencia es que el cliente recibe la NC y la factura corregida juntas, en vez de
+  // recibir primero una factura equivocada.
+  //
+  // '' o 'NO' = se le manda al emitirla, que es lo que necesita quien la quiere en la mano
+  // a las 7.
+  factura_mail_diferido?: 'SI' | 'NO' | '';
   // El lugar fisico donde se baja la mercaderia, cuando no alcanza con el nombre del
   // cliente. Heroica son DOS razones sociales que se facturan por separado y se entregan
   // en un solo lugar: para el repartidor eso es una parada, no dos clientes distintos que

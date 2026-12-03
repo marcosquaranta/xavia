@@ -18,6 +18,15 @@ export interface FacturaAcuse {
   total: number; items: ItemAcuse[];
   enXubio: 'confirmada' | 'no_encontrada' | 'difiere' | 'sin_verificar';
   totalXubio?: number;
+  // Si el comprobante le llegó al cliente, y a qué dirección. Faltaba: el acuse decía
+  // "facturado" y de si el mail salió no decía nada, así que un envío fallido no se veía
+  // en ningún lado salvo en los logs de Vercel.
+  mailEnviado?: string;
+  remitoEnviado?: string;
+  problemas?: string[];
+  // Lo que no se hizo a propósito: un comprobante B, o un cliente que recibe la factura a
+  // la mañana. No es una falla y no se pinta como tal.
+  omitido?: string;
 }
 export interface GrupoAntes { cliente: string; comprobantes: string[]; items: ItemAcuse[] }
 export interface Acuse {
@@ -66,9 +75,14 @@ export default function AcuseFacturacion({ acuse, onCerrar, resumen }: {
 
   // Con la verificacion caida, "sin verificar" no es un problema: es un dato que falta.
   // Contarlo como problema pintaba de alerta una carga que salio bien.
-  const problemas = acuse.verificado === false
+  // Una factura que no llegó al cliente es una cosa para mirar, igual que una que Xubio no
+  // confirma. `omitido` no cuenta: eso no falló, se decidió.
+  const sinEnviar = acuse.emitidas.filter((f) => !f.mailEnviado && !f.omitido).length
+    + acuse.emitidas.reduce((a, f) => a + (f.problemas || []).length, 0);
+  const problemas = (acuse.verificado === false
     ? acuse.errores.length
-    : acuse.emitidas.filter((f) => f.enXubio !== 'confirmada').length + acuse.errores.length;
+    : acuse.emitidas.filter((f) => f.enXubio !== 'confirmada').length + acuse.errores.length)
+    + sinEnviar;
   const totalEmitido = acuse.emitidas.reduce((a, f) => a + (f.total || 0), 0);
 
   const listaItems = (items: ItemAcuse[]) => (
@@ -141,6 +155,25 @@ export default function AcuseFacturacion({ acuse, onCerrar, resumen }: {
                 {f.cae && <span>CAE {f.cae}</span>}
                 <span style={{ marginLeft: 'auto', fontWeight: 700, color: '#111' }}>{$(f.total)}</span>
               </div>
+              {/* ── ¿Le llegó al cliente? ──────────────────────────────────────────
+                  Es la mitad del trabajo y no se decía. Una factura emitida que no
+                  salió por mail se ve igual que una que sí, y el cliente se entera
+                  antes que nosotros. */}
+              <div style={{ marginTop: '3px', fontSize: '11.5px' }}>
+                {f.mailEnviado ? (
+                  <span style={{ color: '#15803d' }}>✉️ Enviada a {f.mailEnviado}</span>
+                ) : f.omitido ? (
+                  <span style={{ color: '#6b7280' }}>{f.omitido}</span>
+                ) : (
+                  <span style={{ color: '#b45309' }}>No se le envió al cliente.</span>
+                )}
+                {f.remitoEnviado && <span style={{ color: '#15803d' }}> · remito a {f.remitoEnviado}</span>}
+              </div>
+              {(f.problemas || []).length > 0 && (
+                <ul style={{ margin: '4px 0 0', paddingLeft: '16px', fontSize: '11.5px', color: '#991b1b' }}>
+                  {(f.problemas || []).map((x, k) => <li key={k}>{x}</li>)}
+                </ul>
+              )}
               {/* Decir el número de Xubio al lado del nuestro: la diferencia se ve sola y no
                   hay que ir a buscarla a la otra pantalla. */}
               {f.enXubio === 'difiere' && (

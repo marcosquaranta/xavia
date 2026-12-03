@@ -30,6 +30,12 @@ export interface ComprobanteCompletado {
   cae: string;
   mailEnviado: string;   // la direccion, si se envio; '' si no
   problemas: string[];   // lo que no se pudo hacer, dicho en castellano
+  // Por que NO se hizo algo, cuando no fue una falla sino una decision. Un comprobante B
+  // no lleva CAE y no se envia; a un cliente con el mail diferido se le manda a la manana.
+  // Sin esto las dos cosas se ven iguales en pantalla: sin CAE, sin mail y sin una palabra,
+  // que se lee como que fallo. Marcos lo reporto asi (3-dic-2026): "cuando emito NC desde
+  // Historial de facturacion no se genera el cae solo y no se envia al cliente".
+  omitido?: string;
 }
 
 export async function completarComprobante(args: {
@@ -39,6 +45,14 @@ export async function completarComprobante(args: {
   cae?: string;                      // el que ya vino de la emision, si vino
   cliente: ClienteVenta | undefined;
   etiqueta?: string;                 // 'factura' | 'nota de credito', solo para los logs
+  // No mandarle el comprobante al cliente AHORA. Se autoriza igual —el CAE no espera— y el
+  // mail lo manda la pasada de la manana (ver api/cron/cae-y-mail), que lo levanta solo
+  // porque busca justamente los A autorizados que todavia no se enviaron.
+  //
+  // Es por cliente, de la ficha. Pedido de Marcos para La Gallega (3-dic-2026): "asi tengo
+  // un tiempo para editarlas por las dudas". La factura se emite igual en el momento; lo
+  // que se gana es que el cliente no vea una version que todavia puede cambiar.
+  diferirMail?: boolean;
 }): Promise<ComprobanteCompletado> {
   const etiqueta = args.etiqueta || 'comprobante';
   const numero = String(args.numero || '');
@@ -46,7 +60,9 @@ export async function completarComprobante(args: {
   let mailEnviado = '';
   const problemas: string[] = [];
 
-  if (!args.esA) return { cae, mailEnviado, problemas };
+  if (!args.esA) {
+    return { cae, mailEnviado, problemas, omitido: `${numero} es un comprobante B: no lleva CAE ni se le manda al cliente.` };
+  }
   if (!args.transaccionid) {
     problemas.push(`${numero}: Xubio no devolvio el numero de transaccion, no se puede autorizar.`);
     return { cae, mailEnviado, problemas };
@@ -60,6 +76,12 @@ export async function completarComprobante(args: {
     }
 
     const destino = mailDelCliente(args.cliente);
+    if (cae && args.diferirMail) {
+      return {
+        cae, mailEnviado: '', problemas,
+        omitido: `${numero}: autorizada, con CAE. El mail al cliente sale manana a la manana, como esta configurado en su ficha.`,
+      };
+    }
     if (!cae) {
       // Ya quedo anotado arriba por que. No se manda nada sin CAE.
     } else if (!destino.email) {

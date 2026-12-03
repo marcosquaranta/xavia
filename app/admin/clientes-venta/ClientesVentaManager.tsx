@@ -202,6 +202,7 @@ function ClienteRow({ c, precios, cambios, onSaved, todos = [], extrasUnidad = [
     email_cobranza: String((c as any).email_cobranza || ''),
     factura_al_cargar: String((c as any).factura_al_cargar || ''),
     remito_por_mail: (c as any).remito_por_mail === 'SI' ? 'SI' : 'NO',
+    factura_mail_diferido: (c as any).factura_mail_diferido === 'SI' ? 'SI' : 'NO',
     punto_entrega: String((c as any).punto_entrega || ''),
     recordatorio_cobro: (c as any).recordatorio_cobro === 'SI' ? 'SI' : 'NO',
     retencion_ganancias_pct: String((c as any).retencion_ganancias_pct || ''),
@@ -459,6 +460,17 @@ Esto NO se puede deshacer. ¿Confirmás?`;
                     <input type="checkbox" checked={fields.remito_por_mail === 'SI'} disabled={saving}
                       onChange={e => setFields(f => ({ ...f, remito_por_mail: e.target.checked ? 'SI' : 'NO' }))} />
                     Mandarle siempre el remito al facturar
+                  </label>
+                  {/* ── Cuándo se le manda la factura ──────────────────────────────
+                      El CAE sale igual en el momento: un comprobante sin autorizar no
+                      existe para AFIP. Lo único que se mueve es el mail al cliente, para
+                      tener la mañana de margen por si el reparto o Juan Pablo corrigen
+                      algo. */}
+                  <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', marginTop: '5px' }}
+                    title="Sin marcar, la factura le llega al cliente apenas se emite — es lo que necesita el que la quiere en la mano a las 7. Marcado, se emite y se autoriza igual en el momento, pero el mail sale a las 8 de la mañana siguiente: queda tiempo para corregir antes de que el cliente la vea. Ojo: corregir una factura ya emitida sigue siendo una nota de crédito; lo que se gana es que le lleguen juntas.">
+                    <input type="checkbox" checked={fields.factura_mail_diferido === 'SI'} disabled={saving}
+                      onChange={e => setFields(f => ({ ...f, factura_mail_diferido: e.target.checked ? 'SI' : 'NO' }))} />
+                    Mandarle la factura a las 8, no al emitirla
                   </label>
                 </div>
                 <div>

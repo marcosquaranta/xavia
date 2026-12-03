@@ -245,6 +245,13 @@ export interface FacturaEmitida {
   cae?: string;
   total: number;
   emailCliente?: 'enviado' | 'sin_email' | 'error';
+  // A qué dirección se le mandó el comprobante, '' si no salió. Y el remito, aparte.
+  mailEnviado?: string;
+  remitoEnviado?: string;
+  // Lo que falló al autorizar o al enviar, y lo que no se hizo a propósito (un B, o un
+  // cliente con el mail diferido a la mañana). Ver lib/completarComprobante.ts.
+  problemas?: string[];
+  omitido?: string;
   // Cuando la factura no pudo salir con la fecha de la venta (ver fechaDeFactura).
   fechaAjustada?: { venta: string; factura: string };
   // Cuando Xubio devolvió una letra distinta a la configurada para el cliente. La app pide
@@ -583,6 +590,9 @@ export async function emitirPendientes(
       const completado = await completarComprobante({
         transaccionid: res.transaccionid, numero: res.numeroDocumento || '', esA, cae: res.cae,
         cliente: cliente as any, etiqueta: nombre,
+        // Marca de la ficha (ver factura_mail_diferido en lib/types.ts). El CAE sale igual
+        // acá; lo que espera a la mañana es el mail al cliente.
+        diferirMail: String((cliente as any).factura_mail_diferido || '').trim().toUpperCase() === 'SI',
       });
       const caeFinal = completado.cae;
       const mailEnviado = completado.mailEnviado;
@@ -614,7 +624,13 @@ export async function emitirPendientes(
         }
       }
 
-      emitidas.push({ ...emitida, cae: caeFinal || emitida.cae, mailEnviado, remitoEnviado } as any);
+      // Lo que no se pudo hacer —y lo que no se hizo a propósito— viaja con la factura.
+      // Antes se perdía acá: el CAE o el mail podían fallar y la pantalla decía "facturado"
+      // sin una palabra. Así no había forma de enterarse salvo mirando los logs de Vercel.
+      emitidas.push({
+        ...emitida, cae: caeFinal || emitida.cae, mailEnviado, remitoEnviado,
+        problemas: completado.problemas, omitido: completado.omitido,
+      } as any);
       paraRegistrar.push({ cliente: nombre, numero: res.numeroDocumento, cae: caeFinal, fechaVenta, mailEnviado });
       await batchUpdateRows('Ventas', 'id_venta', lineas.map(l => ({
         keyValue: l.id_venta, fila: filaDe(l),

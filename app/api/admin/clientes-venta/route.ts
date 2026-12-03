@@ -48,6 +48,9 @@ export async function PATCH(req: NextRequest) {
     if ('facturar_por_sucursal' in fields) await asegurarColumna('Clientes', 'facturar_por_sucursal');
     if ('factura_al_cargar' in fields) await asegurarColumna('Clientes', 'factura_al_cargar');
     if ('remito_por_mail' in fields) await asegurarColumna('Clientes', 'remito_por_mail');
+    // Sin esto, updateRow escribe en una columna que no existe y lo descarta en silencio:
+    // la marca se veria guardada en pantalla y la factura seguiria saliendo al emitirse.
+    if ('factura_mail_diferido' in fields) await asegurarColumna('Clientes', 'factura_mail_diferido');
     if ('punto_entrega' in fields) await asegurarColumna('Clientes', 'punto_entrega');
     // Datos de cobranza, editables desde la ficha del cliente además de desde Cobranzas: es
     // la misma columna de la misma hoja, así que no hay dos verdades posibles.

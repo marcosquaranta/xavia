@@ -292,7 +292,7 @@ export async function emitirNCPorImporte(args: {
     sinAsociar: r.sinAsociar,
     motivo,
     mailEnviado: completado.mailEnviado,
-    problemas: completado.problemas,
+    problemas: completado.problemas, omitido: completado.omitido,
   });
 
   return {
@@ -300,7 +300,7 @@ export async function emitirNCPorImporte(args: {
     numeroNC: r.numeroDocumento,
     cae: completado.cae,
     mailEnviado: completado.mailEnviado,
-    problemas: completado.problemas,
+    problemas: completado.problemas, omitido: completado.omitido,
     importe: Math.round(rep.importe),
     porcentaje: rep.porcentaje,
     importeOriginal: Math.round(base.total),

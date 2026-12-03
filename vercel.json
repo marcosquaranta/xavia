@@ -2,7 +2,7 @@
   "crons": [
     {
       "path": "/api/cron/cae-y-mail",
-      "schedule": "0 12 * * *"
+      "schedule": "0 11 * * *"
     },
     {
       "path": "/api/cron/cierre-entregas",

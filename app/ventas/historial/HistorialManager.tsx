@@ -189,7 +189,7 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || 'No se pudo emitir');
-      setResultadoNC({ numeroNC: j.numeroNC, cae: j.cae, importe: j.importe, sinAsociar: j.sinAsociar, mailEnviado: j.mailEnviado, problemas: j.problemas });
+      setResultadoNC({ numeroNC: j.numeroNC, cae: j.cae, importe: j.importe, sinAsociar: j.sinAsociar, mailEnviado: j.mailEnviado, problemas: j.problemas, omitido: j.omitido });
       setPrePrevia(null); setPreNuevos({});
     } catch (e: any) { setPreErr(e?.message || 'No se pudo emitir'); }
     setEmitiendo(false);
@@ -242,7 +242,7 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || 'No se pudo emitir');
-      setResultadoNC({ numeroNC: j.numeroNC, cae: j.cae, importe: j.importe, sinAsociar: j.sinAsociar, mailEnviado: j.mailEnviado, problemas: j.problemas });
+      setResultadoNC({ numeroNC: j.numeroNC, cae: j.cae, importe: j.importe, sinAsociar: j.sinAsociar, mailEnviado: j.mailEnviado, problemas: j.problemas, omitido: j.omitido });
       setImpPrevia(null);
     } catch (e: any) { setImpErr(e?.message || 'No se pudo emitir'); }
     setEmitiendo(false);
@@ -259,7 +259,7 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
   // Cuánto acreditar de cada (fila, artículo).
   const [aAcreditar, setAAcreditar] = useState<Record<string, string>>({});
   const [emitiendo, setEmitiendo] = useState(false);
-  const [resultadoNC, setResultadoNC] = useState<{ numeroNC?: string; cae?: string; importe?: number; sinAsociar?: boolean; mailEnviado?: string; problemas?: string[] } | null>(null);
+  const [resultadoNC, setResultadoNC] = useState<{ numeroNC?: string; cae?: string; importe?: number; sinAsociar?: boolean; mailEnviado?: string; problemas?: string[]; omitido?: string } | null>(null);
 
   useEffect(() => {
     fetch(`/api/ventas/fecha?id_exportacion=${idExportacion}`).then(r => r.json()).then((data: VentaDia[]) => {
@@ -383,7 +383,7 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || 'No se pudo emitir');
-      setResultadoNC({ numeroNC: j.numeroNC, cae: j.cae, importe: j.importe, sinAsociar: j.sinAsociar, mailEnviado: j.mailEnviado, problemas: j.problemas });
+      setResultadoNC({ numeroNC: j.numeroNC, cae: j.cae, importe: j.importe, sinAsociar: j.sinAsociar, mailEnviado: j.mailEnviado, problemas: j.problemas, omitido: j.omitido });
       setAAcreditar({});
       onGuardado();
     } catch (e: any) { setError(e.message); }
@@ -445,10 +445,13 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
           </span>
           {/* Igual que una factura: la nota sale autorizada y le llega al cliente en el acto.
               Si eso no pasó se dice cuál de las dos cosas faltó, porque hay que terminarla a mano. */}
-          <span style={{ display: 'block', fontSize: '11.5px', color: resultadoNC.mailEnviado ? '#15803d' : '#b45309', marginTop: '3px' }}>
+          {/* Sin CAE y sin mail puede ser una falla o puede ser lo correcto: una nota B no
+              lleva ninguna de las dos cosas. Se veían iguales —sin nada y sin una palabra—
+              y eso se lee como que algo se rompió. */}
+          <span style={{ display: 'block', fontSize: '11.5px', color: resultadoNC.mailEnviado ? '#15803d' : (resultadoNC.omitido ? '#6b7280' : '#b45309'), marginTop: '3px' }}>
             {resultadoNC.mailEnviado
               ? `Ya se le envió al cliente a ${resultadoNC.mailEnviado}.`
-              : 'Todavía no se le envió al cliente.'}
+              : (resultadoNC.omitido || 'Todavía no se le envió al cliente.')}
           </span>
           {(resultadoNC.problemas || []).length > 0 && (
             <ul style={{ margin: '7px 0 0', paddingLeft: '18px', fontSize: '11.5px', color: '#92400e' }}>

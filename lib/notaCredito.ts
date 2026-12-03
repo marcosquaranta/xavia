@@ -82,6 +82,9 @@ export interface ResultadoNC {
   // A qué dirección se le mandó la nota al cliente, y qué no se pudo hacer.
   mailEnviado?: string;
   problemas?: string[];
+  // Por que no se saco el CAE ni se envio, cuando no fue una falla: un comprobante B no
+  // lleva ninguna de las dos cosas. Ver lib/completarComprobante.ts.
+  omitido?: string;
 }
 
 export async function emitirNCDeFactura(args: {
@@ -236,10 +239,10 @@ export async function emitirNCDeFactura(args: {
     automatica: false,
     sinAsociar: r.sinAsociar,
     mailEnviado: completado.mailEnviado,
-    problemas: completado.problemas,
+    problemas: completado.problemas, omitido: completado.omitido,
   });
 
-  return { ok: true, numeroNC: r.numeroDocumento, cae: completado.cae, importe: Math.round(importe), sinAsociar: r.sinAsociar, mailEnviado: completado.mailEnviado, problemas: completado.problemas };
+  return { ok: true, numeroNC: r.numeroDocumento, cae: completado.cae, importe: Math.round(importe), sinAsociar: r.sinAsociar, mailEnviado: completado.mailEnviado, problemas: completado.problemas, omitido: completado.omitido };
 }
 
 // ── La nota de crédito que sale sola al corregir una factura ─────────────────────────
@@ -389,11 +392,11 @@ export async function emitirNCPorCorreccion(args: {
     automatica: true,
     sinAsociar: r.sinAsociar,
     mailEnviado: completado.mailEnviado,
-    problemas: completado.problemas,
+    problemas: completado.problemas, omitido: completado.omitido,
     motivo: 'Se corrigieron las cantidades de la venta después de facturar',
   });
 
-  return { ok: true, numeroNC: r.numeroDocumento, cae: completado.cae, importe: Math.round(importe), mailEnviado: completado.mailEnviado, problemas: completado.problemas };
+  return { ok: true, numeroNC: r.numeroDocumento, cae: completado.cae, importe: Math.round(importe), mailEnviado: completado.mailEnviado, problemas: completado.problemas, omitido: completado.omitido };
 }
 
 // ── El mail de la nota de crédito ────────────────────────────────────────────────────
@@ -421,6 +424,9 @@ export async function avisarNotaCredito(d: {
   // en el mismo mail que avisa que la NC existe.
   mailEnviado?: string;
   problemas?: string[];
+  // Por que no se saco el CAE ni se envio, cuando no fue una falla: un comprobante B no
+  // lleva ninguna de las dos cosas. Ver lib/completarComprobante.ts.
+  omitido?: string;
 }): Promise<void> {
   try {
     if (!process.env.RESEND_API_KEY) return;
