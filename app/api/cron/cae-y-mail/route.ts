@@ -5,6 +5,7 @@ import type { ClienteVenta, ConfigItem } from '@/lib/types';
 import { getComprobantes, solicitarCae, enviarComprobantePorMail } from '@/lib/xubio';
 import { mailDelCliente } from '@/lib/remitos';
 import { registrarEmitidas } from '@/lib/caePendientes';
+import { direccionesDeMail } from '@/lib/recordatoriosCobro';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { destinatariosDe } from '@/lib/avisosConfig';
 import { HOJA_CAE, type FacturaEmitida } from '@/lib/caePendientes';
@@ -139,6 +140,10 @@ export async function GET(req: NextRequest) {
         importe: Math.round(Number(c?.importetotal) || 0),
         mail: m.emails.join(', '),
         mails: m.emails,
+        // Copias nuestras de la ficha. Van en el mismo envío que el del cliente —así lo que
+        // nos llega es exactamente lo que recibió él— pero NO cuentan como "le llegó": el
+        // registro de envíos se guía por la dirección del cliente para decidir si reintentar.
+        copias: direccionesDeMail((cli as any)?.email_copia_comprobante).filter((x) => !m.emails.includes(x)),
         mailDe: m.de,
         esNC: Number(c?.tipo) !== 1 || esNotaDeCredito.has(claveNum(c?.numeroDocumento)),
       };
@@ -173,7 +178,12 @@ export async function GET(req: NextRequest) {
       const destino = destinos.join(', ');
       let mail: { ok: boolean; error?: string } = { ok: false, error: 'no se intentó' };
       if (!sinMail && destinos.length) {
-        mail = await enviarComprobantePorMail({ transaccionid: p.transaccionid, destinatarios: destinos });
+        mail = await enviarComprobantePorMail({
+          transaccionid: p.transaccionid,
+          // Sin copias cuando es la prueba a una dirección nuestra: ahí no hay cliente que
+          // copiar, y mandarla dos veces al mismo lado solo confunde.
+          destinatarios: mailA ? destinos : [...destinos, ...(p.copias || [])],
+        });
         if (!mail.ok) errores.push(`${p.numero} (${p.cliente}): CAE OK pero el mail falló — ${mail.error}`);
         // Llegó a unas y a otras no: no es un fracaso, pero hay que saber a cuál falta.
         else if ((mail as any).error) errores.push(`${p.numero} (${p.cliente}): ${(mail as any).error}`);

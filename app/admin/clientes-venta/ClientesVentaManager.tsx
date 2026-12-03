@@ -202,7 +202,8 @@ function ClienteRow({ c, precios, cambios, onSaved, todos = [], extrasUnidad = [
     email_cobranza: String((c as any).email_cobranza || ''),
     factura_al_cargar: String((c as any).factura_al_cargar || ''),
     remito_por_mail: (c as any).remito_por_mail === 'SI' ? 'SI' : 'NO',
-    factura_mail_diferido: (c as any).factura_mail_diferido === 'SI' ? 'SI' : 'NO',
+    comprobante_diferido: (c as any).comprobante_diferido === 'SI' ? 'SI' : 'NO',
+    email_copia_comprobante: String((c as any).email_copia_comprobante || ''),
     punto_entrega: String((c as any).punto_entrega || ''),
     recordatorio_cobro: (c as any).recordatorio_cobro === 'SI' ? 'SI' : 'NO',
     retencion_ganancias_pct: String((c as any).retencion_ganancias_pct || ''),
@@ -467,11 +468,28 @@ Esto NO se puede deshacer. ¿Confirmás?`;
                       tener la mañana de margen por si el reparto o Juan Pablo corrigen
                       algo. */}
                   <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', marginTop: '5px' }}
-                    title="Sin marcar, la factura le llega al cliente apenas se emite — es lo que necesita el que la quiere en la mano a las 7. Marcado, se emite y se autoriza igual en el momento, pero el mail sale a las 8 de la mañana siguiente: queda tiempo para corregir antes de que el cliente la vea. Ojo: corregir una factura ya emitida sigue siendo una nota de crédito; lo que se gana es que le lleguen juntas.">
-                    <input type="checkbox" checked={fields.factura_mail_diferido === 'SI'} disabled={saving}
-                      onChange={e => setFields(f => ({ ...f, factura_mail_diferido: e.target.checked ? 'SI' : 'NO' }))} />
-                    Mandarle la factura a las 8, no al emitirla
+                    title="Sin marcar, la factura se autoriza y le llega al cliente apenas se emite — es lo que necesita el que la quiere en la mano a las 7. Marcado, la factura se crea en Xubio pero NO se le pide el CAE ni se le manda nada hasta las 8 de la mañana siguiente: mientras no tenga CAE todavía se puede corregir en Xubio, sin nota de crédito. OJO: AFIP autoriza los comprobantes de un punto de venta en orden y con fechas que no retrocedan, así que esto es seguro si el cliente tiene punto de venta propio; si lo comparte, su CAE puede ser rechazado al otro día.">
+                    <input type="checkbox" checked={fields.comprobante_diferido === 'SI'} disabled={saving}
+                      onChange={e => setFields(f => ({ ...f, comprobante_diferido: e.target.checked ? 'SI' : 'NO' }))} />
+                    CAE y mail a las 8, no al emitirla
                   </label>
+                  {fields.comprobante_diferido === 'SI' && (
+                    <p style={{ margin: '4px 0 0', fontSize: '10.5px', color: '#92400e', lineHeight: 1.45 }}>
+                      Revisá que este cliente tenga un punto de venta propio. AFIP autoriza en orden correlativo y
+                      con fechas que no retrocedan: si comparte punto de venta y otras facturas se autorizan hoy,
+                      mañana puede rechazar la suya.
+                    </p>
+                  )}
+                  {/* Copia interna del comprobante. Va en el mismo envío de Xubio, así que
+                      lo que llega es exactamente lo que recibió el cliente. */}
+                  <label style={{ fontSize: '11px', display: 'block', marginTop: '7px' }}
+                    title="Direcciones NUESTRAS que reciben copia de cada comprobante que se le manda a este cliente. Van en el mismo envío de Xubio, así que llega exactamente lo que recibió el cliente. Separadas por coma.">
+                    Copiarnos en sus comprobantes
+                  </label>
+                  <input value={fields.email_copia_comprobante || ''} disabled={saving}
+                    onChange={e => setFields(f => ({ ...f, email_copia_comprobante: e.target.value }))}
+                    placeholder="administracion@xavia.com.ar"
+                    style={{ width: '100%', fontSize: '12px', padding: '4px 6px' }} />
                 </div>
                 <div>
                   {/* Dos razones sociales que se entregan en el mismo lugar (Heroica) son

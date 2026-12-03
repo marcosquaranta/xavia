@@ -1,5 +1,6 @@
 import { solicitarCae, enviarComprobantePorMail } from './xubio';
 import { mailDelCliente } from './remitos';
+import { direccionesDeMail } from './recordatoriosCobro';
 import type { ClienteVenta } from './types';
 
 // ══ Un comprobante no esta terminado hasta que tiene CAE y llego al cliente ═══════════
@@ -45,14 +46,17 @@ export async function completarComprobante(args: {
   cae?: string;                      // el que ya vino de la emision, si vino
   cliente: ClienteVenta | undefined;
   etiqueta?: string;                 // 'factura' | 'nota de credito', solo para los logs
-  // No mandarle el comprobante al cliente AHORA. Se autoriza igual —el CAE no espera— y el
-  // mail lo manda la pasada de la manana (ver api/cron/cae-y-mail), que lo levanta solo
-  // porque busca justamente los A autorizados que todavia no se enviaron.
+  // No terminar el comprobante AHORA: ni CAE ni mail. Los dos los hace la pasada de las 8
+  // (ver api/cron/cae-y-mail), que ya busca justamente los A sin CAE o sin enviar.
   //
-  // Es por cliente, de la ficha. Pedido de Marcos para La Gallega (3-dic-2026): "asi tengo
-  // un tiempo para editarlas por las dudas". La factura se emite igual en el momento; lo
-  // que se gana es que el cliente no vea una version que todavia puede cambiar.
-  diferirMail?: boolean;
+  // Es por cliente, de la ficha (`comprobante_diferido`). Pedido de Marcos para La Gallega
+  // (3-dic-2026): "que no se pida el CAE hasta las 8, que ahi se pida el CAE y se le envie
+  // la factura por mail".
+  //
+  // El CAE tambien espera, y es a proposito: mientras no este autorizado el comprobante
+  // todavia se puede CORREGIR en Xubio. Con CAE, cualquier cambio ya es una nota de
+  // credito. Esa es toda la diferencia entre tener margen y no tenerlo.
+  diferir?: boolean;
 }): Promise<ComprobanteCompletado> {
   const etiqueta = args.etiqueta || 'comprobante';
   const numero = String(args.numero || '');
@@ -62,6 +66,15 @@ export async function completarComprobante(args: {
 
   if (!args.esA) {
     return { cae, mailEnviado, problemas, omitido: `${numero} es un comprobante B: no lleva CAE ni se le manda al cliente.` };
+  }
+  // Antes de pedir nada. El punto de diferir es que el comprobante quede tocable hasta la
+  // manana: sacarle el CAE aca y mandar el mail despues no serviria de nada.
+  if (args.diferir) {
+    return {
+      cae, mailEnviado, problemas,
+      omitido: `${numero}: queda sin autorizar hasta las 8, como esta configurado en la ficha del cliente. `
+        + 'Hasta entonces se puede corregir en Xubio; a las 8 se le saca el CAE y se le manda al cliente.',
+    };
   }
   if (!args.transaccionid) {
     problemas.push(`${numero}: Xubio no devolvio el numero de transaccion, no se puede autorizar.`);
@@ -76,22 +89,33 @@ export async function completarComprobante(args: {
     }
 
     const destino = mailDelCliente(args.cliente);
-    if (cae && args.diferirMail) {
-      return {
-        cae, mailEnviado: '', problemas,
-        omitido: `${numero}: autorizada, con CAE. El mail al cliente sale manana a la manana, como esta configurado en su ficha.`,
-      };
-    }
     if (!cae) {
       // Ya quedo anotado arriba por que. No se manda nada sin CAE.
     } else if (!destino.email) {
       problemas.push(`${numero}: autorizado pero el cliente no tiene mail cargado, no se envio.`);
     } else {
-      const m = await enviarComprobantePorMail({ transaccionid: args.transaccionid, destinatarios: destino.emails });
+      // ── La copia nuestra va en el MISMO envio ─────────────────────────────────────
+      //
+      // Pedido de Marcos (3-dic-2026): "copiame en las facturas que le enviemos a La
+      // Gallega". Va adentro del envio de Xubio y no como un mail aparte, para que lo que
+      // llegue sea exactamente el comprobante que recibio el cliente y no una
+      // reconstruccion nuestra que podria no coincidir.
+      //
+      // Las direcciones salen de la ficha, igual que la del cliente: nunca escritas en el
+      // codigo. Y no cuentan como "le llego al cliente": `mailEnviado` registra solo la
+      // direccion del cliente, que es lo que mira la red de seguridad para decidir si
+      // reintentar.
+      const copias = direccionesDeMail((args.cliente as any)?.email_copia_comprobante)
+        .filter((x) => !destino.emails.includes(x));
+      const m = await enviarComprobantePorMail({
+        transaccionid: args.transaccionid,
+        destinatarios: [...destino.emails, ...copias],
+      });
       // Lo que se anota es a quien llego DE VERDAD, no a quien se intento: con dos
       // direcciones puede llegar a una y a la otra no, y la red de seguridad se guia por
       // este registro para decidir si tiene que reintentar.
-      if (m.ok) mailEnviado = (m.enviados?.length ? m.enviados : destino.emails).join(', ');
+      if (m.ok) mailEnviado = (m.enviados?.length ? m.enviados : destino.emails)
+        .filter((x) => destino.emails.includes(x)).join(', ');
       if (!m.ok) problemas.push(`${numero}: CAE OK pero el mail fallo — ${m.error}`);
       else if (m.error) problemas.push(`${numero}: ${m.error}`);
     }

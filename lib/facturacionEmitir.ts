@@ -590,9 +590,10 @@ export async function emitirPendientes(
       const completado = await completarComprobante({
         transaccionid: res.transaccionid, numero: res.numeroDocumento || '', esA, cae: res.cae,
         cliente: cliente as any, etiqueta: nombre,
-        // Marca de la ficha (ver factura_mail_diferido en lib/types.ts). El CAE sale igual
-        // acá; lo que espera a la mañana es el mail al cliente.
-        diferirMail: String((cliente as any).factura_mail_diferido || '').trim().toUpperCase() === 'SI',
+        // Marca de la ficha (ver comprobante_diferido en lib/types.ts). La factura se crea
+        // igual; el CAE y el mail los hace la pasada de las 8, para que hasta entonces se
+        // pueda corregir en Xubio sin nota de crédito.
+        diferir: String((cliente as any).comprobante_diferido || '').trim().toUpperCase() === 'SI',
       });
       const caeFinal = completado.cae;
       const mailEnviado = completado.mailEnviado;
