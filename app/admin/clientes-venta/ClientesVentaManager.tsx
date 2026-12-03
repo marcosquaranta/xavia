@@ -462,22 +462,23 @@ Esto NO se puede deshacer. ¿Confirmás?`;
                       onChange={e => setFields(f => ({ ...f, remito_por_mail: e.target.checked ? 'SI' : 'NO' }))} />
                     Mandarle siempre el remito al facturar
                   </label>
-                  {/* ── Cuándo se le manda la factura ──────────────────────────────
-                      El CAE sale igual en el momento: un comprobante sin autorizar no
-                      existe para AFIP. Lo único que se mueve es el mail al cliente, para
-                      tener la mañana de margen por si el reparto o Juan Pablo corrigen
-                      algo. */}
+                  {/* ── Cuándo se le factura ───────────────────────────────────────
+                      No se difiere el CAE de un comprobante ya creado: eso no se puede.
+                      Xubio le da el número al crearlo y AFIP autoriza los números en
+                      orden, así que cualquier factura emitida después lo deja sin poder
+                      autorizarse. Lo que se difiere es la emisión entera. */}
                   <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', marginTop: '5px' }}
-                    title="Sin marcar, la factura se autoriza y le llega al cliente apenas se emite — es lo que necesita el que la quiere en la mano a las 7. Marcado, la factura se crea en Xubio pero NO se le pide el CAE ni se le manda nada hasta las 8 de la mañana siguiente: mientras no tenga CAE todavía se puede corregir en Xubio, sin nota de crédito. OJO: AFIP autoriza los comprobantes de un punto de venta en orden y con fechas que no retrocedan, así que esto es seguro si el cliente tiene punto de venta propio; si lo comparte, su CAE puede ser rechazado al otro día.">
+                    title="Sin marcar, la venta se factura en el día: el comprobante sale con el CAE y el mail al cliente en el momento. Marcado, la venta queda pendiente y la factura se crea recién a las 8 de la mañana siguiente, con el CAE y el mail juntos. Así tenés la tarde y la noche para corregir la venta en la app, sin notas de crédito y sin tocar nada en Xubio. Para que una salga en el momento, el botón Facturar así del historial de ventas.">
                     <input type="checkbox" checked={fields.comprobante_diferido === 'SI'} disabled={saving}
                       onChange={e => setFields(f => ({ ...f, comprobante_diferido: e.target.checked ? 'SI' : 'NO' }))} />
-                    CAE y mail a las 8, no al emitirla
+                    Facturarle a las 8 de la mañana siguiente
                   </label>
                   {fields.comprobante_diferido === 'SI' && (
-                    <p style={{ margin: '4px 0 0', fontSize: '10.5px', color: '#92400e', lineHeight: 1.45 }}>
-                      Revisá que este cliente tenga un punto de venta propio. AFIP autoriza en orden correlativo y
-                      con fechas que no retrocedan: si comparte punto de venta y otras facturas se autorizan hoy,
-                      mañana puede rechazar la suya.
+                    <p style={{ margin: '4px 0 0', fontSize: '10.5px', color: '#6b7280', lineHeight: 1.45 }}>
+                      Sus ventas no se facturan el día que se cargan: quedan pendientes en el historial y la
+                      factura sale a las 8 de la mañana siguiente, con el CAE y el mail juntos. Hasta esa hora
+                      la venta se corrige en la app como cualquier otra. El número se lo asigna Xubio a las 8,
+                      así que no queda nada fuera de orden para AFIP.
                     </p>
                   )}
                   {/* Copia interna del comprobante. Va en el mismo envío de Xubio, así que

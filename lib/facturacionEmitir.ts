@@ -307,6 +307,16 @@ export function fechaDeFactura(fechasVenta: string[], ultimaEmitida: string | un
 // por día es lo que después se puede conciliar contra los remitos del cliente.
 export interface ParFechaCliente { id_control: string; fecha: string }
 
+// ══ El cliente que no se factura hasta la manana ══════════════════════════════════════
+//
+// Una sola definicion, porque la miran cuatro lugares: esta funcion para no emitir, la
+// pasada de las 8 para emitir, la pantalla de historial para decir por que esa venta sigue
+// ahi, y la ficha del cliente. Ver el comentario de `comprobante_diferido` en lib/types.ts
+// para por que no alcanza con diferir el CAE.
+export function esperaLaManana(cliente?: { comprobante_diferido?: string } | null): boolean {
+  return String(cliente?.comprobante_diferido || '').trim().toUpperCase() === 'SI';
+}
+
 // Emite a Xubio las ventas PENDIENTE, una factura por cliente. Si idControls se pasa,
 // solo emite esos clientes (los demás PENDIENTE quedan intactos). Las que fallan (ej.
 // cliente no encontrado en Xubio) quedan como PENDIENTE para reintentar/arreglar desde
@@ -323,6 +333,17 @@ export async function emitirPendientes(
     // Claves de grupo que YA fueron advertidas y se autorizaron a mano desde la pantalla
     // (ver lib/facturaDuplicada.ts). Nunca se infieren acá: tienen que venir de un click.
     permitirDuplicados?: string[];
+    // Emitir TAMBIÉN los clientes que esperan a la mañana (ver `esperaLaManana`). Lo usan
+    // dos cosas y nada más: la pasada de las 8, que es para qué existe el diferido, y el
+    // botón "Facturar así" de la pantalla, que es un click explícito de Marcos diciendo
+    // "esta sale ahora". Todo lo demás —el reparto, el cierre de las 14, la carga de
+    // ventas— los saltea, que es el punto.
+    incluirDiferidos?: boolean;
+    // Emitir SOLO esos clientes, y ninguno más. Es la pasada de las 8: a esa hora puede
+    // haber otras ventas PENDIENTE por razones que no tienen nada que ver (Xubio caído
+    // anoche, un cliente sin CUIT), y facturarlas de rebote sería emitir comprobantes que
+    // nadie pidió a esa hora.
+    soloDiferidos?: boolean;
   } = {},
 ): Promise<ResultadoEmision> {
   // Una sola lectura del catálogo para toda la corrida: incluye los artículos dados de
@@ -350,14 +371,27 @@ export async function emitirPendientes(
   const parSet = opciones.pares?.length
     ? new Set(opciones.pares.map(p => `${p.id_control}||${p.fecha}`))
     : null;
-  const pendientes = ventas.filter(v =>
-    v.exportado === 'PENDIENTE'
-    && (!idSet || idSet.has(String(v.id_control)))
-    && (!parSet || parSet.has(`${String(v.id_control)}||${String(v.fecha || '').split(/[T ]/)[0]}`)));
+  // Las fichas se consultan ya en el filtro, no mas abajo: quien espera a la manana no
+  // tiene que llegar ni a agruparse.
+  const fichaDe = new Map(clientes.map((c) => [c.id_control, c]));
+  const soloDif = !!opciones.soloDiferidos;
+  const conDif = soloDif || !!opciones.incluirDiferidos;
+  const pendientes = ventas.filter(v => {
+    if (v.exportado !== 'PENDIENTE') return false;
+    if (idSet && !idSet.has(String(v.id_control))) return false;
+    if (parSet && !parSet.has(`${String(v.id_control)}||${String(v.fecha || '').split(/[T ]/)[0]}`)) return false;
+    const difiere = esperaLaManana(fichaDe.get(v.id_control));
+    // El cliente espera a la mañana y esta corrida no es la de la mañana: se queda
+    // PENDIENTE, sin comprobante y sin numero reservado.
+    if (difiere && !conDif) return false;
+    // La corrida de las 8 no factura de rebote lo que quedó colgado por otra razón.
+    if (!difiere && soloDif) return false;
+    return true;
+  });
   if (!pendientes.length) return { emitidas: [], errores: [] };
 
   const clientesXubio = await getClientesXubio();
-  const clientesMap = new Map(clientes.map(c => [c.id_control, c]));
+  const clientesMap = fichaDe;
   // ── Dos fichas con el mismo código ────────────────────────────────────────────────
   //
   // El Map de arriba se queda con la última y no avisa. La venta dice "cliente 7" y el
@@ -593,7 +627,6 @@ export async function emitirPendientes(
         // Marca de la ficha (ver comprobante_diferido en lib/types.ts). La factura se crea
         // igual; el CAE y el mail los hace la pasada de las 8, para que hasta entonces se
         // pueda corregir en Xubio sin nota de crédito.
-        diferir: String((cliente as any).comprobante_diferido || '').trim().toUpperCase() === 'SI',
       });
       const caeFinal = completado.cae;
       const mailEnviado = completado.mailEnviado;

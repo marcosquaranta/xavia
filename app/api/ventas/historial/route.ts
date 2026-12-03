@@ -9,6 +9,7 @@ import {
   type EntradaExpCliente, type EntradaPend,
 } from '@/lib/historialVentas';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
+import { esperaLaManana } from '@/lib/facturacionEmitir';
 import { DIAS_ARRASTRE_CIERRE } from '@/lib/entregas';
 
 export async function GET() {
@@ -127,12 +128,20 @@ export async function GET() {
     const hoyAR = fechaArgentinaHoy();
     const horaAR = horaArgentina();
 
+    // Los clientes a los que se les factura a la mañana siguiente, a propósito. La pregunta
+    // la responde la misma función que usa el emisor: si acá se leyera la columna a mano, el
+    // día que cambie la regla la pantalla diría una cosa y la facturación haría otra.
+    const difiere = new Set(clientes.filter((c) => esperaLaManana(c)).map((c) => c.id_control));
+
     const todosPend = [...pendientes.values()]
       .filter(tieneAlgo)
       .map((p) => ({
         ...p,
         facturadoMismoDia: facturadoPorClienteFecha.get(`${p.fecha}__${p.id_control}`) || [],
-        espera: esperaElReparto(p, hoyAR, horaAR),
+        diferido: !p.marcada && difiere.has(p.id_control),
+        // Espera al reparto, o espera la mañana porque así está la ficha. Las dos son el
+        // estado normal de una venta que todavía no se facturó, y van en la misma lista.
+        espera: esperaElReparto(p, hoyAR, horaAR) || (!p.marcada && difiere.has(p.id_control)),
         // Dentro de la ventana de arrastre la levanta sola el cierre de mañana. Se calcula
         // con la MISMA constante que usa el cron: si acá se escribiera un 7 a mano, el día
         // que cambie la ventana la pantalla seguiría prometiendo lo que ya no pasa.

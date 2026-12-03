@@ -47,6 +47,11 @@ export interface EntradaPend {
   // no confirmó" y "entró a las 16:40, con el cierre de las 14 ya pasado".
   fecha_carga?: string;
   momento_carga?: number;
+  // La ficha del cliente dice que no se le factura hasta la mañana siguiente
+  // (`comprobante_diferido`, ver `esperaLaManana` en lib/facturacionEmitir.ts). No quedó
+  // colgada: está esperando a propósito, y la pasada de las 8 la va a emitir sola. Sin esto
+  // aparecía en la lista de las que hay que mirar, que es exactamente al revés.
+  diferido?: boolean;
   // El cierre de las 14 de mañana la va a levantar sola: entra en la ventana de arrastre
   // (ver `atrasadasSinFacturar` en lib/entregas.ts). Fuera de esa ventana no la toma nadie
   // y hay que facturarla a mano. No es lo mismo y no se dice igual.

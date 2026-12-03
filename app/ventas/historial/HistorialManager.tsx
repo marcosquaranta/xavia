@@ -26,6 +26,9 @@ interface EntradaPend {
   // La decide el servidor: todavía le toca al reparto, no es algo que haya quedado sin
   // facturar. Ver `esperaElReparto` en lib/historialVentas.ts.
   espera?: boolean;
+  // La ficha del cliente dice que se le factura a la mañana siguiente, a propósito. Entra
+  // en la lista de las que esperan, pero no espera lo mismo y no se dice igual.
+  diferido?: boolean;
   // Cuándo se cargó. La hora solo en las filas nuevas (ver VentaDia.momento_carga).
   fecha_carga?: string;
   momento_carga?: number;
@@ -1227,6 +1230,13 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
                             puede ser una carga repetida
                           </span>
                         </span>
+                      ) : h.diferido ? (
+                        <span style={{ color: '#475569' }}>
+                          Todavía no — se le factura a las 8
+                          <span style={{ display: 'block', color: '#9ca3af', fontSize: '10.5px' }}>
+                            así está la ficha: hasta esa hora se puede corregir acá
+                          </span>
+                        </span>
                       ) : h.espera ? (
                         <span style={{ color: '#475569' }}>
                           Todavía no — le toca al reparto
@@ -1352,6 +1362,9 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
               No hay nada que hacer con estas: la factura sale cuando el repartidor confirma lo que dejó, y lo que
               nadie confirme se factura solo a las {cierre?.horaCierre ?? 14} con lo que está cargado.
               {cierre?.hoy ? ` Son del ${cierre.hoy} o posteriores.` : ''}
+              {pendEspera.some((p) => p.diferido)
+                ? ' Las que dicen «se le factura a las 8» son de clientes cuya ficha pide eso: esas sí pueden ser de ayer, y salen solas mañana a la mañana.'
+                : ''}
             </p>
             {tablaPend(pendEspera, 'espera')}
           </div>

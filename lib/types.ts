@@ -235,28 +235,32 @@ export interface ClienteVenta {
   // exactamente lo que se facturo. '' o 'NO' = se le manda a mano desde el historial,
   // cuando alguien lo pide.
   remito_por_mail: 'SI' | 'NO' | '';
-  // ── El comprobante se termina a las 8, no al emitirlo ─────────────────────────────
+  // ── No facturar hasta la manana siguiente ─────────────────────────────────────────
   //
-  // 'SI' = la factura se crea en Xubio en el momento, pero NO se le pide el CAE ni se le
-  // manda al cliente: las dos cosas las hace la pasada de las 8 (api/cron/cae-y-mail). Lo
-  // pidió Marcos para La Gallega (3-dic-2026): "que no se pida el CAE hasta las 8, que ahí
-  // se pida el CAE y se le envíe la factura por mail", para tener la tarde y la noche de
-  // margen por si el reparto o Juan Pablo corrigen algo.
+  // 'SI' = las ventas de este cliente NO se facturan el dia que se cargan. Quedan
+  // PENDIENTE y el comprobante se crea recien en la pasada de las 8 de la manana
+  // (api/cron/facturar-diferidos), que le pide el CAE y lo manda, todo junto.
   //
-  // Es lo único que de verdad permite CORREGIR en vez de compensar: mientras no tenga CAE,
-  // el comprobante todavía se puede tocar en Xubio. Una vez autorizado, cualquier cambio es
-  // una nota de crédito.
+  // Lo pidio Marcos para La Gallega (3-dic-2026), para tener la tarde y la noche de margen
+  // por si el reparto o Juan Pablo corrigen algo.
   //
-  // ── El riesgo, dicho ──
+  // ── Por que no se emite y se difiere solo el CAE ──
   //
-  // AFIP autoriza los comprobantes de un punto de venta en orden correlativo y con fechas
-  // que no retrocedan. Si esta factura queda sin CAE y otras del MISMO punto de venta se
-  // autorizan después con fecha posterior, al otro día AFIP puede rechazar la suya. Por eso
-  // esto es seguro cuando el cliente factura en un punto de venta propio, y hay que mirarlo
-  // si comparte el punto de venta con el resto.
+  // Porque eso no funciona, y casi lo usamos. Xubio le asigna el numero al comprobante
+  // cuando se CREA; AFIP autoriza los numeros de un punto de venta en orden correlativo y
+  // con fechas que no retroceden. Una venta de otro cliente cargada despues salia con el
+  // numero siguiente y se autorizaba en el momento, y a la manana el comprobante diferido
+  // ya no podia autorizarse: numero anterior al ultimo CAE. Todos los clientes A comparten
+  // el punto de venta 00002 (ver PV_ID_A en lib/xubio.ts), asi que el choque no era un caso
+  // raro: era el caso normal.
   //
-  // '' o 'NO' = se autoriza y se envía al emitirla, que es lo que necesita quien la quiere
-  // en la mano a las 7.
+  // No creando el comprobante, no hay numero reservado y no hay nada fuera de orden. El
+  // margen para corregir queda igual —se corrige la VENTA en la app, que es mas facil que
+  // corregir un comprobante en Xubio— y la factura sale a la manana con el numero que le
+  // toca en ese momento.
+  //
+  // '' o 'NO' = se factura, se autoriza y se envia en el momento, que es lo que necesita
+  // quien la quiere en la mano a las 7.
   comprobante_diferido?: 'SI' | 'NO' | '';
   // Direcciones nuestras que reciben COPIA de los comprobantes que se le mandan a este
   // cliente. Separadas por coma. Pedido de Marcos (3-dic-2026): "copiame en las facturas

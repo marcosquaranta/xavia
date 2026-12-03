@@ -111,7 +111,9 @@ export const ACCIONES_OPERATIVAS: Accion[] = [
         }));
       if (updates.length) await batchUpdateRows('Ventas', 'id_venta', updates);
 
-      const r = await emitirPendientes(null, { pares: [{ id_control: idControl, fecha }] });
+      // Un click de Marcos manda sobre el diferido: "esta sale ahora" es una decision,
+      // no un olvido. Ver `esperaLaManana` en lib/facturacionEmitir.ts.
+      const r = await emitirPendientes(null, { pares: [{ id_control: idControl, fecha }], incluirDiferidos: true });
       const e: any = r.emitidas[0];
       if (!e) return { ok: false, mensaje: '', error: r.errores[0]?.error || 'Xubio no devolvió la factura.' };
       return {

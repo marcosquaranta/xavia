@@ -16,11 +16,16 @@ export const maxDuration = 300;
 
 // ══ Las 8 de la mañana: sacar el CAE y mandarle la factura al cliente ════════════════
 //
-// Corre a las 11 UTC, que son las 8 de Argentina todo el año (acá no hay horario de
-// verano). Se adelantó de las 9 a las 8 el 3-dic-2026, cuando dejó de ser solo una red de
-// seguridad: los clientes con `factura_mail_diferido` en la ficha reciben su factura en
-// esta pasada y no al emitirse, así que la hora pasó a ser una promesa.
+// Corre a las 11:15 UTC, que son las 8:15 de Argentina todo el año (acá no hay horario de
+// verano), quince minutos después de la pasada que emite las facturas diferidas
+// (api/cron/facturar-diferidos). Ese orden importa: esto es la red de seguridad, así que
+// tiene que correr DESPUÉS de lo que emite, no antes ni al mismo tiempo.
 //
+// Lo que NO es: la forma de diferir un comprobante. Eso se intentó —emitir sin CAE y
+// autorizarlo acá a la mañana— y no se puede: Xubio asigna el número al crear el
+// comprobante y AFIP autoriza los números en orden, así que cualquier factura emitida
+// después dejaba a la diferida sin poder autorizarse nunca. Un cliente que tiene que
+// recibir su factura a la mañana no se factura a la tarde: se factura a la mañana.
 //
 // Lo que reemplaza: Marcos entraba a Xubio los lunes y los jueves a las 9 de la mañana a
 // apretar, factura por factura, "Obtener Comp. Electrónico" y "Enviar por email". Eso no

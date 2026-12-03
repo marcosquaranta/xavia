@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
 import { readSheet, batchUpdateRows, filaDe } from '@/lib/sheets';
 import { leerVentasConIdsUnicos } from '@/lib/ventasIds';
-import { emitirPendientes } from '@/lib/facturacionEmitir';
+import { emitirPendientes, esperaLaManana } from '@/lib/facturacionEmitir';
 import { avisarEntregasNuevas } from '@/lib/avisoCobroEntrega';
 import type { VentaDia, ClienteVenta } from '@/lib/types';
 import { clavesDeVenta, tieneCantidad } from '@/lib/clavesVenta';
@@ -142,9 +142,16 @@ export async function POST(req: NextRequest) {
       // Se marca por cliente en Admin → Clientes de venta, columna `factura_al_cargar`.
       // Sin la marca, nadie se factura acá: el botón dice "Cargar" y eso hace.
       const fichas = await readSheet<ClienteVenta>('Clientes').catch(() => [] as ClienteVenta[]);
+      //
+      // `comprobante_diferido` le gana a esto, y tiene que ganarle acá y no más abajo: si
+      // el cliente entrara a esta lista, la pantalla prometería una factura inmediata que
+      // `emitirPendientes` no va a emitir, y el acuse quedaría en blanco sin decir por qué.
+      // Las dos marcas juntas son contradictorias —facturar antes de la entrega y facturar
+      // a la mañana siguiente— y la que manda es la última que pidió Marcos (3-dic-2026).
       const alCargar = new Set(
         fichas
           .filter((c) => String((c as any).factura_al_cargar || '').trim().toUpperCase() === 'SI')
+          .filter((c) => !esperaLaManana(c))
           .map((c) => String(c.id_control)),
       );
       const paraFacturar = aCargar.filter((v) => alCargar.has(String(v.id_control)));

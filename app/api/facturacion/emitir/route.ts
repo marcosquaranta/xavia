@@ -32,7 +32,9 @@ export async function POST(req: NextRequest) {
       }
     } catch {}
 
-    const { emitidas, errores } = await emitirPendientes(idControls, { pares, permitirDuplicados });
+      // Un click de Marcos manda sobre el diferido: "esta sale ahora" es una decision,
+      // no un olvido. Ver `esperaLaManana` en lib/facturacionEmitir.ts.
+    const { emitidas, errores } = await emitirPendientes(idControls, { pares, permitirDuplicados, incluirDiferidos: true });
     if (!emitidas.length && !errores.length) {
       return NextResponse.json({ error: 'No hay ventas seleccionadas para facturar' }, { status: 400 });
     }

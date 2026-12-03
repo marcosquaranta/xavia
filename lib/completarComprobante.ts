@@ -48,15 +48,6 @@ export async function completarComprobante(args: {
   etiqueta?: string;                 // 'factura' | 'nota de credito', solo para los logs
   // No terminar el comprobante AHORA: ni CAE ni mail. Los dos los hace la pasada de las 8
   // (ver api/cron/cae-y-mail), que ya busca justamente los A sin CAE o sin enviar.
-  //
-  // Es por cliente, de la ficha (`comprobante_diferido`). Pedido de Marcos para La Gallega
-  // (3-dic-2026): "que no se pida el CAE hasta las 8, que ahi se pida el CAE y se le envie
-  // la factura por mail".
-  //
-  // El CAE tambien espera, y es a proposito: mientras no este autorizado el comprobante
-  // todavia se puede CORREGIR en Xubio. Con CAE, cualquier cambio ya es una nota de
-  // credito. Esa es toda la diferencia entre tener margen y no tenerlo.
-  diferir?: boolean;
 }): Promise<ComprobanteCompletado> {
   const etiqueta = args.etiqueta || 'comprobante';
   const numero = String(args.numero || '');
@@ -67,15 +58,20 @@ export async function completarComprobante(args: {
   if (!args.esA) {
     return { cae, mailEnviado, problemas, omitido: `${numero} es un comprobante B: no lleva CAE ni se le manda al cliente.` };
   }
-  // Antes de pedir nada. El punto de diferir es que el comprobante quede tocable hasta la
-  // manana: sacarle el CAE aca y mandar el mail despues no serviria de nada.
-  if (args.diferir) {
-    return {
-      cae, mailEnviado, problemas,
-      omitido: `${numero}: queda sin autorizar hasta las 8, como esta configurado en la ficha del cliente. `
-        + 'Hasta entonces se puede corregir en Xubio; a las 8 se le saca el CAE y se le manda al cliente.',
-    };
-  }
+  // ── Por que aca NO hay forma de diferir el CAE ────────────────────────────────────
+  //
+  // Lo hubo por un rato, y estaba mal. Xubio le asigna el numero al comprobante cuando se
+  // CREA, no cuando se autoriza, y AFIP autoriza los numeros de un punto de venta en orden.
+  // Entonces alcanzaba con que se cargara una venta de otro cliente despues: esa salia con
+  // el numero siguiente, se autorizaba en el momento, y a la manana el comprobante diferido
+  // —con numero anterior— ya no podia autorizarse nunca mas. Lo vio Marcos (3-dic-2026)
+  // antes de que lo usaramos: "si se cargo un comprobante antes que el de La Gallega va a
+  // tener un numero posterior al ultimo CAE y va a fallar".
+  //
+  // El margen para corregir se consigue sin tocar la numeracion: no CREAR el comprobante
+  // hasta la manana. La venta queda PENDIENTE y se corrige en la app, que es mas facil que
+  // corregirla en Xubio. Eso vive en `emitirPendientes` (lib/facturacionEmitir.ts), que es
+  // el unico lugar donde se decide emitir.
   if (!args.transaccionid) {
     problemas.push(`${numero}: Xubio no devolvio el numero de transaccion, no se puede autorizar.`);
     return { cae, mailEnviado, problemas };

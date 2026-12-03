@@ -71,7 +71,9 @@ export async function POST(req: NextRequest) {
       updates: { exportado: 'PENDIENTE' },
     })));
 
-    const { emitidas, errores } = await emitirPendientes(null, { pares, permitirDuplicados });
+      // Un click de Marcos manda sobre el diferido: "esta sale ahora" es una decision,
+      // no un olvido. Ver `esperaLaManana` en lib/facturacionEmitir.ts.
+    const { emitidas, errores } = await emitirPendientes(null, { pares, permitirDuplicados, incluirDiferidos: true });
     return NextResponse.json({ ok: true, emitidas, errores, marcadas: aMarcar.length, usuario: user.email });
   } catch (e: any) {
     console.error('[api/ventas/facturar-ahora]', e);
