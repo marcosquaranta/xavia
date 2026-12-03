@@ -1,5 +1,5 @@
 import { asegurarHoja, asegurarColumna, readSheet, updateRow, appendRowObj } from './sheets';
-import { clasificar, xubioExponeCae, type PendienteCae } from './caeVerificacion';
+import { clasificar, xubioExponeCae, pideCae, type PendienteCae } from './caeVerificacion';
 import { getComprobantes } from './xubio';
 
 // ── CAEs pendientes: registro + aviso diario acumulado ───────────────────────────────
@@ -112,7 +112,14 @@ export async function enviarAvisoCaeAcumulado(): Promise<ResultadoAvisoCae> {
   try {
     const filas = await readSheet<FacturaEmitida>(HOJA_CAE).catch(() => [] as FacturaEmitida[]);
     // Las que ya tienen CAE anotado no necesitan aviso: no hay nada que hacer con ellas.
-    const candidatas = filas.filter((f) => String(f.avisado || '').toUpperCase() !== 'SI' && !String(f.cae || '').trim());
+    // Las B tampoco entran: el "Obtener CAE" de Xubio es tarea de las A (ver `pideCae`).
+    // Se filtran acá y no se marcan en la hoja: marcarlas "avisado" diría que salieron en
+    // un mail que nunca existió, y la hoja es el registro de qué se emitió, no de qué se
+    // reclamó.
+    const candidatas = filas.filter((f) =>
+      String(f.avisado || '').toUpperCase() !== 'SI'
+      && !String(f.cae || '').trim()
+      && pideCae(f.numero));
     if (!candidatas.length) return { ok: true, pendientes: 0 };
 
     // ── Preguntarle a Xubio antes de afirmar nada ───────────────────────────────────
@@ -201,7 +208,7 @@ export async function enviarAvisoCaeAcumulado(): Promise<ResultadoAvisoCae> {
           —no es "no lo vimos": se le preguntó—. En Xubio → Comprobantes de venta, seleccionalos y:
         </p>
         <ol style="margin:0 0 4px;color:#333">
-          <li>Obtener CAE (las Factura A)</li>
+          <li>Obtener CAE</li>
           <li>Enviar por correo</li>
         </ol>
         ${bloques}

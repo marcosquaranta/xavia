@@ -42,6 +42,32 @@ export function xubioExponeCae(beans: any[]): boolean {
   return (beans || []).some((b) => caeDe(b) !== '');
 }
 
+// ── Las facturas B no entran en este aviso ───────────────────────────────────────────
+//
+// Pedido de Marcos (3-dic-2026): "no me mandes más esto de CAEs pendientes para cuando son
+// facturas B". Le llegó el aviso por una B del día anterior.
+//
+// No es una preferencia: una B de Xavia no lleva CAE. Su punto de venta no es electrónico,
+// y por eso el barrido que saca los CAE solos (app/api/cron/cae-y-mail) ya las dejaba
+// afuera con ese mismo motivo escrito. El aviso diario no se había enterado: miraba la hoja
+// de emitidas, veía la columna `cae` vacía —que en una B va a estar vacía siempre— y la
+// reclamaba.
+//
+// O sea que el mail no pedía una tarea pendiente: pedía algo que no existe. Y un pedido que
+// no corresponde enseña a cerrar el mail entero, con lo cual la A que sí hay que mirar se
+// pierde adentro.
+//
+// Se decide por la letra del número, que es el dato que la app ya tiene cuando emite. No se
+// consulta el tipo en Xubio: eso ataría el filtro a que la lectura de Xubio salga bien,
+// justo en el aviso que tiene que poder decir "no pude verificar".
+export function letraComprobante(numero: any): string {
+  return String(numero || '').trim().toUpperCase().match(/^([A-Z])[\s-]/)?.[1] || '';
+}
+
+export function pideCae(numero: any): boolean {
+  return letraComprobante(numero) !== 'B';
+}
+
 export interface PendienteCae {
   id_emision: string;
   numero: string;
