@@ -329,6 +329,71 @@ export function sinConfirmarAlCierre(
   return [...out.values()];
 }
 
+// ── Lo que se quedó colgado de días anteriores ───────────────────────────────────────
+//
+// `sinConfirmarAlCierre` solo mira las ventas de HOY, y ese era un agujero real: una venta
+// que se carga hoy a las 16:40 ya se perdió su cierre, y mañana tampoco la toma nadie
+// porque su fecha dejó de ser "hoy". Se quedaba ahí hasta que alguien la veía en el
+// historial. Marcos lo contó así (3-dic-2026): "hay ventas que se cargan el mismo día pero
+// post 12 pm y que son realmente de ese día, y a veces quedan esperando hasta recién al
+// otro día".
+//
+// Esto las junta para que el cierre del día siguiente las levante.
+//
+// ── Qué NO entra, y por qué ──
+//
+//  · Lo que tiene entrega confirmada. Un pedido rechazado entero queda en cero y sin
+//    número de factura a propósito (ver app/api/reparto/confirmar): facturarlo sería
+//    emitirle a un cliente mercadería que no recibió.
+//  · Lo que está en cero. Misma razón, por el otro lado: una fila sin cantidad no es una
+//    venta y Xubio rechaza una factura sin renglones.
+//  · Lo que ya está en PENDIENTE. Eso está en la cola de Xubio y falló por otra cosa: se
+//    reintenta desde Facturación, con alguien mirando el error.
+//  · Lo de un cliente que ESE MISMO DÍA ya tiene factura. Casi siempre es la misma venta
+//    cargada dos veces, y la diferencia entre "falta facturar" y "esto está repetido" no la
+//    puede adivinar un cron a las 14. Se deja para que una persona la mire.
+//
+// ── Por qué una ventana y no todo lo que haya ──
+//
+// Sin tope, la primera corrida saldría a emitir facturas AFIP de ventas de hace meses, que
+// es justo donde viven las cargas abandonadas. Una factura emitida no se borra: se
+// compensa con una nota de crédito. Lo más viejo que esto sigue siendo "se me pasó el
+// cierre de ayer" son unos pocos días; más atrás que eso es una decisión, no un trámite, y
+// se mira en el historial con el botón "Facturar así".
+export const DIAS_ARRASTRE_CIERRE = 7;
+
+export function atrasadasSinFacturar(
+  ventas: VentaDia[], entregas: Entrega[], hoy: string,
+  tieneCantidad: (v: VentaDia) => boolean,
+  dias = DIAS_ARRASTRE_CIERRE,
+): { id_control: string; sucursal: string; fecha: string }[] {
+  const dia = soloDia(hoy);
+  const desde = new Date(new Date(dia + 'T12:00:00').getTime() - dias * 86400000)
+    .toISOString().slice(0, 10);
+
+  const confirmadas = new Set(entregas.map((e) => claveEntrega(e.fecha, e.id_control, e.sucursal)));
+  // Qué clientes ya tienen factura cada día. Es lo que distingue "falta facturar" de "esta
+  // fila está cargada dos veces".
+  const facturadoEseDia = new Set<string>();
+  for (const v of ventas) {
+    const exp = String(v.exportado || '').trim();
+    if (exp && exp !== 'PENDIENTE') facturadoEseDia.add(`${soloDia(v.fecha)}__${String(v.id_control)}`);
+  }
+
+  const out = new Map<string, { id_control: string; sucursal: string; fecha: string }>();
+  for (const v of ventas) {
+    const f = soloDia(v.fecha);
+    if (!f || f >= dia || f < desde) continue;
+    if (String(v.exportado || '').trim()) continue;
+    if (!tieneCantidad(v)) continue;
+    if (facturadoEseDia.has(`${f}__${String(v.id_control)}`)) continue;
+    const clave = claveEntrega(f, String(v.id_control), String(v.sucursal || ''));
+    if (confirmadas.has(clave)) continue;
+    if (!out.has(clave)) out.set(clave, { id_control: String(v.id_control), sucursal: String(v.sucursal || ''), fecha: f });
+  }
+  return [...out.values()];
+}
+
 export function nuevoIdEntrega(fecha: string): string {
   return `ENT-${soloDia(fecha).replace(/-/g, '')}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 }

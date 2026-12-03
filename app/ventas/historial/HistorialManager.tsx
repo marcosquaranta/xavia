@@ -29,6 +29,8 @@ interface EntradaPend {
   // Cuándo se cargó. La hora solo en las filas nuevas (ver VentaDia.momento_carga).
   fecha_carga?: string;
   momento_carga?: number;
+  // La levanta sola el cierre de mañana (ventana de arrastre). Fuera de esa ventana, no.
+  arrastre?: boolean;
 }
 interface ArticuloCol { key: string; label: string }
 
@@ -1229,11 +1231,18 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
                             sale sola a las {cierre?.horaCierre ?? 14} si nadie la confirma
                           </span>
                         </span>
-                      ) : (
+                      ) : h.arrastre ? (
                         <span style={{ color: '#b45309', fontWeight: 600 }}>
-                          No — ya pasó su cierre
+                          No — se le pasó su cierre
                           <span style={{ display: 'block', color: '#9ca3af', fontSize: '10.5px', fontWeight: 400 }}>
-                            no la va a facturar nadie solo
+                            la levanta el cierre de las {cierre?.horaCierre ?? 14} de mañana
+                          </span>
+                        </span>
+                      ) : (
+                        <span style={{ color: '#b91c1c', fontWeight: 600 }}>
+                          No — quedó fuera del arrastre
+                          <span style={{ display: 'block', color: '#9ca3af', fontSize: '10.5px', fontWeight: 400 }}>
+                            ya no la toma nadie solo: hay que facturarla o borrarla
                           </span>
                         </span>
                       )}
@@ -1299,8 +1308,8 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
             </div>
           </div>
           <p className="card-sub">
-            Ya pasó el cierre de las {cierre?.horaCierre ?? 14} de su día y siguen sin salir. El cierre automático solo
-            mira las ventas del día en curso: estas no las va a tomar nadie solo.
+            Se les pasó el cierre de las {cierre?.horaCierre ?? 14} de su día. El cierre de mañana levanta las de los
+            últimos días; las más viejas ya no las toma nadie y hay que facturarlas o borrarlas acá.
           </p>
           {/* El resultado de facturar o borrar va ACÁ, al lado del botón. Antes salía al pie
               de la página, debajo de cientos de líneas facturadas: se apretaba y no se veía

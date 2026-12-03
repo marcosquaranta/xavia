@@ -3,8 +3,11 @@ import { isAdmin } from '@/lib/auth';
 import { readSheet, batchUpdateRows, filaDe } from '@/lib/sheets';
 import { leerVentasConIdsUnicos } from '@/lib/ventasIds';
 import type { ClienteVenta, PrecioVenta, ConfigItem, VentaDia } from '@/lib/types';
-import { clavesDeVenta } from '@/lib/clavesVenta';
-import { sinConfirmarAlCierre, diferenciasDe, patronesPedidoViejo, soloDia, etiquetaMotivo, type Entrega } from '@/lib/entregas';
+import { clavesDeVenta, tieneCantidad } from '@/lib/clavesVenta';
+import {
+  sinConfirmarAlCierre, atrasadasSinFacturar, DIAS_ARRASTRE_CIERRE,
+  diferenciasDe, patronesPedidoViejo, soloDia, etiquetaMotivo, type Entrega,
+} from '@/lib/entregas';
 import { leerEntregas } from '@/lib/entregasServer';
 import { emitirPendientes } from '@/lib/facturacionEmitir';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
@@ -57,17 +60,27 @@ export async function GET(req: NextRequest) {
     ]);
 
     // ── 1. Facturar lo que nadie confirmó ──
-    const pendientes = sinConfirmarAlCierre(ventas, entregas, hoy);
+    const delDia = sinConfirmarAlCierre(ventas, entregas, hoy);
+    // ── Y lo que se quedó colgado de días anteriores ──
+    //
+    // Pedido de Marcos (3-dic-2026). Hasta acá el cierre solo miraba las ventas de HOY, así
+    // que una venta cargada después de las 14 perdía su cierre y al día siguiente tampoco
+    // la tomaba nadie: su fecha ya no era "hoy". Se quedaba colgada hasta que alguien la
+    // veía en el historial. Qué entra y qué no —y por qué— está en atrasadasSinFacturar.
+    const atrasadas = atrasadasSinFacturar(ventas, entregas, hoy, (v) => tieneCantidad(v, claves));
+    const pendientes = [...delDia, ...atrasadas];
     let emitidas: any[] = [];
     let errores: any[] = [];
     if (pendientes.length && !soloVer) {
       // Pasan a la cola igual que cuando se factura desde Ventas: emitirPendientes solo
-      // mira las filas en 'PENDIENTE'.
-      const claveSet = new Set(pendientes.map((p) => `${p.id_control}||${p.sucursal}`));
+      // mira las filas en 'PENDIENTE'. La clave lleva la FECHA además del cliente y la
+      // sucursal: sin eso, marcar lo atrasado de ayer arrastraría también la venta de hoy
+      // del mismo cliente, que todavía está esperando al reparto.
+      const claveSet = new Set(pendientes.map((p) => `${p.id_control}||${p.sucursal}||${p.fecha}`));
       const filas = new Map(ventas.map((v) => [String(v.id_venta), v]));
       const updates = ventas
-        .filter((v) => soloDia(v.fecha) === hoy && !String(v.exportado || '').trim()
-          && claveSet.has(`${String(v.id_control)}||${String(v.sucursal || '')}`))
+        .filter((v) => !String(v.exportado || '').trim()
+          && claveSet.has(`${String(v.id_control)}||${String(v.sucursal || '')}||${soloDia(v.fecha)}`))
         .map((v) => ({ keyValue: String(v.id_venta), fila: filaDe(filas.get(String(v.id_venta))), updates: { exportado: 'PENDIENTE' } }));
       if (updates.length) await batchUpdateRows('Ventas', 'id_venta', updates);
       const r = await emitirPendientes(null, { pares: pendientes.map((p) => ({ id_control: p.id_control, fecha: p.fecha })) });
@@ -127,7 +140,9 @@ export async function GET(req: NextRequest) {
 
     const resumen = {
       hoy,
-      sinConfirmar: pendientes.length,
+      sinConfirmar: delDia.length,
+      atrasadas: atrasadas.length,
+      diasArrastre: DIAS_ARRASTRE_CIERRE,
       emitidas: emitidas.length,
       errores: errores.map((e: any) => `${e.cliente || e.id_control}: ${e.error}`),
       confirmadas: enVentana.length,
@@ -159,6 +174,21 @@ export async function GET(req: NextRequest) {
           ${recientes.length} con diferencias ·
           ${autosHoy.length} ${autosHoy.length === 1 ? 'se facturó sola' : 'se facturaron solas'} a las 14 porque nadie las confirmó.
         </p>
+
+        ${atrasadas.length ? `
+        <div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:13px 15px;margin-bottom:18px">
+          <div style="font-size:14px;font-weight:800;color:#92400e;margin-bottom:6px">
+            ${atrasadas.length === 1 ? 'Una venta de días anteriores' : `${atrasadas.length} ventas de días anteriores`} que habían quedado sin facturar
+          </div>
+          <div style="font-size:12.5px;color:#78350f;line-height:1.6">
+            Se cargaron después del cierre de su día, así que ese día nadie las tomó. Salieron ahora, con las
+            cantidades cargadas. Se barren hasta ${DIAS_ARRASTRE_CIERRE} días para atrás; lo más viejo que eso
+            sigue en el historial de Ventas, para mirarlo y facturarlo a mano.
+          </div>
+          <ul style="margin:8px 0 0;padding-left:18px;font-size:12.5px;color:#78350f;line-height:1.6">
+            ${atrasadas.slice(0, 15).map((a) => `<li><strong>${nombreDe.get(a.id_control) || a.id_control}</strong>${a.sucursal ? ` (${a.sucursal})` : ''} — venta del ${a.fecha}</li>`).join('')}
+          </ul>
+        </div>` : ''}
 
         ${rechazos.length ? `
         <div style="background:#fef2f2;border:1px solid #fecaca;border-left:4px solid #b91c1c;border-radius:8px;padding:13px 15px;margin-bottom:18px">

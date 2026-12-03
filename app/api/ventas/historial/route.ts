@@ -5,10 +5,11 @@ import type { VentaDia, ClienteVenta, ConfigItem } from '@/lib/types';
 import { mapaNombresClientes } from '@/lib/clientes';
 import { catalogoDeVenta } from '@/lib/articulosVenta';
 import {
-  KEYS_ROLLUP, otrosDeVenta, esperaElReparto, horaArgentina, HORA_CIERRE_ENTREGAS,
+  KEYS_ROLLUP, otrosDeVenta, esperaElReparto, horaArgentina, diasEntreISO, HORA_CIERRE_ENTREGAS,
   type EntradaExpCliente, type EntradaPend,
 } from '@/lib/historialVentas';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
+import { DIAS_ARRASTRE_CIERRE } from '@/lib/entregas';
 
 export async function GET() {
   const user = await getCurrentUser();
@@ -132,6 +133,11 @@ export async function GET() {
         ...p,
         facturadoMismoDia: facturadoPorClienteFecha.get(`${p.fecha}__${p.id_control}`) || [],
         espera: esperaElReparto(p, hoyAR, horaAR),
+        // Dentro de la ventana de arrastre la levanta sola el cierre de mañana. Se calcula
+        // con la MISMA constante que usa el cron: si acá se escribiera un 7 a mano, el día
+        // que cambie la ventana la pantalla seguiría prometiendo lo que ya no pasa.
+        arrastre: !!p.fecha && p.fecha < hoyAR
+          && diasEntreISO(p.fecha, hoyAR) <= DIAS_ARRASTRE_CIERRE && !p.marcada,
       }))
       .sort((a, b) => b.fecha.localeCompare(a.fecha) || a.cliente.localeCompare(b.cliente));
 

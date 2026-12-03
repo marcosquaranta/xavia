@@ -47,6 +47,10 @@ export interface EntradaPend {
   // no confirmó" y "entró a las 16:40, con el cierre de las 14 ya pasado".
   fecha_carga?: string;
   momento_carga?: number;
+  // El cierre de las 14 de mañana la va a levantar sola: entra en la ventana de arrastre
+  // (ver `atrasadasSinFacturar` en lib/entregas.ts). Fuera de esa ventana no la toma nadie
+  // y hay que facturarla a mano. No es lo mismo y no se dice igual.
+  arrastre?: boolean;
 }
 
 // ══ Lo que espera al reparto NO es lo que quedó sin facturar ══════════════════════════
