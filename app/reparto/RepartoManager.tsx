@@ -54,7 +54,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
   // la hay, no hay nada que explicar y un campo mas es una traba.
   const [motivo, setMotivo] = useState<MotivoEntrega | ''>('');
   const [envios, setEnvios] = useState<Record<string, Envio>>({});
-  const [exito, setExito] = useState<{ clave: string; cliente: string; comprobante: string; diferencias: number; rechazada?: boolean } | null>(null);
+  const [exito, setExito] = useState<{ clave: string; cliente: string; comprobante: string; diferencias: number; rechazada?: boolean; diferido?: boolean } | null>(null);
 
   const cargar = useCallback(async () => {
     setCargando(true); setError('');
@@ -162,7 +162,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
       ? { ...x, estado: 'validada', validado_por: nombre, validado_en: new Date().toISOString(), cajones_dejados: dejados, cajones_devueltos: cajones, motivo, lineas: x.lineas.map((l, i) => ({ ...l, entregado: lineas[i].entregado })) }
       : x));
     const j = await enviar(e.clave, payload);
-    if (j) setExito({ clave: e.clave, cliente: e.cliente, comprobante: j.comprobante || '', diferencias: difs, rechazada: j.estado === 'rechazada' });
+    if (j) setExito({ clave: e.clave, cliente: e.cliente, comprobante: j.comprobante || '', diferencias: difs, rechazada: j.estado === 'rechazada', diferido: !!j.diferido });
   };
 
   const detalle = useMemo(() => entregas.find((e) => e.clave === abierta) || null, [entregas, abierta]);
@@ -358,7 +358,9 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
                 ? 'No se entregó nada y no se hizo factura.'
                 : exito.comprobante
                   ? `Se hizo la factura ${exito.comprobante}.`
-                  : 'Administración la va a facturar.'}
+                  : exito.diferido
+                    ? 'A este cliente se le factura mañana a las 8, como está pedido. Está todo bien.'
+                    : 'Administración la va a facturar.'}
             {exito.diferencias > 0 ? ' Avisamos de la diferencia.' : ''}
           </div>
           {/* El error que esto evita: bajar la mercaderia de una de las dos razones

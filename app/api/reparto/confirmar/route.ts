@@ -6,7 +6,7 @@ import type { ClienteVenta } from '@/lib/types';
 import { clavesDeVenta } from '@/lib/clavesVenta';
 import { entregasDelDia, claveEntrega, nuevoIdEntrega, diferenciasDe, soloDia, esMotivo, type LineaEntrega, type Entrega, type MotivoEntrega } from '@/lib/entregas';
 import { leerEntregas, guardarEntrega, marcarComprobante } from '@/lib/entregasServer';
-import { emitirPendientes } from '@/lib/facturacionEmitir';
+import { emitirPendientes, esperaLaManana } from '@/lib/facturacionEmitir';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 
 export const dynamic = 'force-dynamic';
@@ -199,13 +199,20 @@ export async function POST(req: NextRequest) {
     }
 
     // 4. Y recién ahora la factura, con lo que se entregó.
+    //
+    // Salvo que la ficha del cliente diga que se le factura a la mañana siguiente: ahí
+    // `emitirPendientes` no emite nada y la venta queda PENDIENTE a propósito (ver
+    // `esperaLaManana`). Se avisa para que la pantalla del repartidor pueda decir qué pasó:
+    // "Administración la va a facturar" es cierto pero suena a que algo falló.
+    const diferido = esperaLaManana(clientes.find((c) => String(c.id_control) === String(idControl)));
     const r = await emitirPendientes(null, { pares: [{ id_control: idControl, fecha }] });
     const emitida = r.emitidas[0];
     if (emitida?.numero) await marcarComprobante(entrega, String(emitida.numero));
 
     return NextResponse.json({
       ok: true,
-      estado: emitida ? 'facturada' : 'sin_facturar',
+      estado: emitida ? 'facturada' : diferido ? 'diferida' : 'sin_facturar',
+      diferido,
       comprobante: emitida?.numero || '',
       // Un error de Xubio NO es un error de la confirmación: lo que dijo el repartidor ya
       // está guardado y la venta quedó en la cola. Se informa para que la pantalla lo
