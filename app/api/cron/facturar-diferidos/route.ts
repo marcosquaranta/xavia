@@ -3,6 +3,7 @@ import { isAdmin } from '@/lib/auth';
 import { readSheet } from '@/lib/sheets';
 import type { ClienteVenta, ConfigItem, VentaDia } from '@/lib/types';
 import { emitirPendientes, esperaLaManana } from '@/lib/facturacionEmitir';
+import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { destinatariosDe } from '@/lib/avisosConfig';
 import { nombreClienteVisible } from '@/lib/clientes';
 
@@ -65,7 +66,17 @@ export async function GET(req: NextRequest) {
     // hacerlo. La decisión sigue siendo de allá: acá solo se mira.
     const difieren = new Set(clientes.filter((c) => esperaLaManana(c)).map((c) => c.id_control));
     const nombreDe = new Map(clientes.map((c) => [c.id_control, nombreClienteVisible(c) || c.id_control]));
-    const enCola = ventas.filter((v) => v.exportado === 'PENDIENTE' && difieren.has(v.id_control));
+    // ── Solo lo que ya se entrega hoy o antes ──────────────────────────────────────
+    //
+    // Las ventas se cargan la tarde anterior, así que a las 8 lo normal es que la fecha de
+    // la venta sea HOY: se entrega en un rato y la factura tiene que estar. Pero si alguien
+    // carga de madrugada una venta para mañana, emitirla acá sería facturar una entrega que
+    // todavía no pasó, y con la fecha de hoy (`fechaDeFactura` no deja poner fechas futuras).
+    // Esa espera a su propia mañana.
+    const hoy = fechaArgentinaHoy();
+    const enCola = ventas.filter((v) => v.exportado === 'PENDIENTE'
+      && difieren.has(v.id_control)
+      && String(v.fecha || '').split(/[T ]/)[0] <= hoy);
 
     // Una línea por cliente y fecha, que es como va a salir cada factura.
     const grupos = new Map<string, { cliente: string; fecha: string; filas: number }>();
@@ -87,7 +98,13 @@ export async function GET(req: NextRequest) {
     }
     if (soloVer) return NextResponse.json({ ok: true, ver: true, facturaria: cola });
 
-    const { emitidas, errores } = await emitirPendientes(null, { soloDiferidos: true });
+    // Los días exactos que se miraron, y ninguno más: entre el recuento de arriba y la
+    // emisión no puede aparecer una venta para mañana y colarse en esta pasada.
+    const pares = [...grupos.keys()].map((k) => {
+      const [id_control, fecha] = k.split('||');
+      return { id_control, fecha };
+    });
+    const { emitidas, errores } = await emitirPendientes(null, { soloDiferidos: true, pares });
 
     // ── El mail ────────────────────────────────────────────────────────────────────
     //
