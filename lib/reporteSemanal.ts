@@ -129,6 +129,13 @@ export interface DescarteFaseReporte {
   // Lotes con descarte > 0 en esa fase durante la ventana, del que más aportó al que menos
   // — para que la alerta de "Descarte alto" diga CUÁLES lotes mirar, no solo el % agregado.
   lotesPlantinF1: string[]; lotesF1F2: string[]; lotesF2Cosecha: string[];
+  // Lo mismo pero completo y con el número de cada uno: TODOS los lotes, no los seis
+  // primeros, y cuánto descartó cada uno. No va al mail —ahí seis alcanzan— pero es lo que
+  // contesta "¿qué lotes figuran descartados esta semana?" sin tener que abrir la planilla,
+  // que es justo lo que no se podía (Marcos, 4-dic-2026).
+  detallePlantinF1: { id_lote: string; descarte: number }[];
+  detalleF1F2: { id_lote: string; descarte: number }[];
+  detalleF2Cosecha: { id_lote: string; descarte: number }[];
 }
 // Descarte (plantas) de las últimas N semanas, por cultivo (rúcula vs. lechuga
 // combinada, mismo criterio esRuculaV que el resto de este reporte) Y por la etapa donde
@@ -201,6 +208,9 @@ function descartePorFaseUltimasSemanas(
   // son justo los que conviene mirar primero.
   const topLotes = (mapa: Map<string, number>, max = 6) =>
     Array.from(mapa.entries()).sort((a, b) => b[1] - a[1]).map(([id]) => id).slice(0, max);
+  const detalle = (mapa: Map<string, number>) =>
+    Array.from(mapa.entries()).sort((a, b) => b[1] - a[1])
+      .map(([id_lote, descarte]) => ({ id_lote, descarte: Math.round(descarte) }));
   return (['rucula', 'lechuga'] as const).map((k) => {
     // En rúcula el paquete son 3 plantas; en lechuga el paquete ES una planta. Sin convertir,
     // el total sumaría paquetes con plantas y en rúcula mostraría un tercio del descarte real.
@@ -214,6 +224,7 @@ function descartePorFaseUltimasSemanas(
     total: Math.round(acc[k].plantinF1 + acc[k].f1F2 + acc[k].f2Cosecha) + camaraPlantas,
     basePlantinF1: Math.round(acc[k].basePlantinF1), baseF1F2: Math.round(acc[k].baseF1F2), baseF2Cosecha: Math.round(acc[k].baseF2Cosecha),
     lotesPlantinF1: topLotes(acc[k].lotesPlantinF1), lotesF1F2: topLotes(acc[k].lotesF1F2), lotesF2Cosecha: topLotes(acc[k].lotesF2Cosecha),
+    detallePlantinF1: detalle(acc[k].lotesPlantinF1), detalleF1F2: detalle(acc[k].lotesF1F2), detalleF2Cosecha: detalle(acc[k].lotesF2Cosecha),
     };
   });
 }
@@ -489,7 +500,7 @@ function destacadosDeLaSemana(d: Omit<ReporteSemanalData, 'destacados'>): Destac
       if (base <= 0) continue;
       const p = Math.round((desc / base) * 1000) / 10;
       if (p < UMBRAL_DESCARTE_PCT) continue;
-      const lotesTxt = lotes.length ? ` Lotes: ${lotes.join(', ')}.` : '';
+      const lotesTxt = lotes.length ? ` Lotes de las 4 semanas: ${lotes.join(', ')}.` : '';
       // El mismo porcentaje en las otras dos ventanas, para saber si este número es un pico
       // de esta semana o viene así. Sin eso, "29% de descarte" no dice si hay que correr a
       // ver qué pasó el martes o si es el nivel de siempre y el problema es estructural.
@@ -507,12 +518,22 @@ function destacadosDeLaSemana(d: Omit<ReporteSemanalData, 'destacados'>): Destac
       const comparacion = [
         pSem !== null ? `esta semana ${pSem}%` : null,
         pAnt !== null ? `la anterior ${pAnt}%` : null,
-        pMes !== null ? `el mes ${pMes}%` : null,
+        pMes !== null ? `el mes pasado ${pMes}%` : null,
       ].filter(Boolean).join(' · ');
+      // Los lotes de ESTA SEMANA, con el número de cada uno. El título es el acumulado de
+      // cuatro semanas y los lotes de arriba también, así que sin esto no hay forma de
+      // saber cuáles son los de esta semana — que es lo primero que se pregunta cuando el
+      // número salta.
+      const semCultivo = d.descarteSemana.find((y) => y.cultivo === f.cultivo);
+      const detSem = (campo === 'plantinF1' ? semCultivo?.detallePlantinF1
+        : campo === 'f1F2' ? semCultivo?.detalleF1F2 : semCultivo?.detalleF2Cosecha) || [];
+      const semanaTxt = detSem.length
+        ? ` Esta semana: ${detSem.slice(0, 8).map((x) => `${x.id_lote} (${fmtN(x.descarte)})`).join(', ')}${detSem.length > 8 ? ` y ${detSem.length - 8} más` : ''}.`
+        : ' Esta semana no se descartó nada en esa fase.';
       out.push({
         tono: 'malo',
         titulo: `Descarte alto en ${f.cultivo} — ${fase}: ${p}%`,
-        detalle: `${fmtN(desc)} plantas descartadas de ${fmtN(base)} que pasaron por esa fase (últimas 4 semanas).${comparacion ? ` ${comparacion}.` : ''}${lotesTxt}`,
+        detalle: `${fmtN(desc)} plantas descartadas de ${fmtN(base)} que pasaron por esa fase (últimas 4 semanas).${comparacion ? ` ${comparacion}.` : ''}${semanaTxt}${lotesTxt}`,
       });
     }
   }
@@ -686,9 +707,19 @@ export async function obtenerDatosReporteSemanal(): Promise<ReporteSemanalData> 
   const descarteSemanaAnterior = descartePorFaseUltimasSemanas(lotes, movimientos, registrosCamara, 1, {
     desde: diaDe(desdeAnt), hasta: diaDe(hastaAnt, true),
   });
+  // ── Por qué el mes PASADO y no el mes en curso ────────────────────────────────────
+  //
+  // Esto era el 1 del mes a hoy. El reporte sale los viernes, así que el primer viernes de
+  // cada mes "el mes" eran tres o cuatro días: el 4-dic-2026 salió "esta semana 43% · el
+  // mes 0%" en el mismo renglón, que no es una contradicción —la semana va del 28/11 al
+  // 4/12 y el descarte cayó el 28, 29 o 30, fuera de diciembre— pero se lee como un error
+  // y hace dudar del número entero. Lo marcó Marcos ese día.
+  //
+  // El mes pasado completo es una base estable: dice si este número es nuevo o viene así,
+  // que es para lo único que sirve la comparación. Mismo criterio que `cicloMesAnterior`.
   const descarteMes = descartePorFaseUltimasSemanas(lotes, movimientos, registrosCamara, 1, {
-    desde: new Date(hoy.getFullYear(), hoy.getMonth(), 1),
-    hasta: diaDe(hastaHoy, true),
+    desde: new Date(hoy.getFullYear(), hoy.getMonth() - 1, 1),
+    hasta: new Date(hoy.getFullYear(), hoy.getMonth(), 0, 23, 59, 59),
   });
 
   // ── Kilómetros de la semana ──
