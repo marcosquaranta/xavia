@@ -44,7 +44,22 @@ export default function PersonalManager({ resumen, empleados, anio, mes, quincen
   const [copiado, setCopiado] = useState<string | null>(null);
   // Qué empleado está en el panel de liquidar, con qué fecha y de qué cuenta sale.
   const [liquidando, setLiquidando] = useState<string | null>(null);
-  const [liqFecha, setLiqFecha] = useState(hastaISO || new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' }));
+  // ── Dos fechas, dos preguntas distintas ───────────────────────────────────────────
+  //
+  // `liqFecha` es el COSTO: a qué mes pertenece el sueldo. Arranca en el último día del
+  // período liquidado, porque ese sueldo es de ese mes se pague cuando se pague.
+  //
+  // `liqFechaPago` es la PLATA: cuándo sale de la caja. Arranca hoy.
+  //
+  // Son distintas y tienen que poder serlo: el sueldo de noviembre se paga los primeros
+  // días de diciembre. Con una sola fecha había que elegir entre dejar el resultado de
+  // noviembre corto o sacarle a la caja de noviembre plata que todavía tenía. Pedido de
+  // Marcos (4-dic-2026): "quiero poder pagar un sueldo un 4/12, pero que el gasto se impute
+  // al EERR de noviembre". El criterio —devengado para el resultado, caja para los saldos—
+  // es el mismo de las compras a proveedores, ver lib/proveedores.ts.
+  const hoyISO = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Argentina/Buenos_Aires' });
+  const [liqFecha, setLiqFecha] = useState(hastaISO || hoyISO);
+  const [liqFechaPago, setLiqFechaPago] = useState(hoyISO);
   const [liqMedio, setLiqMedio] = useState(medios[0] || '');
   const [liqMonto, setLiqMonto] = useState('');
 
@@ -75,6 +90,7 @@ export default function PersonalManager({ resumen, empleados, anio, mes, quincen
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           fecha: liqFecha,
+          fecha_pago: liqFechaPago,
           descripcion: `Sueldo ${r.nombre} — ${periodoTexto}`,
           categoria: CATEGORIA_SUELDO,
           monto, medio_pago: liqMedio, empleado: r.workno,
@@ -673,9 +689,18 @@ export default function PersonalManager({ resumen, empleados, anio, mes, quincen
                             )}
                           </div>
                           <div>
-                            <label style={{ display: 'block', fontSize: '10.5px', color: '#6b7280', fontWeight: 600 }}>Fecha del pago</label>
+                            <label style={{ display: 'block', fontSize: '10.5px', color: '#6b7280', fontWeight: 600 }}>Mes del sueldo</label>
                             <input type="date" value={liqFecha} onChange={(e) => setLiqFecha(e.target.value)}
+                              title="A qué mes pertenece el costo. Es la fecha que usa el EERR. El sueldo de noviembre es de noviembre aunque se pague en diciembre."
                               style={{ fontSize: '13px', padding: '4px 7px', border: '1px solid #e5e7eb', borderRadius: '5px' }} />
+                            <p style={{ margin: '2px 0 0', fontSize: '10px', color: '#9ca3af' }}>va al EERR</p>
+                          </div>
+                          <div>
+                            <label style={{ display: 'block', fontSize: '10.5px', color: '#6b7280', fontWeight: 600 }}>Cuándo sale la plata</label>
+                            <input type="date" value={liqFechaPago} onChange={(e) => setLiqFechaPago(e.target.value)}
+                              title="Cuándo sale de la cuenta. Es la fecha que usan los saldos de caja. Si es el mismo día que el del sueldo, no cambia nada."
+                              style={{ fontSize: '13px', padding: '4px 7px', border: '1px solid #e5e7eb', borderRadius: '5px' }} />
+                            <p style={{ margin: '2px 0 0', fontSize: '10px', color: '#9ca3af' }}>va a la caja</p>
                           </div>
                           <div>
                             <label style={{ display: 'block', fontSize: '10.5px', color: '#6b7280', fontWeight: 600 }}>De qué cuenta sale</label>
@@ -690,6 +715,12 @@ export default function PersonalManager({ resumen, empleados, anio, mes, quincen
                           </button>
                           <span style={{ fontSize: '10.5px', color: '#6b7280', maxWidth: '280px', lineHeight: 1.45 }}>
                             Se carga en Gastos como sueldo de {r.nombre}. Los adelantos ya descontados no se vuelven a cargar.
+                            {liqFechaPago !== liqFecha && (
+                              <span style={{ display: 'block', marginTop: '3px', color: '#1d4ed8' }}>
+                                El costo queda en {MESES_TXT[Number(liqFecha.slice(5, 7)) - 1] || '—'} y la plata sale de la
+                                cuenta el {liqFechaPago.slice(8, 10)}/{liqFechaPago.slice(5, 7)}.
+                              </span>
+                            )}
                           </span>
                         </div>
                       </td>
