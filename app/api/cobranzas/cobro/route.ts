@@ -102,9 +102,20 @@ export async function DELETE(req: NextRequest) {
   try {
     const body = await req.json();
     const id_cobro = body?.id_cobro;
+    // ── Borrar una cobranza que la app no registró ────────────────────────────────────
+    //
+    // Desde "Cobranzas del mes" —que es el espejo de Xubio— lo único que hay es el
+    // transaccionid: esa lista muestra TODAS las cobranzas, también las que alguien cargó a
+    // mano en Xubio y que nunca pasaron por la app. Pedido de Marcos (4-dic-2026): "en
+    // cobranzas dejame cambiar la fecha, o eliminar la cobranza esa".
+    //
+    // Es la misma operación y por eso vive acá y no en una ruta nueva: borrar un cobro tiene
+    // que hacer siempre las mismas dos cosas —sacarlo de Xubio y sacarlo de nuestra cuenta—
+    // y dos rutas que borran cobros son dos formas de olvidarse de una de las dos.
+    const tidPedido = Number(body?.transaccionid) || 0;
     const sinXubio = body?.sin_xubio === true;
     const motivo = String(body?.motivo || '').trim();
-    if (!id_cobro) return NextResponse.json({ error: 'Falta el cobro.' }, { status: 400 });
+    if (!id_cobro && !(tidPedido > 0)) return NextResponse.json({ error: 'Falta el cobro.' }, { status: 400 });
     // El motivo es obligatorio solo acá: un cobro anulado en los dos lados no deja
     // pregunta abierta, pero uno que sigue en Xubio y no está en nuestra cuenta sí, y
     // dentro de seis meses no se puede reconstruir de ningún otro lado.
@@ -113,11 +124,16 @@ export async function DELETE(req: NextRequest) {
     }
 
     const previos = await readSheet<CobroRegistrado>(HOJA_COBROS).catch(() => []);
-    const cobro = previos.find((c) => String(c.id_cobro) === String(id_cobro));
-    if (!cobro) return NextResponse.json({ error: 'No se encontró el cobro.' }, { status: 404 });
-    if (String(cobro.estado) === 'anulado') return NextResponse.json({ error: 'Ese cobro ya está anulado.' }, { status: 400 });
+    // Por id de cobro si vino, y si no por la transacción de Xubio. Lo segundo puede no
+    // encontrar nada y está bien: significa que la cobranza existe en Xubio pero nunca la
+    // registró la app, y entonces solo hay que borrarla de allá.
+    const cobro = id_cobro
+      ? previos.find((c) => String(c.id_cobro) === String(id_cobro))
+      : previos.find((c) => Number(c.transaccionid) === tidPedido && String(c.estado) !== 'anulado');
+    if (id_cobro && !cobro) return NextResponse.json({ error: 'No se encontró el cobro.' }, { status: 404 });
+    if (cobro && String(cobro.estado) === 'anulado') return NextResponse.json({ error: 'Ese cobro ya está anulado.' }, { status: 400 });
 
-    const tid = Number(cobro.transaccionid);
+    const tid = Number(cobro?.transaccionid) || tidPedido;
     if (sinXubio) {
       // Primero se saca de la cuenta y después se anula la fila. En ese orden, si algo
       // falla a la mitad queda un cobro que no se ve pero sigue vivo en el registro —que
@@ -130,7 +146,7 @@ export async function DELETE(req: NextRequest) {
           usuario: user.email,
         });
       }
-      await updateRow(HOJA_COBROS, 'id_cobro', String(id_cobro), { estado: 'anulado' });
+      if (cobro) await updateRow(HOJA_COBROS, 'id_cobro', String(cobro.id_cobro), { estado: 'anulado' });
       return NextResponse.json({
         ok: true, sinXubio: true,
         mensaje: tid > 0
@@ -143,7 +159,17 @@ export async function DELETE(req: NextRequest) {
       const r = await borrarCobranza(tid);
       if (!r.ok) return NextResponse.json({ error: `Xubio no pudo borrarlo: ${r.error}` }, { status: 502 });
     }
-    await updateRow(HOJA_COBROS, 'id_cobro', String(id_cobro), { estado: 'anulado' });
+    if (cobro) await updateRow(HOJA_COBROS, 'id_cobro', String(cobro.id_cobro), { estado: 'anulado' });
+    // Y se saca de esta lista. Borrarla en Xubio no alcanza: la caché local todavía la
+    // tiene y se reescribe recién a la noche, así que hasta entonces la pantalla seguiría
+    // mostrando —y sumando— una cobranza que ya no existe.
+    if (tid > 0) {
+      await guardarEdicion({
+        transaccionid: String(tid), oculta: true,
+        nota: `borrada de Xubio desde la app${motivo ? `: ${motivo}` : ''}`,
+        usuario: user.email,
+      }).catch(() => null);
+    }
     return NextResponse.json({ ok: true, mensaje: '✓ Cobro anulado, acá y en Xubio.' });
   } catch (err: any) {
     return NextResponse.json({ error: err.message || 'server_error' }, { status: 500 });

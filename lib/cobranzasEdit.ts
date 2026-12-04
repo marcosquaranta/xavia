@@ -26,12 +26,21 @@ import { asegurarHoja, asegurarColumnas, readSheet, updateRow, appendRowObj } fr
 // a la siguiente. Lo único que persiste es la decisión de no verla.
 
 export const HOJA_COBRANZAS_EDIT = 'XubioCobranzasEdit';
-export const HEADERS_COBRANZAS_EDIT = ['transaccionid', 'cliente', 'cuenta', 'importe', 'oculta', 'nota', 'comprobantes', 'usuario', 'fecha_edicion'];
+export const HEADERS_COBRANZAS_EDIT = ['transaccionid', 'cliente', 'cuenta', 'fecha', 'importe', 'oculta', 'nota', 'comprobantes', 'usuario', 'fecha_edicion'];
 
 export interface CobranzaEdit {
   transaccionid: string | number;
   cliente: string;
   cuenta: string;
+  // Vacío = se usa la de Xubio. Con una fecha (YYYY-MM-DD), pisa a la de Xubio.
+  //
+  // Es la corrección que más se nota: esta lista se arma por mes, así que una cobranza con
+  // la fecha mal cargada en Xubio aparece en el mes equivocado y no hay forma de encontrarla
+  // donde uno la busca. Corregirla acá la mueve al mes que le toca.
+  //
+  // Igual que el importe, no se pisa en silencio: se guarda la de Xubio aparte y la pantalla
+  // muestra las dos, porque contra Xubio es contra lo que se concilia.
+  fecha: string;
   // Vacío = se usa el de Xubio. Con un número, pisa al de Xubio.
   importe: number | string;
   // 'SI' = no se muestra más en la lista. No se borra nada de Xubio ni de la caché: la
@@ -72,24 +81,35 @@ export function indiceEdiciones(filas: CobranzaEdit[]): Map<string, CobranzaEdit
 // Un campo corregido pisa al de Xubio; uno vacío deja el original. Así se puede corregir
 // solo el cliente sin tener que repetir el medio de cobro, y borrar una corrección es
 // dejarla en blanco.
-export function aplicarEdicion<T extends { transaccionid?: string | number; cliente: string; cuenta: string; importe: number }>(
+export function aplicarEdicion<T extends { transaccionid?: string | number; cliente: string; cuenta: string; importe: number; fecha?: string }>(
   fila: T, ediciones: Map<string, CobranzaEdit>,
-): T & { editada: boolean; nota: string; oculta: boolean; importeXubio: number; comprobantes: string[] } {
+): T & { editada: boolean; nota: string; oculta: boolean; importeXubio: number; fechaXubio: string; comprobantes: string[] } {
   const e = ediciones.get(String(fila.transaccionid ?? '').trim());
-  if (!e) return { ...fila, editada: false, nota: '', oculta: false, importeXubio: fila.importe, comprobantes: [] };
+  if (!e) {
+    return {
+      ...fila, editada: false, nota: '', oculta: false,
+      importeXubio: fila.importe, fechaXubio: String(fila.fecha || ''), comprobantes: [],
+    };
+  }
   const cliente = String(e.cliente || '').trim();
   const cuenta = String(e.cuenta || '').trim();
+  // Solo una fecha con forma de fecha. Un texto suelto movería la cobranza a un mes que no
+  // existe y la haría desaparecer de todas las listas sin decir a dónde fue.
+  const fechaCorr = String(e.fecha || '').trim();
+  const hayFecha = /^\d{4}-\d{2}-\d{2}$/.test(fechaCorr);
   const imp = Number(e.importe);
   const hayImporte = String(e.importe ?? '').trim() !== '' && Number.isFinite(imp) && imp >= 0;
   return {
     ...fila,
     cliente: cliente || fila.cliente,
     cuenta: cuenta || fila.cuenta,
+    fecha: hayFecha ? fechaCorr : fila.fecha,
     importe: hayImporte ? imp : fila.importe,
     // El de Xubio se conserva aparte: es contra lo que se concilia, y hay que poder ver
     // cuánto decía antes de que alguien lo corrigiera.
     importeXubio: fila.importe,
-    editada: !!(cliente || cuenta || hayImporte),
+    fechaXubio: String(fila.fecha || ''),
+    editada: !!(cliente || cuenta || hayImporte || hayFecha),
     oculta: String(e.oculta || '').trim().toUpperCase() === 'SI',
     nota: String(e.nota || ''),
     comprobantes: comprobantesDeEdicion(e),
@@ -117,6 +137,7 @@ export async function guardarEdicion(p: {
   transaccionid: string;
   cliente?: string;
   cuenta?: string;
+  fecha?: string;
   importe?: number | string;
   oculta?: boolean;
   nota?: string;
@@ -124,7 +145,7 @@ export async function guardarEdicion(p: {
   usuario: string;
 }): Promise<void> {
   await asegurarHoja(HOJA_COBRANZAS_EDIT, HEADERS_COBRANZAS_EDIT);
-  await asegurarColumnas(HOJA_COBRANZAS_EDIT, ['importe', 'oculta', 'comprobantes']);
+  await asegurarColumnas(HOJA_COBRANZAS_EDIT, ['importe', 'oculta', 'comprobantes', 'fecha']);
   const id = String(p.transaccionid || '').trim();
   if (!id) throw new Error('Falta la transacción a corregir.');
 
@@ -137,6 +158,7 @@ export async function guardarEdicion(p: {
     transaccionid: id,
     cliente: p.cliente !== undefined ? String(p.cliente).trim() : String(previa?.cliente ?? ''),
     cuenta: p.cuenta !== undefined ? String(p.cuenta).trim() : String(previa?.cuenta ?? ''),
+    fecha: p.fecha !== undefined ? String(p.fecha).trim() : String(previa?.fecha ?? ''),
     // Vacío y no cero: cero es un importe válido y significa otra cosa que "no corregido".
     importe: p.importe !== undefined ? (hayImporte ? imp : '') : (previa?.importe ?? ''),
     oculta: p.oculta !== undefined ? (p.oculta ? 'SI' : '') : String(previa?.oculta ?? ''),

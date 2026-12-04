@@ -23,6 +23,9 @@ export interface CobranzaUI {
   nota?: string;
   oculta?: boolean;
   importeXubio?: number;
+  // La fecha que tiene Xubio, cuando acá se corrigió otra. Es contra Xubio que se concilia,
+  // así que la original no se puede perder de vista.
+  fechaXubio?: string;
   // Las facturas que este cobro paga. Pueden venir de la imputación a mano (cobranzasEdit)
   // o de haberse elegido al registrar el cobro desde la app (CobrosRegistrados).
   comprobantes?: string[];
@@ -106,6 +109,7 @@ export default function MovimientosCobranza({
   const [eCuenta, setECuenta] = useState('');
   const [eNota, setENota] = useState('');
   const [eImporte, setEImporte] = useState('');
+  const [eFecha, setEFecha] = useState('');
   const [guardando, setGuardando] = useState(false);
   const [errEdit, setErrEdit] = useState<string | null>(null);
   // Qué facturas se le están marcando a este cobro, y la lista para elegir.
@@ -137,6 +141,7 @@ export default function MovimientosCobranza({
     setEditando(String(c.transaccionid || ''));
     setECliente(c.cliente || ''); setECuenta(c.cuenta || ''); setENota(c.nota || '');
     setEImporte(String(Math.round(c.importe)));
+    setEFecha(String(c.fecha || '').slice(0, 10));
     setEComprobantes(c.comprobantes || []);
     setOpciones([]); setErrFact(null);
     setErrEdit(null);
@@ -171,6 +176,10 @@ export default function MovimientosCobranza({
         body: JSON.stringify({
           transaccionid: c.transaccionid, cliente: eCliente, cuenta: eCuenta, nota: eNota,
           comprobantes: eComprobantes,
+          // Igual que el importe: solo si cambió respecto de la de Xubio. Así corregir el
+          // cliente no congela la fecha, que si mañana se arregla en Xubio tiene que poder
+          // actualizarse sola.
+          fecha: eFecha && eFecha !== String(c.fechaXubio || c.fecha || '').slice(0, 10) ? eFecha : '',
           // Solo se manda si cambió: así una corrección de cliente no congela el importe,
           // que si mañana se corrige en Xubio tiene que poder actualizarse solo.
           importe: Math.round(Number(eImporte)) !== Math.round(c.importeXubio ?? c.importe) ? Number(eImporte) : '',
@@ -182,6 +191,39 @@ export default function MovimientosCobranza({
       router.refresh();
     } catch (e: any) {
       setErrEdit(e.message || 'No se pudo guardar');
+    }
+    setGuardando(false);
+  }
+
+  // ── Borrarla de verdad ─────────────────────────────────────────────────────────────
+  //
+  // Distinto de "Sacar de la lista", que solo deja de mostrarla. Esto la borra en Xubio, y
+  // por eso pregunta dos veces y pide el motivo: una cobranza borrada en Xubio no se puede
+  // deshacer desde acá, y si pagaba facturas esas vuelven a figurar impagas —que es lo
+  // correcto si el cobro no existió, y un desastre si existía.
+  async function eliminar(c: CobranzaUI) {
+    const detalle = `${c.cliente || 'sin cliente'} · ${fmtDia(c.fecha)} · ${fmt$(c.importe)}`;
+    if (!window.confirm(
+      `Se borra esta cobranza EN XUBIO: ${detalle}.\n\n`
+      + 'No se puede deshacer desde la app. Si pagaba facturas, esas vuelven a figurar impagas.\n\n'
+      + 'Si lo que querés es solo dejar de verla acá, cancelá y usá "Sacar de la lista".',
+    )) return;
+    const motivo = window.prompt('¿Por qué se borra? Queda anotado — es el único registro que va a quedar.', eNota || '');
+    if (motivo === null) return;
+    if (!motivo.trim()) { setErrEdit('Escribí por qué se borra.'); return; }
+
+    setGuardando(true); setErrEdit(null);
+    try {
+      const r = await fetch('/api/cobranzas/cobro', {
+        method: 'DELETE', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ transaccionid: c.transaccionid, motivo: motivo.trim() }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+      setEditando(null);
+      router.refresh();
+    } catch (e: any) {
+      setErrEdit(e.message || 'No se pudo borrar');
     }
     setGuardando(false);
   }
@@ -281,7 +323,14 @@ export default function MovimientosCobranza({
               <tbody>
                 {filtradas.flatMap((c, i) => [
                   <tr key={`${c.numero}-${i}`} style={{ borderTop: '1px solid #f3f4f6' }}>
-                    <td style={{ padding: '5px 8px', color: '#6b7280', whiteSpace: 'nowrap' }}>{fmtDia(c.fecha)}</td>
+                    <td style={{ padding: '5px 8px', color: '#6b7280', whiteSpace: 'nowrap' }}>
+                      {fmtDia(c.fecha)}
+                      {c.fechaXubio && c.fechaXubio.slice(0, 10) !== String(c.fecha || '').slice(0, 10) && (
+                        <span style={{ display: 'block', fontSize: '9.5px', color: '#b45309' }}>
+                          Xubio: {fmtDia(c.fechaXubio)}
+                        </span>
+                      )}
+                    </td>
                     <td style={{ padding: '5px 8px', fontWeight: 600 }}>
                       {c.cliente || <span style={{ color: '#b45309', fontWeight: 400 }}>sin cliente</span>}
                       {/* La marca importa: este panel es el espejo de Xubio, y un dato
@@ -325,9 +374,11 @@ export default function MovimientosCobranza({
                         <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '6px', padding: '9px 11px' }}>
                           <p style={{ margin: '0 0 7px', fontSize: '11px', color: '#92400e' }}>
                             Se corrige <strong>solo en la app</strong>: Xubio no se toca. Sirve para que esta pantalla se entienda
-                            cuando Xubio no manda el cliente o el medio de cobro quedó mal cargado allá.
-                            Si cambiás el importe, esta lista deja de cuadrar contra el extracto del banco: la fila queda marcada y
-                            abajo del número se muestra el de Xubio, para no perder contra qué se conciliaba.
+                            cuando Xubio no manda el cliente, o el medio de cobro o la fecha quedaron mal cargados allá.
+                            Corregir la fecha la mueve al mes que le toca, que es donde uno la busca.
+                            Si cambiás el importe o la fecha, esta lista deja de cuadrar contra el extracto del banco: la fila queda
+                            marcada y se muestra al lado lo que dice Xubio, para no perder contra qué se conciliaba.
+                            Lo único que sí toca Xubio es <strong>Eliminar de Xubio</strong>, y avisa antes.
                           </p>
                           <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'flex-end' }}>
                             <div>
@@ -339,6 +390,12 @@ export default function MovimientosCobranza({
                               <label style={{ display: 'block', fontSize: '10px', color: '#6b7280', fontWeight: 600 }}>MEDIO DE COBRO</label>
                               <input list="cuentas-app" value={eCuenta} onChange={(e) => setECuenta(e.target.value)} disabled={guardando}
                                 style={{ fontSize: '12.5px', padding: '5px 7px', border: '1px solid #d1d5db', borderRadius: '5px', minWidth: '150px' }} />
+                            </div>
+                            <div>
+                              <label style={{ display: 'block', fontSize: '10px', color: '#6b7280', fontWeight: 600 }}>FECHA</label>
+                              <input type="date" value={eFecha} onChange={(e) => setEFecha(e.target.value)} disabled={guardando}
+                                title="Si en Xubio quedó con la fecha mal, esta lista la muestra en el mes equivocado. Corregila acá y se mueve al mes que le toca. En Xubio no se toca."
+                                style={{ fontSize: '12.5px', padding: '5px 7px', border: '1px solid #d1d5db', borderRadius: '5px' }} />
                             </div>
                             <div>
                               <label style={{ display: 'block', fontSize: '10px', color: '#6b7280', fontWeight: 600 }}>IMPORTE</label>
@@ -362,6 +419,11 @@ export default function MovimientosCobranza({
                               title="La saca de esta lista. No se borra de Xubio."
                               style={{ fontSize: '12px', padding: '6px 10px', background: 'white', color: '#991b1b', border: '1px solid #fecaca', borderRadius: '5px', cursor: 'pointer', fontWeight: 600 }}>
                               Sacar de la lista
+                            </button>
+                            <button type="button" onClick={() => eliminar(c)} disabled={guardando}
+                              title="La borra en Xubio. No se puede deshacer desde la app."
+                              style={{ fontSize: '12px', padding: '6px 10px', background: '#991b1b', color: 'white', border: 'none', borderRadius: '5px', cursor: 'pointer', fontWeight: 700 }}>
+                              Eliminar de Xubio
                             </button>
                           </div>
                           {/* ── Qué facturas paga este cobro ────────────────────────── */}
