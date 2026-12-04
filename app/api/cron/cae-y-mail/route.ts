@@ -16,10 +16,24 @@ export const maxDuration = 300;
 
 // ══ Las 8 de la mañana: sacar el CAE y mandarle la factura al cliente ════════════════
 //
-// Corre a las 11:15 UTC, que son las 8:15 de Argentina todo el año (acá no hay horario de
-// verano), quince minutos después de la pasada que emite las facturas diferidas
-// (api/cron/facturar-diferidos). Ese orden importa: esto es la red de seguridad, así que
-// tiene que correr DESPUÉS de lo que emite, no antes ni al mismo tiempo.
+// Corre a las 15 UTC, que son las 12 del mediodía de Argentina todo el año (acá no hay
+// horario de verano). Se movió de las 8:15 al mediodía el 4-dic-2026, a pedido de Marcos:
+// "mejor mandámelo a las 12 cuando terminás de mandar todas las facturas del día".
+//
+// Tiene sentido: a las 8:15 el día recién empezaba. Al mediodía ya salieron las diferidas
+// de las 8 y las que fue facturando el reparto durante la mañana, así que el barrido
+// encuentra todo junto y el aviso es uno solo en vez de la foto de un rato.
+//
+// Lo que cuesta: una falla en la pasada de las 8 ahora se reintenta al mediodía y no a los
+// quince minutos. No queda a ciegas igual — facturar-diferidos manda su propio aviso a las
+// 8 diciendo qué salió y qué no.
+//
+// Lo que NO alcanza a ver: lo que emite el cierre de las 14. Si algo de esa tanda queda sin
+// CAE, lo arregla y lo informa la corrida del día siguiente.
+//
+// Y arrastró a `cae-pendientes`, que ahora corre a las 12:30. Ese aviso dice qué sigue sin
+// CAE, así que tiene que correr DESPUÉS de esto: desde las 9 habría avisado todas las
+// mañanas de comprobantes que este barrido iba a destrabar tres horas más tarde.
 //
 // Lo que NO es: la forma de diferir un comprobante. Eso se intentó —emitir sin CAE y
 // autorizarlo acá a la mañana— y no se puede: Xubio asigna el número al crear el
@@ -207,13 +221,28 @@ export async function GET(req: NextRequest) {
         if (p.esNC) await updateRow(HOJA_NOTAS, 'numero_nc', p.numero, { cae: cae.cae, mail_enviado: llegoA }).catch(() => false);
         else await registrarEmitidas([{ cliente: p.cliente, numero: p.numero, cae: cae.cae, fechaVenta: p.fecha, mailEnviado: llegoA }]);
       }
-      hechos.push({ numero: p.numero, esNC: p.esNC, cliente: p.cliente, cae: cae.cae, mail: mail.ok ? destino : null, errorMail: mail.ok ? null : mail.error });
+      hechos.push({ numero: p.numero, esNC: p.esNC, cliente: p.cliente, fecha: p.fecha, importe: p.importe, cae: cae.cae, mail: mail.ok ? destino : null, errorMail: mail.ok ? null : mail.error });
     }
 
     // Un aviso solo si hubo algo. Lo que importa de este mail no es que anduvo: es la lista
     // de lo que NO se pudo autorizar, que es lo único que necesita una persona.
     if ((hechos.length || errores.length) && process.env.RESEND_API_KEY) {
       const para = destinatariosDe('email_cuentas_por_cobrar', config as any);
+      // ── Las últimas 24 horas arriba ───────────────────────────────────────────────
+      //
+      // El barrido mira diez días hacia atrás, pero el aviso es diario y lo que se quiere
+      // ver es lo del día. Pedido de Marcos (4-dic-2026): "que contenga solo lo de las
+      // últimas 24hs".
+      //
+      // Un comprobante trae la fecha sin hora, así que "las últimas 24 horas" son ayer y
+      // hoy. Lo más viejo no se esconde —son comprobantes que de verdad salieron a un
+      // cliente y callarlos sería peor que la lista larga— pero va en una sola línea abajo
+      // en vez de mezclado con lo del día.
+      const ayer = new Date(Date.parse(`${hoy}T12:00:00Z`) - 86400000).toISOString().slice(0, 10);
+      const delDia = hechos.filter((h) => String(h.fecha || '') >= ayer);
+      const viejos = hechos.filter((h) => String(h.fecha || '') < ayer);
+      const fmtDia = (f: string) => { const [, m, d] = String(f || '').split('-'); return d ? `${d}/${m}` : (f || '—'); };
+      const fmt$ = (n: number) => '$' + Math.round(Number(n) || 0).toLocaleString('es-AR');
       await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
@@ -221,18 +250,25 @@ export async function GET(req: NextRequest) {
           from: 'Xavia App <ventas@xavia.com.ar>',
           to: para,
           subject: errores.length
-            ? `Comprobantes: ${hechos.length} autorizados y ${errores.length} con problema`
-            : `Comprobantes: ${hechos.length} autorizados y enviados`,
+            ? `Comprobantes: ${delDia.length} autorizados y ${errores.length} con problema`
+            : `Comprobantes: ${delDia.length} autorizados y enviados`,
           html: `<div style="font-family:system-ui,Arial,sans-serif;color:#111;max-width:620px">
-            <h2 style="margin:0 0 10px;font-size:18px">CAE y envío de comprobantes — ${hoy}</h2>
+            <h2 style="margin:0 0 2px;font-size:18px">CAE y envío de comprobantes — ${hoy}</h2>
+            <p style="margin:0 0 12px;font-size:11.5px;color:#9ca3af">
+              Las de ayer y hoy. La fecha de cada línea es la del comprobante, no la del envío.
+            </p>
             ${errores.length ? `<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:12px 14px;margin-bottom:14px">
               <div style="font-size:14px;font-weight:800;color:#b91c1c;margin-bottom:6px">${errores.length} para mirar</div>
               <ul style="margin:0;padding-left:18px;font-size:12.5px;color:#7f1d1d;line-height:1.6">${errores.map((e) => `<li>${e}</li>`).join('')}</ul>
             </div>` : ''}
-            ${hechos.length ? `<p style="margin:0 0 6px;font-size:13px;color:#374151">Autorizadas y enviadas:</p>
+            ${delDia.length ? `<p style="margin:0 0 6px;font-size:13px;color:#374151">Autorizadas y enviadas:</p>
             <ul style="margin:0;padding-left:18px;font-size:12.5px;color:#374151;line-height:1.6">
-              ${hechos.map((h) => `<li>${h.esNC ? '<strong>NC</strong> ' : ''}${h.numero} — ${h.cliente}${h.mail ? ` → ${h.mail}` : ' <span style="color:#b45309">(sin mail)</span>'}</li>`).join('')}
-            </ul>` : '<p style="margin:0;font-size:13px;color:#6b7280">No se autorizó ninguna.</p>'}
+              ${delDia.map((h) => `<li><strong style="color:#111">${fmtDia(h.fecha)}</strong> · ${h.esNC ? '<strong>NC</strong> ' : ''}${h.numero} — ${h.cliente} · ${fmt$(h.importe)}${h.mail ? ` → ${h.mail}` : ' <span style="color:#b45309">(sin mail)</span>'}</li>`).join('')}
+            </ul>` : '<p style="margin:0;font-size:13px;color:#6b7280">No quedó nada pendiente de ayer ni de hoy.</p>'}
+            ${viejos.length ? `<p style="margin:12px 0 0;font-size:11.5px;color:#9ca3af;line-height:1.55">
+              Además se destrabaron ${viejos.length} de días anteriores, que estaban sin autorizar o sin enviar:
+              ${viejos.map((h) => `${fmtDia(h.fecha)} ${h.numero}`).join(' · ')}.
+            </p>` : ''}
           </div>`,
         }),
       }).catch((e) => console.error('[cron/cae-y-mail] no se pudo avisar:', e));
