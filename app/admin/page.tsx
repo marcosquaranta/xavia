@@ -7,13 +7,21 @@ export default async function AdminPage() {
   const user = await getCurrentUser();
   if (!user) redirect('/login');
   if (user.rol !== 'admin') redirect('/panel');
+  // ── Qué NO está en este menú, y por qué ───────────────────────────────────────────
+  //
+  // Marcos sacó tres botones de acá (4-dic-2026). Las páginas siguen existiendo, no se
+  // borraron: lo que se saca es el acceso desde el menú, que es una lista para mirar todos
+  // los días y no un índice de todo lo que hay.
+  //
+  //  · /admin/lotes-duplicados — se usa cuando hay dos filas con el mismo número de lote,
+  //    que es una vez cada muchos meses. Se entra por la URL.
+  //  · /admin/pedidos-fijos — se entra desde el link del mail del cierre de las 14, que es
+  //    cuando hace falta mirarlo. El mail sigue linkeando ahí.
+  //  · /admin/semillas — su contenido se mudó a Artículos de stock, que es donde se busca.
   const secciones = [
     { href: '/admin/naves', titulo: 'Naves y mesadas', desc: 'Configurar capacidades y ubicaciones' },
-    { href: '/admin/lotes-duplicados', titulo: 'Lotes con el mismo número', desc: 'Dos filas con el mismo número de lote: el lote no se puede operar hasta separarlas' },
-    { href: '/admin/semillas', titulo: 'Semillas', desc: 'Stock de semillas y batches' },
     { href: '/admin/usuarios', titulo: 'Usuarios', desc: 'Gestionar accesos y roles' },
     { href: '/admin/clientes-venta', titulo: 'Clientes', desc: 'Facturación, precios y Xubio' },
-    { href: '/admin/pedidos-fijos', titulo: 'Pedidos fijos', desc: 'Pedidos recurrentes por día de la semana' },
     { href: '/admin/personal', titulo: 'Control de personal', desc: 'Horas, tardanzas y sueldo por mes (CrossChex)' },
     { href: '/admin/articulos-venta', titulo: 'Artículos de venta', desc: 'Dar de alta lo que se vende y su nombre en Xubio' },
     { href: '/admin/articulos', titulo: 'Artículos de stock', desc: 'Categorías, unidades y fórmula de uso teórico' },
