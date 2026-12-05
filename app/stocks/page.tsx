@@ -107,6 +107,17 @@ export default async function StocksPage() {
         <h1 className="page-title">Stocks</h1>
         <p className="page-subtitle">Control de insumos · carga mensual · informe comparativo</p>
 
+        {/* El recuento se hace caminando el galpón, no sentado: la tabla de abajo es una
+            planilla y en el celular no se puede. Esta es la misma carga, de a un artículo. */}
+        <a href="/stocks/conteo"
+          style={{
+            display: 'block', textAlign: 'center', textDecoration: 'none',
+            fontSize: '14px', fontWeight: 700, padding: '12px', borderRadius: '9px',
+            background: '#166534', color: 'white', margin: '0 0 14px',
+          }}>
+          📱 Contar el stock desde el celular
+        </a>
+
         {/* El descarte de cámara no tiene nada que ver con los insumos de esta pantalla,
             pero "Stocks" es el primer lugar donde uno lo busca. Va arriba, los cuatro
             cultivos juntos, para no tener que entrar al detalle de cada uno. */}
