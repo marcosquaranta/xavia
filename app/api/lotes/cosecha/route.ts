@@ -4,6 +4,7 @@ import { appendRow, appendRowObj, readSheet, updateRow } from '@/lib/sheets';
 import { calcularDesvioCosecha, codigoCultivo } from '@/lib/lotes';
 import { equivalenciaDeCajones } from '@/lib/cosechaCajones';
 import { proximoIdMovimiento } from '@/lib/movimientos';
+import { avisarPesoLechuga } from '@/lib/avisoPesoLechuga';
 import { generarIdDivision, completarIdEnTrasplante } from '@/lib/loteId';
 import type { Lote, Movimiento } from '@/lib/types';
 
@@ -14,6 +15,12 @@ function diasEntre(desde: string, hasta: string): number {
     return Math.max(0, Math.round((d2.getTime() - d1.getTime()) / 86400000));
   } catch { return 0; }
 }
+
+// Esta ruta escribe lotes y movimientos y ahora, al final, manda el aviso de peso fuera de
+// rango. Con el tope por defecto de 15 s una cosecha con varias escrituras más un mail puede
+// quedar cortada a mitad de camino: lo mismo que le pasó a la nota de crédito en
+// /api/ventas/guardar, que se emitía y se quedaba sin CAE.
+export const maxDuration = 60;
 
 export async function POST(req: NextRequest) {
   const user = await getCurrentUser();
@@ -124,6 +131,17 @@ export async function POST(req: NextRequest) {
         + eq.kgTotales;
     }
 
+    // El pesaje testigo de esta cosecha, en gramos por planta. En modo 'planta' viene en
+    // peso_muestra_gr y en modo 'paquete' en peso_muestra_paquete_gr; en cajones no hay
+    // pesaje y no hay nada que controlar. Si queda fuera de la banda de lechuga sale el
+    // aviso (ver lib/avisoPesoLechuga.ts), pero NUNCA puede frenar la carga: la cosecha ya
+    // pasó, y perderla porque el mail falló sería mucho peor que no avisar.
+    const gramosTestigo = Number(peso_muestra_gr) || Number(peso_muestra_paquete_gr) || 0;
+    const avisarPeso = (unidadesCosechadas: number) => avisarPesoLechuga({
+      id_lote, variedad: String(lote.variedad || ''), fecha: String(fecha || ''),
+      gramos: gramosTestigo, unidades: unidadesCosechadas, usuario: user.email || '',
+    }).catch(() => undefined);
+
     const { desvio, nivel } = calcularDesvioCosecha(plantasUsadas, plantasEst);
     const pesoMuestra = modoFinal === 'paquete'
       ? (Number(peso_muestra_paquete_gr) || 0) / 1000
@@ -232,6 +250,7 @@ export async function POST(req: NextRequest) {
         `Cosecha parcial de ${id_lote}: ${unidades} ${es_por_paquete ? 'paquetes' : 'plantas'} (quedan ${plantasQuedan})`,
       ]);
 
+      await avisarPeso(unidades);
       return NextResponse.json({ ok: true, parcial: true, id_hijo: idHijo, plantas_quedan: plantasQuedan });
     }
 
@@ -279,6 +298,7 @@ export async function POST(req: NextRequest) {
         : `Cosecha ${plantas_cosechadas} plantas`,
     ]);
 
+    await avisarPeso(unidades);
     return NextResponse.json({ ok: true });
 
   } catch (err: any) {

@@ -131,6 +131,16 @@ export const AVISOS: AvisoConfigurable[] = [
     porDefecto: ['marcos.quaranta@gmail.com'],
   },
   {
+    // Le llega a los cuatro por pedido de Marcos: el peso de la planta lo deciden la
+    // producción (cuándo se cosecha) y la venta (qué acepta el cliente), así que no hay un
+    // solo responsable. El default lleva las direcciones que ya estaban en el repo; las de
+    // Franco y Marcelo se cargan desde Admin → Avisos por mail, como el resto.
+    clave: 'email_peso_lechuga',
+    titulo: 'Lechuga fuera de rango de peso (todos)',
+    descripcion: 'En el momento de cargar la cosecha. Cuando el pesaje testigo de una lechuga queda por debajo de 200 g (salió chica) o por encima de 270 g (salió pasada), con el lote, la fecha y quién lo cargó. Al día siguiente ya no sirve: las plantas estarían entregadas.',
+    porDefecto: ['marcos.quaranta@gmail.com', 'juanpablosoroeta@gmail.com'],
+  },
+  {
     clave: 'email_cobro_automatico',
     titulo: 'Cobros que se registran solos',
     descripcion: 'En el momento en que pasa. Cuando llega un aviso de pago y las facturas que nombra suman exactamente lo que declara, la app registra la cobranza en Xubio sola y avisa al instante, con el detalle y el link para anularla.',

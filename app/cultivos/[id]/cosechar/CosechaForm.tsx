@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import type { Lote, Variedad } from '@/lib/types';
 import NumberInput from '@/components/NumberInput';
 import { equivalenciaDeCajones, kgPorCajonDe } from '@/lib/cosechaCajones';
+import { pesoLechugaFueraDeRango, PESO_LECHUGA_MIN_GR, PESO_LECHUGA_MAX_GR } from '@/lib/pesoLechuga';
 const HOY = new Date().toISOString().split('T')[0];
 
 export default function CosechaForm({ lote, variedad, esPorPaquete, usuario }: { lote: Lote; variedad: Variedad; esPorPaquete: boolean; usuario: string }) {
@@ -56,6 +57,11 @@ export default function CosechaForm({ lote, variedad, esPorPaquete, usuario }: {
   // planta sirve igual para convertir los cajones. Sin esto, la conversión en lechuga
   // usaría el peso de referencia del cultivo teniendo el de hoy a mano.
   const pesoTestigoGr = esPorPaquete ? pesoPaqGr : pesoGr;
+  // El mismo control que despues dispara el mail, mostrado aca mientras se carga: si el
+  // numero esta mal tipeado se corrige ahora, y si es real el que cosecho se entera antes
+  // que por un mail. Una sola fuente para los dos limites (lib/avisoPesoLechuga.ts).
+  const pesoFuera = pesoLechugaFueraDeRango(lote.variedad, pesoTestigoGr);
+
   const eqCajones = useMemo(
     () => equivalenciaDeCajones({ variedad: lote.variedad, cajones, kgPorCajon, pesoPaqueteGr: pesoTestigoGr }),
     [lote.variedad, cajones, kgPorCajon, pesoTestigoGr],
@@ -154,6 +160,7 @@ export default function CosechaForm({ lote, variedad, esPorPaquete, usuario }: {
             <div><label style={{ color: '#dc2626' }}>Pesaje testigo — peso del paquete en gramos *</label><NumberInput value={pesoGr} onChange={setPesoGr} min={0} required disabled={loading} placeholder="Ej: 82" /></div>
           </div>
           <p style={{ margin: '6px 0 0', fontSize: '11px', color: '#6b7280' }}>En lechuga, el paquete es 1 planta — pesá el paquete directamente, no se multiplica por nada.</p>
+          {pesoFuera && <AvisoPeso estado={pesoFuera} gramos={pesoTestigoGr} />}
           {(plantas > 0 || cajones > 0) && (
             <div style={{ marginTop: '12px', padding: '10px 12px', background: '#f9fafb', borderRadius: '6px', fontSize: '12px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: '#6b7280' }}>Plantas estimadas</span><span>{plantasEst}</span></div>
@@ -250,6 +257,7 @@ export default function CosechaForm({ lote, variedad, esPorPaquete, usuario }: {
             </div>
           </div>
           <p style={{ margin: '6px 0 0', fontSize: '11px', color: '#6b7280' }}>Pesá el paquete armado directamente en la balanza — es el peso final, no se multiplica por la cantidad de plantas por paquete.</p>
+          {pesoFuera && <AvisoPeso estado={pesoFuera} gramos={pesoTestigoGr} />}
 
           {/* ── Cajones ───────────────────────────────────────────────────────────────
               Van en la misma tanda que los paquetes, no en una carga aparte: es la misma
@@ -335,5 +343,27 @@ export default function CosechaForm({ lote, variedad, esPorPaquete, usuario }: {
         <button type="button" className="btn secondary" onClick={() => router.push('/cultivos')} disabled={loading}>Cancelar</button>
       </div>
     </form>
+  );
+}
+
+// El cartel de peso fuera de rango. Avisa, no frena: la planta ya está cosechada, y una
+// pantalla que no deja cargar lo que de verdad pasó termina en datos inventados para poder
+// seguir. El mail sale igual al guardar (lib/avisoPesoLechuga.ts).
+function AvisoPeso({ estado, gramos }: { estado: 'chica' | 'pasada'; gramos: number }) {
+  const chica = estado === 'chica';
+  return (
+    <div style={{
+      marginTop: '8px', padding: '9px 11px', borderRadius: '7px',
+      background: chica ? '#fffbeb' : '#fef2f2',
+      border: `1px solid ${chica ? '#fde68a' : '#fecaca'}`,
+    }}>
+      <p style={{ margin: 0, fontSize: '12.5px', fontWeight: 700, color: chica ? '#b45309' : '#991b1b' }}>
+        {chica ? `Lechuga chica: ${gramos} g` : `Lechuga pasada: ${gramos} g`}
+      </p>
+      <p style={{ margin: '2px 0 0', fontSize: '11.5px', color: '#6b7280', lineHeight: 1.5 }}>
+        El rango es {PESO_LECHUGA_MIN_GR} a {PESO_LECHUGA_MAX_GR} g por planta. Se puede guardar igual,
+        pero al confirmar les llega un mail a todos.
+      </p>
+    </div>
   );
 }
