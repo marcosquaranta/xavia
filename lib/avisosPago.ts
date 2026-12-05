@@ -26,7 +26,18 @@ const CLAVES_TOTAL = [
   'neto a pagar', 'total a pagar', 'importe a pagar', 'neto', 'total pagado',
   'importe transferido', 'monto transferido', 'total', 'importe',
 ];
-const CLAVES_RETENCION = ['retencion', 'retención', 'iibb', 'ingresos brutos', 'ganancias', 'sufrida'];
+// Las retenciones. Hay que reconocerlas por dos razones opuestas: para NO confundirlas con
+// el neto, y para SUMARLAS —el total de la orden de pago es el neto más las retenciones, y
+// así es como se arma la cobranza en Xubio (ver lib/cobros.ts: totalCobranza = importe +
+// retencion).
+//
+// 'ret.' a secas está porque las órdenes de pago las rotulan así y nada más: "RET. GANANCIAS",
+// "RET. SUSS". `iva` suelto NO está: aparece dentro de "privada" y de "deriva", y una palabra
+// que matchea de casualidad hace descartar el número correcto.
+const CLAVES_RETENCION = [
+  'retencion', 'retención', 'retenc', 'ret.', 'ret ',
+  'iibb', 'ingresos brutos', 'ganancias', 'suss', 'sicore', 'percepcion', 'sufrida',
+];
 
 const sinAcentos = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
@@ -57,17 +68,37 @@ export function importeDeTexto(t: string): number | null {
 // Números de comprobante en cualquiera de las formas en que se escriben: A-0002-00000849,
 // A 00002 00000849, 0002-00000849. Se normalizan todos a la forma larga con letra, que es
 // como los devuelve Xubio, para que después matcheen contra las facturas del cliente.
-export function comprobantesDeTexto(texto: string): string[] {
+// El número del propio aviso no es una factura nuestra. Una orden de pago arranca con
+// "ORDEN DE PAGO 00001-01115235", que tiene exactamente la forma de un comprobante y entraba
+// a la lista como si fuera una factura a cancelar. No rompe nada —no matchea con ninguna
+// factura del cliente— pero ensucia la pantalla justo donde hay que decidir si el aviso
+// cancela lo que dice que cancela.
+const ROTULOS_PROPIOS = ['orden de pago', 'ordenes de pago', 'op n', 'recibo', 'nro. orden', 'numero de orden', 'n° orden'];
+
+// Una pasada sola por el texto: las facturas que el aviso cancela, y aparte los números
+// que son del propio aviso. Los segundos también hay que devolverlos —no solo saltearlos—
+// porque el buscador de importes tiene que sacarlos de la búsqueda: "ORDEN DE PAGO
+// 00001-01115235" leído como plata es 1.115.235, que es el número MÁS GRANDE del aviso,
+// exactamente el que se elige cuando ninguna palabra clave gana.
+export function numerosDeComprobanteDeTexto(texto: string): { comprobantes: string[]; propios: string[] } {
   const out = new Set<string>();
+  const propios = new Set<string>();
+  const plano = sinAcentos(texto);
   const re = /\b([ABCEM])?[\s-]?(\d{4,5})[\s-](\d{6,8})\b/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(texto)) !== null) {
+    const antes = plano.slice(Math.max(0, m.index - 40), m.index);
+    if (ROTULOS_PROPIOS.some((k) => antes.includes(sinAcentos(k)))) { propios.add(m[0]); continue; }
     const letra = (m[1] || 'A').toUpperCase();
     const pv = m[2].padStart(5, '0');
     const nro = m[3].padStart(8, '0');
     out.add(`${letra}-${pv}-${nro}`);
   }
-  return [...out];
+  return { comprobantes: [...out], propios: [...propios] };
+}
+
+export function comprobantesDeTexto(texto: string): string[] {
+  return numerosDeComprobanteDeTexto(texto).comprobantes;
 }
 
 function fechaDeTexto(texto: string): string | null {
@@ -143,7 +174,7 @@ function importesConContexto(texto: string): { valor: number; contexto: string; 
 
 export function parsearAvisoPago(texto: string): AvisoPago {
   const t = String(texto || '');
-  const comprobantes = comprobantesDeTexto(t);
+  const { comprobantes, propios } = numerosDeComprobanteDeTexto(t);
 
   // Los números de comprobante tienen forma de importe si se los mira de reojo. Se saca de
   // la búsqueda de importes cualquier número que sea parte de un comprobante detectado.
@@ -154,26 +185,62 @@ export function parsearAvisoPago(texto: string): AvisoPago {
   }
   // Los CUIT también: 30-71840929-9 no es un importe.
   limpio = limpio.replace(/\b\d{2}-?\d{8}-?\d\b/g, ' ');
+  // Y el número del propio aviso, por el mismo motivo. Se saca por el texto exacto que se
+  // encontró, sin armar una expresión regular con el rótulo: una regex construida a partir de
+  // texto ajeno es una forma silenciosa de romperse con el primer aviso que traiga un
+  // paréntesis.
+  for (const p of propios) limpio = limpio.split(p).join(' ');
 
   const candidatos = importesConContexto(limpio);
   const importesEncontrados = [...new Set(candidatos.map(c => c.valor))].sort((a, b) => b - a);
 
   const esRetencion = (ctx: string) => CLAVES_RETENCION.some(k => ctx.includes(sinAcentos(k)));
-  const retencionC = candidatos.find(c => esRetencion(c.contexto));
+  // ── TODAS las retenciones, sumadas ──────────────────────────────────────────────
+  //
+  // Antes se tomaba la primera y nada mas. Una orden de pago de Rosental discrimina dos
+  // —"RET. GANANCIAS 8.476" y "RET. SUSS 6.478"— y quedarse con una sola deja la cobranza
+  // $6.478 corta: en Xubio la cobranza se arma como importe + retencion (ver lib/cobros.ts),
+  // asi que una retencion que falta es una factura que queda sin cancelar del todo.
+  const retenciones = candidatos.filter(c => esRetencion(c.contexto));
+  const retencion = retenciones.reduce((a, c) => a + c.valor, 0);
+  const sinRetencion = candidatos.filter(c => !esRetencion(c.contexto));
 
   // El importe pagado: primero el que esté pegado a una palabra de "neto/total a pagar"
   // (sin ser una retención), y si ninguno lo está, el más grande que no sea retención. El
   // más grande funciona porque el neto de una orden de pago es casi siempre el número
   // mayor del aviso; por eso igual se devuelven todos, para poder corregir.
   let elegido: number | null = null;
-  for (const clave of CLAVES_TOTAL) {
+
+  // ── El neto, deducido de la forma de la orden de pago ──────────────────────────────
+  //
+  // Una orden de pago dice tres cosas: el total de las facturas que aplica, las retenciones,
+  // y el valor con el que paga la diferencia (una transferencia, un cheque, un e-cheq).
+  //
+  //   FACTURA 00002-00001007   358.420      TOTAL      715.819
+  //   FACTURA 00002-00001018   357.399      RET. GAN.    8.476
+  //                                         RET. SUSS    6.478
+  //                                         E-CHEQ     700.865
+  //
+  // Lo que hay que registrar es 700.865 con 14.954 de retencion, no 715.819: el total ya
+  // incluye las retenciones, y en Xubio la cobranza se arma sumandolas de nuevo (importe +
+  // retencion), asi que tomar el total las cuenta dos veces.
+  //
+  // La palabra clave no alcanza para distinguirlos —el total esta rotulado "TOTAL", que es
+  // justo la primera clave de la lista— pero la ARITMETICA si: si hay dos importes y uno es
+  // el otro menos las retenciones, el chico es el neto y el grande es el total. Eso no
+  // depende de como rotule el cliente su planilla.
+  if (retencion > 0) {
+    const neto = sinRetencion.find((c) => sinRetencion.some((t) => Math.abs(t.valor - (c.valor + retencion)) < 1));
+    if (neto) elegido = neto.valor;
+  }
+
+  if (elegido === null) for (const clave of CLAVES_TOTAL) {
     const k = sinAcentos(clave);
     const hit = candidatos.find(c => c.contexto.includes(k) && !esRetencion(c.contexto));
     if (hit) { elegido = hit.valor; break; }
   }
   if (elegido === null) {
-    const sinRet = candidatos.filter(c => !esRetencion(c.contexto));
-    elegido = sinRet.length ? Math.max(...sinRet.map(c => c.valor)) : null;
+    elegido = sinRetencion.length ? Math.max(...sinRetencion.map(c => c.valor)) : null;
   }
 
   return {
@@ -181,6 +248,6 @@ export function parsearAvisoPago(texto: string): AvisoPago {
     fecha: fechaDeTexto(t),
     comprobantes,
     importesEncontrados,
-    retencion: retencionC ? retencionC.valor : null,
+    retencion: retencion > 0 ? retencion : null,
   };
 }

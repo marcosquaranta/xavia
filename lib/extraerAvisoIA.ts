@@ -166,6 +166,35 @@ Sobre cuentaDestino: es la cuenta de XAVIA donde entra la plata, la del que COBR
 - Si el aviso nombra un solo banco y no queda claro si es el que paga o el que cobra, poné null. Una cuenta de destino equivocada manda la plata a la cuenta contable incorrecta.
 - Si es un pago con cheque o en efectivo y no hay cuenta, poné null.
 
+ORDENES DE PAGO DE SUPERMERCADOS Y DISTRIBUIDORAS (Rosental, Dar, La Gallega y parecidas):
+Son el formato mas comun y el que mas facil se lee mal, porque muestran TRES numeros grandes y
+solo uno es el que hay que registrar:
+
+  ORDEN DE PAGO 00001-01115235      02/12/2026
+  FACTURA 00002-00001007   358.420
+  FACTURA 00002-00001018   357.399
+                 TOTAL     715.819     <- el total de las facturas, YA INCLUYE las retenciones
+  RET. GANANCIAS             8.476
+  RET. SUSS                  6.478
+  E-CHEQ                   700.865     <- esto es lo que de verdad se paga: ese es el "importe"
+
+- "importe" es el NETO: el valor con el que paga (la transferencia, el cheque, el e-cheq), NO
+  el total de las facturas. El total menos las retenciones da el neto: si te cierra esa cuenta,
+  ya sabes cual es cual.
+- "retencion" es la SUMA de TODAS las retenciones que discrimine, no la primera. En el ejemplo
+  son 8.476 + 6.478 = 14.954. Una retencion que falta deja la factura sin cancelar del todo.
+- El numero de la ORDEN DE PAGO (00001-01115235 arriba) NO es una factura nuestra: no lo pongas
+  en "comprobantes". Ahi van solo las facturas que el aviso aplica.
+- La fecha es la de la ORDEN DE PAGO, no el vencimiento del cheque ni la fecha de las facturas.
+
+PAGOS CON CHEQUE O E-CHEQ:
+- Una orden de pago emitida con un e-cheq es un aviso de pago real: va "acreditado", aunque el
+  cheque venza mas adelante. No lo marques "pendiente" solo porque el vencimiento es futuro —
+  eso es para los pagos que el aviso mismo dice que todavia no se hicieron.
+- Pero deci en el "comentario" con que se paga y cuando vence ("e-cheq Santander, vto
+  02/01/2027"). Quien confirma el cobro necesita saber que la plata todavia no esta en la
+  cuenta, y es el unico lugar donde ese dato queda.
+
 El ASUNTO del correo suele traer el nombre del cliente, sobre todo cuando el cuerpo está vacío y toda la información está en una imagen adjunta. Usalo para identificar al pagador.
 
 Sobre el cliente: al final te paso nuestra lista de clientes, con el nombre que usamos, la razón social con la que factura, su alias y sus sucursales. El nombre que aparece en un aviso de pago suele ser la razón social o el nombre de una sucursal, no el que usamos nosotros. Elegí el id que corresponda al pagador.
