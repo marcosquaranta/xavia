@@ -34,6 +34,14 @@ const escribirCola = (c: Record<string, any>) => {
 };
 
 const fmtDia = (iso: string) => { const [, m, d] = String(iso || '').split('-'); return d ? `${d}/${m}` : iso; };
+
+// La fecha de hoy +/- n días, en hora de Argentina. El celular puede estar en cualquier
+// zona —y de hecho lo está, si alguien viaja— y el día del reparto es el de acá. Argentina
+// no tiene horario de verano, así que el offset es siempre -3.
+function fechaDe(dias: number): string {
+  const ms = Date.now() - 3 * 3600000 + dias * 86400000;
+  return new Date(ms).toISOString().split('T')[0];
+}
 const hora = (iso: string) => {
   if (!iso) return '';
   const d = new Date(iso);
@@ -44,6 +52,16 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
   const [entregas, setEntregas] = useState<Entrega[]>([]);
   const [etiquetas, setEtiquetas] = useState<Record<string, string>>({});
   const [fecha, setFecha] = useState('');
+  // ── Volver un día atrás ───────────────────────────────────────────────────────────
+  //
+  // Pedido de Marcos: el reparto confirma al final del día, y lo que se confirmó apurado en
+  // la puerta de un cliente a veces hay que arreglarlo al otro día. Antes eso había que
+  // pedírselo a administración.
+  //
+  // Es un día, no una fecha libre: con un calendario abierto, lo que pasa en el celular es
+  // que alguien termina editando una entrega de la semana pasada sin darse cuenta. El
+  // servidor igual acepta hasta 7 días atrás (DIAS_ATRAS) para que administración pueda.
+  const [diaAtras, setDiaAtras] = useState(false);
   const [cargando, setCargando] = useState(true);
   const [error, setError] = useState('');
   const [abierta, setAbierta] = useState<string | null>(null);
@@ -54,12 +72,14 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
   // la hay, no hay nada que explicar y un campo mas es una traba.
   const [motivo, setMotivo] = useState<MotivoEntrega | ''>('');
   const [envios, setEnvios] = useState<Record<string, Envio>>({});
-  const [exito, setExito] = useState<{ clave: string; cliente: string; comprobante: string; diferencias: number; rechazada?: boolean; diferido?: boolean } | null>(null);
+  const [exito, setExito] = useState<{ clave: string; cliente: string; comprobante: string; diferencias: number; rechazada?: boolean; diferido?: boolean; notaCredito?: string; facturaExtra?: string; aviso?: string } | null>(null);
 
-  const cargar = useCallback(async () => {
+  const cargar = useCallback(async (atras?: boolean) => {
     setCargando(true); setError('');
+    const ayer = atras === undefined ? diaAtras : atras;
     try {
-      const r = await fetch('/api/reparto/dia', { cache: 'no-store' });
+      const qs = ayer ? `?fecha=${fechaDe(-1)}` : '';
+      const r = await fetch(`/api/reparto/dia${qs}`, { cache: 'no-store' });
       const j = await r.json();
       if (!r.ok) throw new Error(j?.error || 'No se pudo abrir la lista.');
       setEntregas(j.entregas || []);
@@ -70,7 +90,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
     } finally {
       setCargando(false);
     }
-  }, []);
+  }, [diaAtras]);
 
   // ── La cola de lo que todavía no llegó a la app ────────────────────────────────────
   //
@@ -162,7 +182,14 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
       ? { ...x, estado: 'validada', validado_por: nombre, validado_en: new Date().toISOString(), cajones_dejados: dejados, cajones_devueltos: cajones, motivo, lineas: x.lineas.map((l, i) => ({ ...l, entregado: lineas[i].entregado })) }
       : x));
     const j = await enviar(e.clave, payload);
-    if (j) setExito({ clave: e.clave, cliente: e.cliente, comprobante: j.comprobante || '', diferencias: difs, rechazada: j.estado === 'rechazada', diferido: !!j.diferido });
+    if (j) setExito({
+      clave: e.clave, cliente: e.cliente, comprobante: j.comprobante || '', diferencias: difs,
+      rechazada: j.estado === 'rechazada', diferido: !!j.diferido,
+      notaCredito: j.nota_credito || '', facturaExtra: j.factura_extra || '',
+      // Si la diferencia no se pudo cerrar con un comprobante hay que decirlo acá y no
+      // sólo en un log: el que confirmó es el único que sabe qué pasó de verdad.
+      aviso: j.estado === 'ya_facturada' ? (j.error || '') : '',
+    });
   };
 
   const detalle = useMemo(() => entregas.find((e) => e.clave === abierta) || null, [entregas, abierta]);
@@ -298,8 +325,8 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
 
           {detalle.yaFacturada && (
             <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '12px', padding: '11px 13px', fontSize: '12.5px', color: '#1e3a8a', lineHeight: 1.5 }}>
-              A este cliente ya se le hizo la factura {detalle.comprobante}. Confirmá igual lo que dejaste:
-              queda anotada la diferencia para que administración la corrija.
+              A este cliente ya se le hizo la factura {detalle.comprobante}. Corregí igual lo que dejaste:
+              la factura no se toca, y si el número cambia sale sola la nota de crédito por la diferencia.
             </div>
           )}
         </div>
@@ -322,8 +349,27 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
     <div style={{ minHeight: '100vh', background: '#f3f4f6' }}>
       <div style={{ background: '#111827', color: 'white', padding: '18px 18px 16px' }}>
         <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '12px' }}>
-          <h1 style={{ margin: 0, fontSize: '21px', fontWeight: 800 }}>Entregas de hoy</h1>
+          <h1 style={{ margin: 0, fontSize: '21px', fontWeight: 800 }}>
+            {diaAtras ? 'Entregas de ayer' : 'Entregas de hoy'}
+          </h1>
           <span style={{ fontSize: '13px', color: '#d1d5db' }}>{fmtDia(fecha)}</span>
+        </div>
+
+        {/* Dos botones y no un calendario: en el celular, un calendario abierto termina en
+            alguien editando una entrega de la semana pasada sin darse cuenta. */}
+        <div style={{ display: 'flex', gap: '7px', marginTop: '11px' }}>
+          {[{ k: false, t: 'Hoy' }, { k: true, t: 'Ayer' }].map(({ k, t }) => (
+            <button key={t} type="button"
+              onClick={() => { if (k === diaAtras) return; setDiaAtras(k); setAbierta(null); setExito(null); cargar(k); }}
+              style={{
+                flex: 1, border: 'none', borderRadius: '9px', padding: '9px',
+                fontSize: '13.5px', fontWeight: 800,
+                background: k === diaAtras ? '#22c55e' : '#374151',
+                color: k === diaAtras ? '#06250f' : '#d1d5db',
+              }}>
+              {t}
+            </button>
+          ))}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '10px' }}>
           <div style={{ flex: 1, height: '8px', borderRadius: '99px', background: '#374151', overflow: 'hidden' }}>
@@ -332,7 +378,9 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
           <span style={{ fontSize: '13px', color: '#e5e7eb', whiteSpace: 'nowrap' }}>{confirmadas} de {entregas.length}</span>
         </div>
         <p style={{ margin: '10px 0 0', fontSize: '12.5px', color: '#9ca3af', lineHeight: 1.45 }}>
-          Hola {nombre}. Confirmá lo que dejaste en cada cliente: eso es lo que se le factura.
+          {diaAtras
+            ? 'Entregas de ayer. Tocá una para arreglar lo que dejaste: si ya estaba facturada, la nota de crédito por la diferencia sale sola.'
+            : `Hola ${nombre}. Confirmá lo que dejaste en cada cliente: eso es lo que se le factura.`}
         </p>
       </div>
 
@@ -356,13 +404,22 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
               ? 'Guardada en el celular — todavía no llegó a la app.'
               : exito.rechazada
                 ? 'No se entregó nada y no se hizo factura.'
-                : exito.comprobante
+                : exito.notaCredito
+                  ? `Ya estaba facturada: se le hizo la nota de crédito ${exito.notaCredito} por la diferencia.`
+                  : exito.facturaExtra
+                    ? `Ya estaba facturada: se le hizo la factura ${exito.facturaExtra} por lo que faltaba.`
+                  : exito.comprobante
                   ? `Se hizo la factura ${exito.comprobante}.`
                   : exito.diferido
                     ? 'A este cliente se le factura mañana a las 8, como está pedido. Está todo bien.'
                     : 'Administración la va a facturar.'}
-            {exito.diferencias > 0 ? ' Avisamos de la diferencia.' : ''}
+            {exito.diferencias > 0 && !exito.notaCredito && !exito.facturaExtra ? ' Avisamos de la diferencia.' : ''}
           </div>
+          {exito.aviso && (
+            <div style={{ marginTop: '8px', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '9px', padding: '10px 12px', fontSize: '12.5px', color: '#92400e', lineHeight: 1.5 }}>
+              Quedó anotada la diferencia pero el comprobante no salió: {exito.aviso} Administración lo va a ver.
+            </div>
+          )}
           {/* El error que esto evita: bajar la mercaderia de una de las dos razones
               sociales de Heroica y seguir viaje, porque la otra figura como un cliente
               distinto mas abajo en la lista. */}
@@ -397,7 +454,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
           <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '12px', padding: '13px 15px' }}>
             <div style={{ fontSize: '14px', fontWeight: 700, color: '#b91c1c', marginBottom: '4px' }}>No se pudo abrir la lista</div>
             <div style={{ fontSize: '13px', color: '#7f1d1d', lineHeight: 1.5, marginBottom: '10px' }}>{error}</div>
-            <button type="button" onClick={cargar} style={{ background: 'white', border: '1px solid #fecaca', color: '#b91c1c', fontWeight: 700, fontSize: '13.5px', padding: '10px 14px', borderRadius: '8px' }}>
+            <button type="button" onClick={() => cargar()} style={{ background: 'white', border: '1px solid #fecaca', color: '#b91c1c', fontWeight: 700, fontSize: '13.5px', padding: '10px 14px', borderRadius: '8px' }}>
               Probar de nuevo
             </button>
           </div>
@@ -405,7 +462,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
 
         {!cargando && !error && entregas.length === 0 && (
           <p style={{ margin: 0, fontSize: '13.5px', color: '#6b7280', lineHeight: 1.5 }}>
-            Todavía no hay entregas cargadas para hoy. Volvé a entrar más tarde.
+            {diaAtras ? 'No hay entregas cargadas para ayer.' : 'Todavía no hay entregas cargadas para hoy. Volvé a entrar más tarde.'}
           </p>
         )}
 

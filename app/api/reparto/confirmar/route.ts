@@ -7,10 +7,15 @@ import { clavesDeVenta } from '@/lib/clavesVenta';
 import { entregasDelDia, claveEntrega, nuevoIdEntrega, diferenciasDe, soloDia, esMotivo, type LineaEntrega, type Entrega, type MotivoEntrega } from '@/lib/entregas';
 import { leerEntregas, guardarEntrega, marcarComprobante } from '@/lib/entregasServer';
 import { emitirPendientes, esperaLaManana } from '@/lib/facturacionEmitir';
+import { emitirNCPorCorreccion } from '@/lib/notaCredito';
+import { emitirFacturaPorCorreccion } from '@/lib/facturaCorreccion';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+// 120 y no 60: corregir una entrega ya facturada emite acá mismo la nota de crédito, le
+// pide el CAE y se la manda al cliente. Es lo mismo que dejó notas de crédito sin CAE en
+// /api/ventas/guardar cuando esa ruta corría con el tope por defecto.
+export const maxDuration = 120;
 
 // Hasta cuántos días atrás se puede confirmar una entrega.
 //
@@ -154,12 +159,67 @@ export async function POST(req: NextRequest) {
       }
     }
 
-    // Lo que ya salió a AFIP no se toca. La entrega igual queda registrada: es lo que
-    // después permite ver la diferencia y decidir si va una nota de crédito.
+    // ── La entrega de una venta YA FACTURADA ────────────────────────────────────────
+    //
+    // Antes esto sólo dejaba anotada la diferencia y le avisaba a administración, que la
+    // corregía a mano desde Historial. Pedido de Marcos: que el reparto pueda volver un día
+    // atrás a arreglar una entrega, y que si cambia algo la nota de crédito salga sola.
+    //
+    // La factura NO se toca —lo que salió a AFIP no se edita— y la diferencia se cierra con
+    // el comprobante que corresponda: menos de lo facturado es una nota de crédito, más es
+    // otra factura por lo que faltaba. El criterio es el MISMO que el de corregir desde
+    // Historial (ver app/api/ventas/guardar/route.ts): si sube y baja a la vez no se emite
+    // nada solo, porque no es una diferencia, son dos movimientos, y partirlos en una NC más
+    // una factura es una decisión contable que no se toma sin mirar.
     if (grupo.yaFacturada) {
+      const difs = diferenciasDe(lineas);
+      // Sólo las líneas que vienen de una venta de ESTA factura: una línea extra que el
+      // repartidor agregó a mano no tiene venta ni precio facturado contra el que comparar.
+      const bajas = difs.filter((d) => d.id_venta && d.delta < 0).map((d) => ({ id_venta: d.id_venta, key: d.key, cantidad: -d.delta }));
+      const altas = difs.filter((d) => d.id_venta && d.delta > 0).map((d) => ({ id_venta: d.id_venta, key: d.key, cantidad: d.delta }));
+
+      let notaCredito = '', facturaExtra = '', errorComprobante = '';
+      if (bajas.length && altas.length) {
+        errorComprobante = 'La corrección sube y baja a la vez: no se emite nada solo. Queda para administración.';
+      } else if (bajas.length) {
+        const nc = await emitirNCPorCorreccion({ numeroFactura: String(grupo.comprobante || ''), bajas, usuario: user.email })
+          .catch((e: any) => ({ ok: false, error: e?.message || 'error' } as any));
+        if (nc.ok) notaCredito = String((nc as any).numeroNC || '');
+        else errorComprobante = String((nc as any).error || 'no se pudo emitir la nota de crédito');
+      } else if (altas.length) {
+        const f = await emitirFacturaPorCorreccion({ numeroOriginal: String(grupo.comprobante || ''), altas, usuario: user.email })
+          .catch((e: any) => ({ ok: false, error: e?.message || 'error' } as any));
+        if (f.ok) facturaExtra = String((f as any).numero || '');
+        else errorComprobante = String((f as any).error || 'no se pudo emitir la factura por la diferencia');
+      }
+
+      // Las cantidades de la venta pasan a decir lo que de verdad se entregó, pero SÓLO si
+      // la diferencia quedó cerrada con un comprobante. Si no salió, la venta tiene que
+      // seguir coincidiendo con la factura: dejarla con lo entregado y la factura con lo
+      // viejo es la forma de que nadie vuelva a encontrar la diferencia.
+      //
+      // `exportado` no se toca en ningún caso: esa venta es de esa factura, y la nota de
+      // crédito o la factura extra son comprobantes aparte.
+      if ((notaCredito || facturaExtra) && difs.length) {
+        const porVentaFact = new Map<string, Record<string, any>>();
+        for (const l of lineas) {
+          if (!l.id_venta) continue;
+          const upd = porVentaFact.get(l.id_venta) || {};
+          upd[l.key] = l.entregado;
+          porVentaFact.set(l.id_venta, upd);
+        }
+        const filas = new Map(ventas.map((v) => [String(v.id_venta), v]));
+        const ups = [...porVentaFact.entries()].map(([idVenta, upd]) => ({
+          keyValue: idVenta, fila: filaDe(filas.get(idVenta)), updates: upd,
+        }));
+        if (ups.length) await batchUpdateRows('Ventas', 'id_venta', ups);
+      }
+
       return NextResponse.json({
         ok: true, estado: 'ya_facturada', comprobante: grupo.comprobante,
-        diferencias: diferenciasDe(lineas),
+        nota_credito: notaCredito, factura_extra: facturaExtra,
+        error: errorComprobante,
+        diferencias: difs,
       });
     }
 
