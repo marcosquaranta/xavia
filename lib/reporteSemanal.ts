@@ -21,10 +21,8 @@ import { leerArticulosExtra } from './articulosVenta';
 // reporte del viernes y la pantalla del viernes podrían decir cosas distintas del mismo día.
 import { saldoPorCliente, alertasCajones } from './cajones';
 import { clientesSinPedir } from './clientesSinPedir';
-import { ventasRepetidas, facturasRepetidas, queHacerConLaRepetida } from './duplicadosVenta';
-import { clavesDeVenta } from './clavesVenta';
-import { leerComprobantesCache } from './xubioCache';
 import { destinatariosDe } from './avisosConfig';
+import { guardarAlertasDeLaSemana } from './respuestasSemanales';
 const MESES_CORTO = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 
 function lunesDe(d: Date): Date {
@@ -302,8 +300,35 @@ function cosechaRealEnRango(lotes: Lote[], movimientos: Movimiento[], desde: Dat
 // Los umbrales son deliberadamente altos: la idea es que si algo aparece acá, valga la
 // pena mirarlo. Todo se calcula sobre comparaciones que el reporte ya venía haciendo, no
 // hay ninguna fuente de datos nueva.
-export type TonoDestacado = 'bueno' | 'malo' | 'neutro';
-export interface Destacado { tono: TonoDestacado; titulo: string; detalle: string }
+// 'aviso' es ámbar: ni rojo ni gris. Lo pidió Marcos para los clientes que dejaron de
+// pedir (5-dic-2026): "marcámelo en distintas líneas y con distintos colores según la
+// gravedad". Un cliente que hace siete días que no pide no es lo mismo que uno que hace
+// veinte, y pintarlos iguales obliga a leer el texto de los dos para saber cuál urge.
+export type TonoDestacado = 'bueno' | 'malo' | 'aviso' | 'neutro';
+// ── De quién es cada tema ────────────────────────────────────────────────────────────
+//
+// Marcos lo pidió el 5-dic-2026: "que los temas estén separados por responsables". Un
+// reporte con dieciséis alertas mezcladas no se acciona — cada uno lee las dieciséis para
+// encontrar las tres suyas, y termina no leyendo ninguna.
+//
+//  · `ventas`      → Juan Pablo. Lo que se vendió, a quién, y los clientes.
+//  · `operaciones` → Marcelo. Producción: pesos, ciclos, descarte, protocolo, ocupación.
+export type AreaDestacado = 'ventas' | 'operaciones';
+
+export interface Destacado {
+  tono: TonoDestacado;
+  titulo: string;
+  detalle: string;
+  area: AreaDestacado;
+  // Clave estable del tema dentro de la semana. La usa la pantalla de respuestas para
+  // guardar qué contestó cada uno sobre QUÉ: sin esto, una respuesta es un texto suelto
+  // que al mes siguiente no se sabe a qué alerta contestaba.
+  id?: string;
+}
+
+// Para los links del mail. Un mail no tiene origen: una ruta relativa no lleva a ningún
+// lado desde Gmail.
+const BASE_APP = 'https://xavia-self.vercel.app';
 
 const UMBRAL_CLIENTE_PCT = 30;      // % de cambio de un cliente semana vs. semana
 const UMBRAL_CLIENTE_UNIDADES = 150; // ...y además tiene que mover volumen, para que un
@@ -332,6 +357,11 @@ export const UMBRAL_MESADA_BAJA = 80;
 
 function destacadosDeLaSemana(d: Omit<ReporteSemanalData, 'destacados'>): Destacado[] {
   const out: Destacado[] = [];
+  // El área se estampa sola según en qué tramo de la función estamos, en vez de repetirla
+  // en cada push: así agregar un destacado nuevo no exige acordarse de etiquetarlo, que es
+  // exactamente lo que se olvida.
+  let areaActual: AreaDestacado = 'ventas';
+  const push = (x: Omit<Destacado, 'area'>) => { out.push({ ...x, area: areaActual }); };
   const pctCambio = (act: number, ant: number): number | null =>
     ant > 0 ? Math.round(((act - ant) / ant) * 100) : null;
   const signo = (n: number) => (n > 0 ? '+' : '');
@@ -341,7 +371,7 @@ function destacadosDeLaSemana(d: Omit<ReporteSemanalData, 'destacados'>): Destac
   const ventaAnt = d.ventasSemanaAnterior.rucula.unidades + d.ventasSemanaAnterior.lechuga.unidades + d.ventasSemanaAnterior.albahaca.unidades;
   const pv = pctCambio(ventaAct, ventaAnt);
   if (pv !== null && Math.abs(pv) >= UMBRAL_VENTA_PCT) {
-    out.push({
+    push({
       tono: pv > 0 ? 'bueno' : 'malo',
       titulo: `Venta de la semana ${pv > 0 ? 'subió' : 'bajó'} ${Math.abs(pv)}%`,
       detalle: `${fmtN(ventaAct)} u esta semana contra ${fmtN(ventaAnt)} la anterior.`,
@@ -368,12 +398,12 @@ function destacadosDeLaSemana(d: Omit<ReporteSemanalData, 'destacados'>): Destac
       // Producto que no se vendió la semana pasada y esta sí (o al revés). No hay % posible
       // pero si mueve volumen es de las cosas más útiles que puede decir el reporte.
       if (ant.unidades === 0 && act.unidades >= UMBRAL_PRODUCTO_UNIDADES) {
-        out.push({ tono: 'bueno', titulo: `${label}: arrancó la venta`, detalle: `${fmtN(act.unidades)} u esta semana, la anterior no se vendió nada.` });
+        push({ tono: 'bueno', titulo: `${label}: arrancó la venta`, detalle: `${fmtN(act.unidades)} u esta semana, la anterior no se vendió nada.` });
       }
       continue;
     }
     if (Math.abs(p) < UMBRAL_PRODUCTO_PCT || Math.abs(delta) < UMBRAL_PRODUCTO_UNIDADES) continue;
-    out.push({
+    push({
       tono: p > 0 ? 'bueno' : 'malo',
       titulo: `${label} ${p > 0 ? 'subió' : 'bajó'} ${Math.abs(p)}%`,
       detalle: `${fmtN(act.unidades)} u esta semana contra ${fmtN(ant.unidades)} la anterior (${signo(delta)}${fmtN(delta)} u).`,
@@ -390,13 +420,13 @@ function destacadosDeLaSemana(d: Omit<ReporteSemanalData, 'destacados'>): Destac
   const pc = pctCambio(cajAct, cajAnt);
   const deltaCaj = cajAct - cajAnt;
   if (pc !== null && Math.abs(pc) >= UMBRAL_CAJONES_PCT && Math.abs(deltaCaj) >= UMBRAL_CAJONES_BULTOS) {
-    out.push({
+    push({
       tono: pc > 0 ? 'bueno' : 'malo',
       titulo: `Venta por cajón ${pc > 0 ? 'subió' : 'bajó'} ${Math.abs(pc)}%`,
       detalle: `${fmtN(cajAct)} cajones esta semana contra ${fmtN(cajAnt)} la anterior (${signo(deltaCaj)}${fmtN(deltaCaj)}).`,
     });
   } else if (cajAnt === 0 && cajAct >= UMBRAL_CAJONES_BULTOS) {
-    out.push({ tono: 'neutro', titulo: 'Volvió la venta por cajón', detalle: `${fmtN(cajAct)} cajones esta semana; la anterior no hubo ninguno.` });
+    push({ tono: 'neutro', titulo: 'Volvió la venta por cajón', detalle: `${fmtN(cajAct)} cajones esta semana; la anterior no hubo ninguno.` });
   }
 
   // ── Cuánto de lo que se vende va por cajón ──────────────────────────────────────────
@@ -414,7 +444,7 @@ function destacadosDeLaSemana(d: Omit<ReporteSemanalData, 'destacados'>): Destac
   if (mixAct !== null && mixAnt !== null) {
     const dpp = Math.round(mixAct - mixAnt);
     if (Math.abs(dpp) >= UMBRAL_MIX_PP) {
-      out.push({
+      push({
         tono: 'neutro',
         titulo: `${dpp > 0 ? 'Más' : 'Menos'} venta por cajón sobre el total`,
         detalle: `${Math.round(mixAct)}% de la venta fue por cajón, contra ${Math.round(mixAnt)}% la semana anterior `
@@ -431,7 +461,7 @@ function destacadosDeLaSemana(d: Omit<ReporteSemanalData, 'destacados'>): Destac
   if (d.ventasMesActual.proyeccionMes > 0 && d.ventasMesAnteriorTotal > 0) {
     const pm = pctCambio(d.ventasMesActual.proyeccionMes, d.ventasMesAnteriorTotal);
     if (pm !== null && Math.abs(pm) >= UMBRAL_MES_PCT) {
-      out.push({
+      push({
         tono: pm > 0 ? 'bueno' : 'malo',
         titulo: `El mes proyecta ${pm > 0 ? 'cerrar arriba' : 'cerrar abajo'} ${Math.abs(pm)}%`,
         detalle: `Proyectado ${fmtN(d.ventasMesActual.proyeccionMes)} u contra ${fmtN(d.ventasMesAnteriorTotal)} del mes pasado. `
@@ -446,18 +476,21 @@ function destacadosDeLaSemana(d: Omit<ReporteSemanalData, 'destacados'>): Destac
       // Cliente que no compró nada la semana pasada y esta sí: no hay % posible, pero si
       // el volumen es relevante es justamente el tipo de cosa que hay que ver.
       if (c.actual >= UMBRAL_CLIENTE_UNIDADES && c.anterior === 0) {
-        out.push({ tono: 'bueno', titulo: `${c.nombre} volvió a comprar`, detalle: `${fmtN(c.actual)} u esta semana, la anterior no había comprado.` });
+        push({ tono: 'bueno', titulo: `${c.nombre} volvió a comprar`, detalle: `${fmtN(c.actual)} u esta semana, la anterior no había comprado.` });
       }
       continue;
     }
     if (Math.abs(c.deltaPct) < UMBRAL_CLIENTE_PCT) continue;
     if (Math.abs(c.deltaUnidades) < UMBRAL_CLIENTE_UNIDADES) continue;
-    out.push({
+    push({
       tono: c.deltaPct > 0 ? 'bueno' : 'malo',
       titulo: `${c.nombre} ${c.deltaPct > 0 ? 'subió' : 'bajó'} ${Math.abs(c.deltaPct)}%`,
       detalle: `${fmtN(c.actual)} u esta semana contra ${fmtN(c.anterior)} la anterior (${signo(c.deltaUnidades)}${fmtN(c.deltaUnidades)} u).`,
     });
   }
+
+  // ── De acá para abajo es producción: pesos, ciclos, descarte, protocolo y ocupación ──
+  areaActual = 'operaciones';
 
   // ── Peso promedio por paquete (más pesado es mejor: mismo paquete, más producto) ──
   for (const [label, act, ant] of [
@@ -468,7 +501,7 @@ function destacadosDeLaSemana(d: Omit<ReporteSemanalData, 'destacados'>): Destac
     if (!(act > 0) || !(ant > 0)) continue;
     const p = pctCambio(act, ant);
     if (p === null || Math.abs(p) < UMBRAL_PESO_PCT) continue;
-    out.push({
+    push({
       tono: p > 0 ? 'bueno' : 'malo',
       titulo: `Peso de ${label.toLowerCase()} ${p > 0 ? 'subió' : 'bajó'} ${Math.abs(p)}%`,
       detalle: `${act}g por paquete esta semana contra ${ant}g de promedio el mes pasado.`,
@@ -483,70 +516,68 @@ function destacadosDeLaSemana(d: Omit<ReporteSemanalData, 'destacados'>): Destac
     if (!(act > 0) || !(ant > 0)) continue;
     const p = pctCambio(act, ant);
     if (p === null || Math.abs(p) < UMBRAL_CICLO_PCT) continue;
-    out.push({
+    push({
       tono: p < 0 ? 'bueno' : 'malo',
       titulo: `Ciclo de ${label.toLowerCase()} ${p < 0 ? 'bajó' : 'subió'} ${Math.abs(p)}%`,
       detalle: `${act} días en F2 esta semana contra ${ant} de promedio el mes pasado${p < 0 ? ' — se cosecha más rápido' : ' — tarda más en estar listo'}.`,
     });
   }
 
-  // ── Descarte alto en alguna fase ──
-  for (const f of d.descartePorFase) {
-    for (const [fase, desc, base, lotes] of [
-      ['Plantín→F1', f.plantinF1, f.basePlantinF1, f.lotesPlantinF1],
-      ['F1→F2', f.f1F2, f.baseF1F2, f.lotesF1F2],
-      ['F2→Cosecha', f.f2Cosecha, f.baseF2Cosecha, f.lotesF2Cosecha],
+  // ── Descarte alto, de ESTA SEMANA ─────────────────────────────────────────────────
+  //
+  // Antes el título era el acumulado de cuatro semanas y abajo aparecían tres ventanas
+  // más. Marcos lo cortó el 5-dic-2026: "en lo que es descarte me estás poniendo
+  // indicadores de acumulado del mes, yo quiero que me digas absolutamente lo que pasó
+  // esta semana".
+  //
+  // Tiene razón y además era lo que hacía ilegible el renglón: un promedio de cuatro
+  // semanas no se puede accionar un viernes — para cuando se mueve, lo que lo movió ya
+  // pasó. Ahora el número del título es el de la semana, los lotes son los de la semana, y
+  // las otras ventanas quedan en una frase corta al final, solo para saber si es un pico o
+  // viene así.
+  for (const f of d.descarteSemana) {
+    for (const [fase, desc, base, campo] of [
+      ['Plantín→F1', f.plantinF1, f.basePlantinF1, 'plantinF1'],
+      ['F1→F2', f.f1F2, f.baseF1F2, 'f1F2'],
+      ['F2→Cosecha', f.f2Cosecha, f.baseF2Cosecha, 'f2Cosecha'],
     ] as const) {
       if (base <= 0) continue;
       const p = Math.round((desc / base) * 1000) / 10;
       if (p < UMBRAL_DESCARTE_PCT) continue;
-      const lotesTxt = lotes.length ? ` Lotes de las 4 semanas: ${lotes.join(', ')}.` : '';
-      // El mismo porcentaje en las otras dos ventanas, para saber si este número es un pico
-      // de esta semana o viene así. Sin eso, "29% de descarte" no dice si hay que correr a
-      // ver qué pasó el martes o si es el nivel de siempre y el problema es estructural.
-      const pctDe = (lista: DescarteFaseReporte[], campo: 'plantinF1' | 'f1F2' | 'f2Cosecha') => {
+
+      // Qué lotes, con cuánto descartó cada uno. Es lo primero que se pregunta cuando el
+      // número salta, y hasta ahora había que ir a buscarlo a la planilla.
+      const det = (campo === 'plantinF1' ? f.detallePlantinF1
+        : campo === 'f1F2' ? f.detalleF1F2 : f.detalleF2Cosecha) || [];
+      const lotesTxt = det.length
+        ? ` Lotes: ${det.slice(0, 8).map((x) => `${x.id_lote} (${fmtN(x.descarte)})`).join(', ')}${det.length > 8 ? ` y ${det.length - 8} más` : ''}.`
+        : '';
+
+      // Las otras ventanas, para distinguir el pico de la tendencia. Van al final y en una
+      // frase, no compitiendo con el número de la semana.
+      const pctDe = (lista: DescarteFaseReporte[]) => {
         const x = lista.find((y) => y.cultivo === f.cultivo);
         if (!x) return null;
         const b = campo === 'plantinF1' ? x.basePlantinF1 : campo === 'f1F2' ? x.baseF1F2 : x.baseF2Cosecha;
         if (b <= 0) return null;
         return Math.round((x[campo] / b) * 1000) / 10;
       };
-      const campo = fase === 'Plantín→F1' ? 'plantinF1' : fase === 'F1→F2' ? 'f1F2' : 'f2Cosecha';
-      const pSem = pctDe(d.descarteSemana, campo);
-      const pAnt = pctDe(d.descarteSemanaAnterior, campo);
-      const pMes = pctDe(d.descarteMes, campo);
-      const comparacion = [
-        pSem !== null ? `esta semana ${pSem}%` : null,
-        pAnt !== null ? `la anterior ${pAnt}%` : null,
+      const pAnt = pctDe(d.descarteSemanaAnterior);
+      const pMes = pctDe(d.descarteMes);
+      const contexto = [
+        pAnt !== null ? `la semana pasada ${pAnt}%` : null,
         pMes !== null ? `el mes pasado ${pMes}%` : null,
       ].filter(Boolean).join(' · ');
-      // Los lotes de ESTA SEMANA, con el número de cada uno. El título es el acumulado de
-      // cuatro semanas y los lotes de arriba también, así que sin esto no hay forma de
-      // saber cuáles son los de esta semana — que es lo primero que se pregunta cuando el
-      // número salta.
-      const semCultivo = d.descarteSemana.find((y) => y.cultivo === f.cultivo);
-      const detSem = (campo === 'plantinF1' ? semCultivo?.detallePlantinF1
-        : campo === 'f1F2' ? semCultivo?.detalleF1F2 : semCultivo?.detalleF2Cosecha) || [];
-      const semanaTxt = detSem.length
-        ? ` Esta semana: ${detSem.slice(0, 8).map((x) => `${x.id_lote} (${fmtN(x.descarte)})`).join(', ')}${detSem.length > 8 ? ` y ${detSem.length - 8} más` : ''}.`
-        : ' Esta semana no se descartó nada en esa fase.';
-      out.push({
+
+      push({
         tono: 'malo',
-        titulo: `Descarte alto en ${f.cultivo} — ${fase}: ${p}%`,
-        detalle: `${fmtN(desc)} plantas descartadas de ${fmtN(base)} que pasaron por esa fase (últimas 4 semanas).${comparacion ? ` ${comparacion}.` : ''}${semanaTxt}${lotesTxt}`,
+        id: `descarte-${f.cultivo}-${campo}`,
+        titulo: `Descarte alto en ${f.cultivo} — ${fase}: ${p}% esta semana`,
+        detalle: `${fmtN(desc)} plantas descartadas de ${fmtN(base)} que pasaron por esa fase esta semana.${lotesTxt}`
+          + (contexto ? ` Para comparar: ${contexto}.` : ''),
       });
     }
   }
-
-  // Lo que se cargó y no se facturó salió de acá (nov-2026). No porque deje de importar,
-  // sino porque ya tiene dos mails propios que salen TODOS los días — el de ventas sin
-  // facturar y el resumen de facturación por día— y los dos son más rápidos que este,
-  // que llega una vez por semana. Repetirlo acá no agregaba un día de reacción: agregaba
-  // una tercera copia del mismo aviso, que es como se desactiva un aviso.
-
-  // La comparación contra Xubio salió de acá: tiene su propio informe semanal
-  // (lib/informeFacturacion.ts). Mezclada con producción se leía por encima y nunca se
-  // accionaba, que es lo que pasa con un dato que exige ir a corregir algo en otro sistema.
 
   // ── Protocolo de aplicaciones sin registrar ──
   // Una aplicación que no se hizo no se recupera: si el lunes no se aplicó Calborón, ese
@@ -558,7 +589,7 @@ function destacadosDeLaSemana(d: Omit<ReporteSemanalData, 'destacados'>): Destac
       porTarea.get(p.tarea.nombre)!.push(fmtDiaCorto(p.fecha));
     }
     const detalle = [...porTarea.entries()].map(([nombre, dias]) => `${nombre} (${dias.join(', ')})`).join(' · ');
-    out.push({
+    push({
       tono: 'malo',
       titulo: `Protocolo: ${d.protocoloPendientes.length} ${d.protocoloPendientes.length === 1 ? 'tarea sin registrar' : 'tareas sin registrar'} esta semana`,
       detalle: `${detalle}. Sin registro no se puede verificar si se aplicó ni en qué condiciones.`,
@@ -568,7 +599,7 @@ function destacadosDeLaSemana(d: Omit<ReporteSemanalData, 'destacados'>): Destac
   // ── Mesadas muy vacías ──
   const muyBajas = d.mesadasBajas.filter((m) => m.pct < 70);
   if (muyBajas.length > 0) {
-    out.push({
+    push({
       tono: 'malo',
       titulo: `${muyBajas.length} mesada(s) por debajo del 70% de ocupación`,
       // Con los días, no solo el promedio: un 60% de un día suelto de recambio y un 60%
@@ -587,8 +618,15 @@ function destacadosDeLaSemana(d: Omit<ReporteSemanalData, 'destacados'>): Destac
   // concreta con nombre y apellido: llamar a un cliente que dejó de pedir, ir a buscar
   // cajones, borrar una venta cargada dos veces. Si el tope la empuja afuera porque esa
   // semana la lechuga subió 30%, se pierde lo único accionable del bloque.
-  const orden = (t: TonoDestacado) => (t === 'malo' ? 0 : t === 'bueno' ? 1 : 2);
-  return [...d.alertasVenta, ...out.sort((a, b) => orden(a.tono) - orden(b.tono)).slice(0, 8)];
+  const orden = (t: TonoDestacado) => (t === 'malo' ? 0 : t === 'aviso' ? 1 : t === 'bueno' ? 2 : 3);
+  // El tope es por área y no global. Con un tope único, una semana con muchas alertas de
+  // ventas dejaba a Marcelo sin ninguna —o al revés— y el que no tiene alertas no es que no
+  // tenga temas: es que se las comió el otro.
+  const porArea = (a: AreaDestacado) => out
+    .filter((x) => x.area === a)
+    .sort((x, y) => orden(x.tono) - orden(y.tono))
+    .slice(0, 8);
+  return [...d.alertasVenta, ...porArea('ventas'), ...porArea('operaciones')];
 }
 
 export interface ReporteSemanalData {
@@ -1004,6 +1042,8 @@ export async function obtenerDatosReporteSemanal(): Promise<ReporteSemanalData> 
     if (cajones.length) {
       const top = cajones.slice(0, 5);
       alertasVenta.push({
+        area: 'ventas',
+        id: 'cajones',
         tono: 'malo',
         titulo: `${cajones.length} ${cajones.length === 1 ? 'cliente tiene' : 'clientes tienen'} cajones sin devolver`,
         detalle: top.map((c) => `${c.nombre} (${c.saldo} caj, ${c.diasSinMovimiento} días)`).join(' · ')
@@ -1011,44 +1051,51 @@ export async function obtenerDatosReporteSemanal(): Promise<ReporteSemanalData> 
       });
     }
 
+    // ── Un renglón por cliente, con el color de su gravedad ────────────────────────────
+    //
+    // Antes era una sola línea con cinco clientes separados por puntos. Marcos lo pidió al
+    // revés (5-dic-2026): "marcámelo en distintas líneas y con distintos colores según la
+    // gravedad". Tiene razón y no es estética: un cliente que hace siete días que no pide
+    // puede estar de vacaciones, y uno que hace veinte y compraba tres mil unidades ya se
+    // fue a otro proveedor. Apelotonados en un renglón gris los dos pesan igual, y el que
+    // urge se lee último.
+    //
+    // La gravedad sale de las dos cosas juntas, no de una: los días sin pedir y lo que
+    // compraba. Perder a alguien que movía 3.000 unidades es otra cosa que perder a uno
+    // que movía 60, y que haga tres semanas no es lo mismo que que haga una.
     const sinPedir = clientesSinPedir(ventas, clientes, hastaHoy);
-    if (sinPedir.length) {
-      const top = sinPedir.slice(0, 5);
+    for (const c of sinPedir.slice(0, 8)) {
+      const grande = c.unidadesUltimas8Semanas >= 500;
+      const tono: TonoDestacado = (c.dias >= 14 || (c.dias >= 10 && grande)) ? 'malo'
+        : (c.dias >= 7 || grande) ? 'aviso'
+        : 'neutro';
       alertasVenta.push({
-        tono: 'malo',
-        titulo: `${sinPedir.length} ${sinPedir.length === 1 ? 'cliente dejó' : 'clientes dejaron'} de pedir`,
-        // Ordenados por lo que compraban: si no se puede llamar a todos, el primero de la
-        // lista es al que más cuesta perder.
-        detalle: top.map((c) => `${c.nombre} (${c.dias} días, comú ${fmtN(c.unidadesUltimas8Semanas)} u en 8 sem)`).join(' · ')
-          + (sinPedir.length > top.length ? ` y ${sinPedir.length - top.length} más.` : '.'),
+        area: 'ventas',
+        id: `sin-pedir-${c.id_control}`,
+        tono,
+        titulo: `${c.nombre} — ${c.dias} días sin pedir`,
+        detalle: `Compraba ${fmtN(c.unidadesUltimas8Semanas)} u en 8 semanas.`
+          + (c.dias >= 14 ? ' Hace más de dos semanas: conviene llamar.' : ''),
+      });
+    }
+    if (sinPedir.length > 8) {
+      alertasVenta.push({
+        area: 'ventas', id: 'sin-pedir-resto', tono: 'neutro',
+        titulo: `y ${sinPedir.length - 8} clientes más sin pedir`,
+        detalle: 'Están todos en Ventas → clientes que dejaron de pedir.',
       });
     }
 
-    // Cargadas dos veces y facturadas dos veces: la primera todavía se borra gratis, la
-    // segunda ya es una nota de crédito y una deuda mal puesta al cliente.
-    const claves = await clavesDeVenta().catch(() => [] as string[]);
-    const desdeDup = fmtISO(new Date(hoy.getTime() - 30 * 86400000));
-    const repetidas = ventasRepetidas(ventas, clientes, claves).filter((r) => r.fecha >= desdeDup);
-    for (const r of repetidas.slice(0, 3)) {
-      alertasVenta.push({
-        tono: 'malo',
-        titulo: `${r.cliente}${r.sucursal ? ` (${r.sucursal})` : ''} · ${fmtDiaCorto(r.fecha)}: venta cargada dos veces`,
-        detalle: queHacerConLaRepetida(r),
-      });
-    }
-    if (repetidas.length > 3) {
-      alertasVenta.push({ tono: 'malo', titulo: `y ${repetidas.length - 3} ventas más cargadas dos veces`, detalle: 'Están listadas en Ventas → alertas y en el historial.' });
-    }
-
-    const comps = await leerComprobantesCache(desdeDup, hastaHoy).catch(() => [] as any[]);
-    for (const f of facturasRepetidas(comps).slice(0, 3)) {
-      alertasVenta.push({
-        tono: 'malo',
-        titulo: `${f.cliente} · ${fmtDiaCorto(f.fecha)}: dos facturas por ${fmtMoneda(f.importe)}`,
-        detalle: `${f.numeros.join(' y ')}. Si una está de más hay que anularla con una nota de crédito: mientras tanto el cliente figura debiendo algo que no debe.`,
-      });
-    }
-  } catch (e) {
+    // ── Lo que ya NO va acá: ventas y facturas cargadas dos veces ──────────────────────
+    //
+    // Salió el 5-dic-2026, a pedido de Marcos: "sacame las alertas de facturación o
+    // cobros". Este reporte pasó a estar partido por responsable —Juan Pablo ventas,
+    // Marcelo operaciones— y una factura duplicada no es de ninguno de los dos: es de
+    // administración, y ya tiene dos mails propios que salen TODOS los días (el resumen
+    // de facturación por día y el de ventas sin facturar). Repetirlo acá, una vez por
+    // semana y más tarde, no agregaba un día de reacción: agregaba una tercera copia, que
+    // es como se desactiva un aviso.
+    } catch (e) {
     console.error('[reporteSemanal] alertas de venta:', e);
   }
 
@@ -1330,38 +1377,47 @@ export function construirHtml(d: ReporteSemanalData): string {
       }).join('');
 
   // ── Indicadores del mes ──
-  const indicadoresHtml = d.indicadoresMes.length === 0 ? '' : `
-    <h3 style="margin:0 0 8px;font-size:14px">Indicadores del mes <span style="font-weight:400;color:#9ca3af">(mes en curso hasta hoy vs. mes pasado al mismo día)</span></h3>
-    <table style="border-collapse:collapse;width:100%;font-size:13px;margin-bottom:20px">
-      <thead><tr style="background:#f5f5f5">
-        <th style="padding:6px 10px;text-align:left">Indicador</th>
-        <th style="padding:6px 10px;text-align:right">Mes en curso</th>
-        <th style="padding:6px 10px;text-align:right">vs. mes pasado</th>
-      </tr></thead>
-      <tbody>${d.indicadoresMes.map((i) => {
-        const bueno = i.pct === null ? null : (i.mejorSiSube ? i.pct > 0 : i.pct < 0);
-        const color = bueno === null ? '#9ca3af' : bueno ? '#059669' : '#dc2626';
-        return `<tr>
-          <td style="padding:6px 10px;border-bottom:1px solid #eee">
-            <strong>${i.label}</strong>
-            ${i.detalle ? `<br><span style="font-size:11px;color:#9ca3af">${i.detalle}</span>` : ''}
-          </td>
-          <td style="padding:6px 10px;border-bottom:1px solid #eee;text-align:right;font-weight:800">${i.valor}</td>
-          <td style="padding:6px 10px;border-bottom:1px solid #eee;text-align:right;color:${color};font-weight:700">
-            ${i.pct === null ? '—' : `${i.pct > 0 ? '↑' : i.pct < 0 ? '↓' : '·'} ${Math.abs(i.pct)}%`}
-          </td>
-        </tr>`;
-      }).join('')}</tbody>
-    </table>`;
-
-
-  // ── Kilómetros vs. unidades vendidas ──
+  // ── Los indicadores del mes salieron de acá ───────────────────────────────────────
   //
-  // El reparto es el costo que más crece sin que nadie lo mire: la camioneta sale igual con
-  // el camión lleno que con tres cajones. Lo que dice si una semana fue eficiente no son los
-  // km sueltos ni las unidades sueltas, sino cuántas unidades se repartieron por kilómetro.
+  // Germinación, supervivencia, productividad y mano de obra se miden mes contra mes: una
+  // semana suelta de esos números es ruido, y ponerlos en un reporte semanal invitaba a
+  // leerlos como si fueran de la semana. Marcos los sacó el 5-dic-2026: "sacame todos
+  // estos indicadores del reporte semanal, que queden solo en el mensual".
   //
-  // Sin lectura cargada no se inventa nada: se dice que falta y se explica cómo cargarla.
+  // `indicadoresMes` sigue calculándose porque lo usan el reporte mensual y la versión de
+  // texto para Telegram. Lo que se fue es el bloque del mail semanal.
+
+  // ── Protocolo de aplicaciones ──
+  // Primero lo accionable (lo que quedó sin registrar y lo que sigue pendiente hoy) y
+  // después el cumplimiento acumulado, que es el que dice si esto se sostiene o no.
+  // Lo que falta en las 4 semanas de la tabla, que es una ventana distinta a la de
+  // arriba (7 días). Sin esto, el reporte decía "todo registrado" al lado de una tabla
+  // que mostraba tareas sin registrar.
+  const pendientes4Sem = d.protocoloCumplimiento.reduce((a, c) => a + c.pendientes, 0);
+  const protoPendHtml = d.protocoloPendientes.length === 0 && d.protocoloHoy.length === 0
+    ? `<p style="margin:0 0 10px;font-size:13px;color:#059669">✓ Todas las tareas de ESTA SEMANA quedaron registradas.${
+        pendientes4Sem > 0
+          ? ` <span style="color:#b45309">Hacia atrás no: en las últimas 4 semanas quedaron ${pendientes4Sem} sin registrar (ver la tabla).</span>`
+          : ''}</p>`
+    : `<ul style="margin:0 0 10px;padding-left:18px;font-size:13px;color:#111">
+        ${d.protocoloPendientes.map((p) => `<li style="margin-bottom:3px;color:#dc2626">
+          <strong>${p.tarea.nombre}</strong> — sin registrar del ${fmtDiaCorto(p.fecha)}
+        </li>`).join('')}
+        ${d.protocoloHoy.map((p) => `<li style="margin-bottom:3px;color:#92400e">
+          <strong>${p.tarea.nombre}</strong> — ${p.estado === 'sin_decidir' ? 'falta que Marcelo defina qué se aplica' : 'pendiente de hoy'}
+        </li>`).join('')}
+      </ul>`;
+  // El detalle de lo que se fue de rango, con el valor y el límite. Va debajo de la tabla:
+  // la tabla dice cuántos, esto dice cuáles y cuánto.
+  const fueraDeRangoHtml = d.protocoloFueraDeRango.length === 0 ? '' : `
+    <p style="margin:10px 0 4px;font-size:12px;font-weight:600;color:#b45309">Mediciones fuera de rango esta semana</p>
+    <ul style="margin:0;padding-left:18px;font-size:12.5px;color:#374151;line-height:1.6">
+      ${d.protocoloFueraDeRango.map((f) => `<li>
+        <strong>${fmtDiaCorto(f.fecha)} · ${f.tarea}</strong>${f.responsable ? ` <span style="color:#9ca3af">(${f.responsable})</span>` : ''}:
+        ${f.motivos.join(' · ')}
+      </li>`).join('')}
+    </ul>`;
+
   const kmHtml = (() => {
     const unidades = d.ventasSemana.rucula.unidades + d.ventasSemana.lechuga.unidades + d.ventasSemana.albahaca.unidades;
     const unidadesAnt = d.ventasSemanaAnterior.rucula.unidades + d.ventasSemanaAnterior.lechuga.unidades + d.ventasSemanaAnterior.albahaca.unidades;
@@ -1405,88 +1461,83 @@ export function construirHtml(d: ReporteSemanalData): string {
       ${kmHtml}
     </div>`;
 
-  // ── Protocolo de aplicaciones ──
-  // Primero lo accionable (lo que quedó sin registrar y lo que sigue pendiente hoy) y
-  // después el cumplimiento acumulado, que es el que dice si esto se sostiene o no.
-  // Lo que falta en las 4 semanas de la tabla, que es una ventana distinta a la de
-  // arriba (7 días). Sin esto, el reporte decía "todo registrado" al lado de una tabla
-  // que mostraba tareas sin registrar.
-  const pendientes4Sem = d.protocoloCumplimiento.reduce((a, c) => a + c.pendientes, 0);
-  const protoPendHtml = d.protocoloPendientes.length === 0 && d.protocoloHoy.length === 0
-    ? `<p style="margin:0 0 10px;font-size:13px;color:#059669">✓ Todas las tareas de ESTA SEMANA quedaron registradas.${
-        pendientes4Sem > 0
-          ? ` <span style="color:#b45309">Hacia atrás no: en las últimas 4 semanas quedaron ${pendientes4Sem} sin registrar (ver la tabla).</span>`
-          : ''}</p>`
-    : `<ul style="margin:0 0 10px;padding-left:18px;font-size:13px;color:#111">
-        ${d.protocoloPendientes.map((p) => `<li style="margin-bottom:3px;color:#dc2626">
-          <strong>${p.tarea.nombre}</strong> — sin registrar del ${fmtDiaCorto(p.fecha)}
-        </li>`).join('')}
-        ${d.protocoloHoy.map((p) => `<li style="margin-bottom:3px;color:#92400e">
-          <strong>${p.tarea.nombre}</strong> — ${p.estado === 'sin_decidir' ? 'falta que Marcelo defina qué se aplica' : 'pendiente de hoy'}
-        </li>`).join('')}
-      </ul>`;
-  // El detalle de lo que se fue de rango, con el valor y el límite. Va debajo de la tabla:
-  // la tabla dice cuántos, esto dice cuáles y cuánto.
-  const fueraDeRangoHtml = d.protocoloFueraDeRango.length === 0 ? '' : `
-    <p style="margin:10px 0 4px;font-size:12px;font-weight:600;color:#b45309">Mediciones fuera de rango esta semana</p>
-    <ul style="margin:0;padding-left:18px;font-size:12.5px;color:#374151;line-height:1.6">
-      ${d.protocoloFueraDeRango.map((f) => `<li>
-        <strong>${fmtDiaCorto(f.fecha)} · ${f.tarea}</strong>${f.responsable ? ` <span style="color:#9ca3af">(${f.responsable})</span>` : ''}:
-        ${f.motivos.join(' · ')}
-      </li>`).join('')}
-    </ul>`;
-
-  const protoCumpFilas = d.protocoloCumplimiento.map((c) => `<tr>
-      <td style="padding:6px 10px;border-bottom:1px solid #eee;font-weight:600">${c.nombre}</td>
-      <td style="padding:6px 10px;border-bottom:1px solid #eee;text-align:right">${c.cerradas}/${c.correspondian}</td>
-      <td style="padding:6px 10px;border-bottom:1px solid #eee;text-align:right;color:${c.pendientes > 0 ? '#dc2626' : '#9ca3af'};font-weight:${c.pendientes > 0 ? '700' : '400'}">${c.pendientes}</td>
-      <td style="padding:6px 10px;border-bottom:1px solid #eee;text-align:right;color:${c.fueraDeRango > 0 ? '#b45309' : '#9ca3af'}">${c.fueraDeRango}</td>
-      <td style="padding:6px 10px;border-bottom:1px solid #eee;text-align:right;font-weight:800;color:${c.pct === null ? '#9ca3af' : c.pct >= 90 ? '#059669' : c.pct >= 70 ? '#b45309' : '#dc2626'}">${c.pct === null ? '—' : c.pct + '%'}</td>
-    </tr>`).join('');
-  const protocoloHtml = `
-    <h3 style="margin:0 0 8px;font-size:14px">Protocolo de aplicaciones <span style="font-weight:400;color:#9ca3af">(tareas fijas de la temporada)</span></h3>
+  // ── Protocolo: solo lo que falta ──────────────────────────────────────────────────
+  //
+  // Tenía la tabla de cumplimiento de las cuatro semanas, tarea por tarea, con seis filas
+  // en 100%. Marcos la sacó el 5-dic-2026: "solo avisame si hay algún faltante o algo que
+  // no se hizo en el protocolo de aplicaciones".
+  //
+  // Es lo correcto: seis filas en verde no son información, son el fondo contra el cual la
+  // única fila en rojo se vuelve invisible. Cuando está todo hecho alcanza con una línea
+  // que lo diga; cuando falta algo, lo que falta ocupa todo el bloque. El cumplimiento
+  // acumulado sigue entero en la pantalla de Protocolo, que es donde se mira cuando se
+  // quiere mirar eso.
+  const faltaAlgo = d.protocoloPendientes.length > 0 || d.protocoloHoy.length > 0
+    || pendientes4Sem > 0 || d.protocoloFueraDeRango.length > 0;
+  const protocoloHtml = !faltaAlgo
+    ? `<h3 style="margin:0 0 6px;font-size:14px">Protocolo de aplicaciones</h3>
+       <p style="margin:0 0 20px;font-size:13px;color:#059669">✓ Todo registrado y en rango — esta semana y las 4 anteriores.</p>`
+    : `<h3 style="margin:0 0 8px;font-size:14px">Protocolo de aplicaciones <span style="font-weight:400;color:#9ca3af">(solo lo que falta)</span></h3>
     ${protoPendHtml}
-    ${protoCumpFilas ? `<table style="border-collapse:collapse;width:100%;font-size:13px;margin-bottom:20px">
-      <thead><tr style="background:#f5f5f5">
-        <th style="padding:6px 10px;text-align:left">Tarea</th>
-        <th style="padding:6px 10px;text-align:right">Registradas (4 sem.)</th>
-        <th style="padding:6px 10px;text-align:right">Sin registrar (4 sem.)</th>
-        <th style="padding:6px 10px;text-align:right">Fuera de rango</th>
-        <th style="padding:6px 10px;text-align:right">Cumplimiento 4 sem.</th>
-      </tr></thead>
-      <tbody>${protoCumpFilas}</tbody>
-    </table>` : ''}
+    ${pendientes4Sem > 0 && d.protocoloPendientes.length === 0 && d.protocoloHoy.length === 0 ? '' : (pendientes4Sem > 0
+      ? `<p style="margin:0 0 10px;font-size:12.5px;color:#b45309">Y en las últimas 4 semanas quedaron ${pendientes4Sem} sin registrar.</p>`
+      : '')}
     ${fueraDeRangoHtml}
-  `;
+    <p style="margin:10px 0 20px;font-size:11px;color:#9ca3af;line-height:1.5">
+      El cumplimiento tarea por tarea de las 4 semanas está en la pantalla de Protocolo. Acá sale solo lo que falta.
+    </p>`;
 
   // Lo que se salió de lo normal esta semana, arriba de todo: si algo aparece acá es
   // porque superó un umbral explícito (ver destacadosDeLaSemana), no es un resumen.
   // Colores planos y tabla en vez de flex/grid, que es lo único que Gmail renderiza bien.
-  const COLOR_TONO = { malo: '#dc2626', bueno: '#059669', neutro: '#6b7280' } as const;
-  const ICONO_TONO = { malo: '🔴', bueno: '🟢', neutro: '•' } as const;
+  const COLOR_TONO = { malo: '#dc2626', aviso: '#b45309', bueno: '#059669', neutro: '#6b7280' } as const;
+  const ICONO_TONO = { malo: '🔴', aviso: '🟠', bueno: '🟢', neutro: '•' } as const;
+  // ── Dos bloques, uno por responsable ──────────────────────────────────────────────
+  //
+  // Marcos lo pidió así el 5-dic-2026: "que los temas estén separados por responsables,
+  // todo lo que sea Juan Pablo abajo de un título que diga Juan Pablo Ventas y todo lo
+  // operativo abajo de uno que diga Operaciones Marcelo".
+  //
+  // Y abajo de cada bloque, el botón para contestar: cada uno abre SUS temas, escribe una
+  // línea en cada uno y manda el resumen. Sin eso el reporte es de una sola dirección —
+  // sale, se lee, y lo que cada uno hizo al respecto no vuelve nunca.
+  const bloqueArea = (area: AreaDestacado, titulo: string, quien: string) => {
+    const items = d.destacados.filter((x) => x.area === area);
+    if (!items.length) {
+      return `<p style="margin:0 0 6px;font-size:13.5px;font-weight:800;color:#111">${titulo}</p>
+        <p style="margin:0 0 16px;font-size:12.5px;color:#059669">Sin nada fuera de lo normal esta semana.</p>`;
+    }
+    const link = `${BASE_APP}/reporte/responder?area=${area}`;
+    return `<p style="margin:0 0 6px;font-size:13.5px;font-weight:800;color:#111">${titulo}</p>
+      <table style="border-collapse:collapse;width:100%;font-size:13px;margin-bottom:10px">
+        ${items.map((x) => `<tr>
+          <td style="padding:4px 8px 4px 0;vertical-align:top;white-space:nowrap">${ICONO_TONO[x.tono]}</td>
+          <td style="padding:4px 0">
+            <strong style="color:${COLOR_TONO[x.tono]}">${x.titulo}</strong><br>
+            <span style="color:#6b7280">${x.detalle}</span>
+          </td>
+        </tr>`).join('')}
+      </table>
+      <p style="margin:0 0 20px">
+        <a href="${link}" style="display:inline-block;background:#166534;color:#fff;text-decoration:none;font-size:12.5px;font-weight:700;padding:7px 14px;border-radius:6px">
+          ${quien}: responder mis temas
+        </a>
+        <span style="display:block;margin-top:4px;font-size:11px;color:#9ca3af">
+          Se abre la lista con un renglón para contestar cada uno. Al terminar manda el resumen por mail.
+        </span>
+      </p>`;
+  };
+
   const destacadosHtml = d.destacados.length === 0
     ? `<div style="border-left:4px solid #d1d5db;background:#fafafa;padding:10px 14px;margin-bottom:22px">
          <p style="margin:0;font-size:13px;color:#6b7280">Sin movimientos fuera de lo normal esta semana — todo dentro de los rangos habituales.</p>
        </div>`
-    : `<div style="border-left:4px solid #111827;background:#fafafa;padding:12px 14px;margin-bottom:22px">
-         <p style="margin:0 0 8px;font-size:14px;font-weight:800">Para mirar esta semana</p>
-         <table style="border-collapse:collapse;width:100%;font-size:13px">
-           ${d.destacados.map((x) => `<tr>
-             <td style="padding:4px 8px 4px 0;vertical-align:top;white-space:nowrap">${ICONO_TONO[x.tono]}</td>
-             <td style="padding:4px 0">
-               <strong style="color:${COLOR_TONO[x.tono]}">${x.titulo}</strong><br>
-               <span style="color:#6b7280">${x.detalle}</span>
-             </td>
-           </tr>`).join('')}
-         </table>
+    : `<div style="border-left:4px solid #111827;background:#fafafa;padding:12px 14px 2px;margin-bottom:22px">
+         <p style="margin:0 0 12px;font-size:14px;font-weight:800">Para mirar esta semana</p>
+         ${bloqueArea('ventas', 'Juan Pablo — Ventas', 'Juan Pablo')}
+         ${bloqueArea('operaciones', 'Marcelo — Operaciones', 'Marcelo')}
        </div>`;
 
-  // ── El resumen de arriba, en tarjetas ────────────────────────────────────────────
-  //
-  // Con tablas y no con flex/grid: Outlook y Gmail ignoran la mitad del CSS moderno, y un
-  // resumen que se rompe en el cliente de mail donde se lee no sirve de nada. Dos columnas
-  // fijas, que es lo que entra bien en un celular.
-  // Las tarjetas de resumen salieron del mail: cada una repetía una tabla de más abajo
   // —Producción era idéntica a "Indicadores del mes", Ciclos y Pesos a "Ciclos y peso de
   // esta semana", Ocupación a su propia sección— y lo único que no estaba en ninguna tabla
   // (los cajones de la semana y el precio promedio) se movió al bloque de Ventas.
@@ -1585,7 +1636,6 @@ export function construirHtml(d: ReporteSemanalData): string {
       mira en Stocks el día que se cuenta la cámara.
     </p>
 
-    ${indicadoresHtml}
 
     ${controlFactHtml}
     ${protocoloHtml}
@@ -1787,6 +1837,12 @@ export async function enviarReporteSemanal(): Promise<{ ok: boolean; error?: str
     const destinatarios = destinatariosDe('email_reporte_semanal', configRows as any);
     if (!destinatarios.length) return { ok: false, error: 'email_reporte_semanal no tiene ningún mail válido' };
     const datos = await obtenerDatosReporteSemanal();
+
+    // Las alertas de la semana quedan guardadas antes de mandar el mail: el botón "responder
+    // mis temas" las lee de la planilla, no del mail. Si falla, el reporte sale igual —
+    // perder el mail del viernes por no poder escribir una hoja sería peor.
+    await guardarAlertasDeLaSemana(datos.fechaGenerado, datos.destacados).catch(() => {});
+
     const html = construirHtml(datos);
     const text = construirTexto(datos);
     const res = await fetch('https://api.resend.com/emails', {
