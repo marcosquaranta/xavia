@@ -26,6 +26,10 @@ import { calcularPlan, parseReparto, REPARTO_DEFAULT, tareasDelDia, siembraDelDi
 import { CATEGORIAS_GASTO } from '../types';
 import { clavesDeVenta } from '../clavesVenta';
 import { precioFinal } from '../estadisticasVentas';
+import {
+  pesoPromedioRango, pesoPromedioMes, cicloMesPromedio, ciclosPorSemana, mesAnteriorClamp,
+} from '../estadisticas';
+import { PESO_LECHUGA_MIN_GR, PESO_LECHUGA_MAX_GR } from '../pesoLechuga';
 
 // ── Las herramientas del asistente ────────────────────────────────────────────────────
 //
@@ -269,7 +273,10 @@ export const HERRAMIENTAS: Herramienta[] = [
   },
   {
     nombre: 'cosechas_del_periodo',
-    descripcion: 'Qué se cosechó en un rango de fechas, por variedad y por lote: unidades, plantas y kilos. Sirve para "cuánto cosechamos esta semana" o "cuánta rúcula salió en septiembre".',
+    descripcion: 'Qué se cosechó en un rango de fechas, por variedad y por lote: unidades, plantas, kilos, '
+      + 'descarte y el pesaje testigo de cada lote. Sirve para "cuánto cosechamos esta semana", "cuánta rúcula '
+      + 'salió en septiembre" o "cuántos kilos sacamos del lote N1-150". Para el peso promedio de un período y '
+      + 'los ciclos está pesos_y_ciclos.',
     schema: {
       type: 'object',
       properties: {
@@ -283,7 +290,7 @@ export const HERRAMIENTAS: Herramienta[] = [
       const [lotes, movimientos] = await Promise.all([p.lotes(), p.movimientos()]);
       const desde = String(a.desde), hasta = String(a.hasta);
       const porLote = new Map(lotes.map((l) => [String(l.id_lote), l]));
-      const porVariedad = new Map<string, { unidades: number; plantas: number; descarte: number; lotes: number }>();
+      const porVariedad = new Map<string, { unidades: number; plantas: number; descarte: number; lotes: number; kilos: number; lotes_sin_peso: number; pesos: number[] }>();
       const detalle: any[] = [];
       for (const m of movimientos) {
         if (String(m.tipo).toLowerCase() !== 'cosecha') continue;
@@ -291,22 +298,49 @@ export const HERRAMIENTAS: Herramienta[] = [
         if (f < desde || f > hasta) continue;
         const l = porLote.get(String(m.id_lote));
         const variedad = String(l?.variedad || 'sin variedad');
-        const prev = porVariedad.get(variedad) || { unidades: 0, plantas: 0, descarte: 0, lotes: 0 };
+        // El peso sale del lote, no del movimiento: el pesaje testigo se carga al cosechar y
+        // se guarda ahí. Sin esto la herramienta prometía kilos en su descripción y devolvía
+        // solo unidades, que es la forma más rápida de que el asistente conteste "no tengo
+        // acceso a los pesos" teniendo el dato cargado.
+        const pesoPaqGr = num(l?.peso_muestra_paquete_gr) > 0
+          ? num(l?.peso_muestra_paquete_gr)
+          : num(l?.peso_muestra_kg) > 0 ? Math.round(num(l?.peso_muestra_kg) * 1000) : 0;
+        const kilos = num(l?.peso_total_estimado_kg);
+        const prev = porVariedad.get(variedad) || { unidades: 0, plantas: 0, descarte: 0, lotes: 0, kilos: 0, lotes_sin_peso: 0, pesos: [] as number[] };
         prev.unidades += num(m.unidades_cosechadas);
         prev.plantas += num(m.plantas_estimadas);
         prev.descarte += num(m.descarte_reportado);
         prev.lotes += 1;
+        prev.kilos += kilos;
+        if (pesoPaqGr > 0) prev.pesos.push(pesoPaqGr); else prev.lotes_sin_peso += 1;
         porVariedad.set(variedad, prev);
         detalle.push({
           fecha: f, lote: m.id_lote, variedad,
           unidades: num(m.unidades_cosechadas), plantas: num(m.plantas_estimadas),
           descarte: num(m.descarte_reportado), cosechador: String(m.cosechador || ''),
+          peso_paquete_gr: pesoPaqGr || null,
+          kilos: kilos || null,
         });
       }
       return {
         desde, hasta,
-        por_variedad: [...porVariedad.entries()].map(([variedad, v]) => ({ variedad, ...v, unidades: Math.round(v.unidades), plantas: Math.round(v.plantas) })),
+        por_variedad: [...porVariedad.entries()].map(([variedad, v]) => ({
+          variedad,
+          unidades: Math.round(v.unidades),
+          plantas: Math.round(v.plantas),
+          descarte: v.descarte,
+          lotes: v.lotes,
+          kilos: Math.round(v.kilos * 10) / 10,
+          peso_paquete_gr_promedio: v.pesos.length
+            ? Math.round(v.pesos.reduce((a, x) => a + x, 0) / v.pesos.length)
+            : null,
+          lotes_sin_pesaje: v.lotes_sin_peso,
+        })),
         cosechas: detalle.sort((x, y) => y.fecha.localeCompare(x.fecha)).slice(0, 80),
+        nota: 'peso_paquete_gr es el pesaje testigo del lote y `kilos` el peso total estimado que calculó la '
+          + 'app al cosechar. Un null significa que ese lote se cosechó sin cargar el pesaje, no que pesara '
+          + 'cero; `lotes_sin_pesaje` dice cuántos son. Para el peso promedio de un período y los ciclos, '
+          + 'con la comparación contra el mes anterior, está la herramienta pesos_y_ciclos.',
       };
     },
   },
@@ -322,6 +356,56 @@ export const HERRAMIENTAS: Herramienta[] = [
       const { descartePorFaseMes, resumenDescartePorCultivo } = await import('../descarte');
       const meses = descartePorFaseMes(lotes, movimientos, camara, Math.max(1, Math.min(12, Number(a?.meses) || 6)));
       return { por_mes: meses, resumen_por_cultivo: resumenDescartePorCultivo(meses) };
+    },
+  },
+  {
+    nombre: 'pesos_y_ciclos',
+    descripcion: 'El peso promedio del paquete (en gramos) y los días de ciclo en fase 2, por cultivo. '
+      + 'Sirve para "cuánto está pesando la lechuga", "el peso promedio de la semana", "cómo venimos de ciclo" '
+      + 'o "estamos cosechando más chico que el mes pasado". Devuelve el rango pedido, el mes en curso y el '
+      + 'mes anterior para comparar, y las últimas 8 semanas de ciclo.',
+    schema: {
+      type: 'object',
+      properties: {
+        desde: { type: 'string', description: 'YYYY-MM-DD. Por defecto, los últimos 7 días.' },
+        hasta: { type: 'string', description: 'YYYY-MM-DD. Por defecto, hoy.' },
+      },
+    },
+    soloAdmin: false,
+    ejecutar: async (a, { p }) => {
+      const [lotes, movimientos] = await Promise.all([p.lotes(), p.movimientos()]);
+      const hoy = new Date();
+      const hasta = a?.hasta ? new Date(`${String(a.hasta)}T23:59:59`) : hoy;
+      const desde = a?.desde
+        ? new Date(`${String(a.desde)}T00:00:00`)
+        : new Date(hasta.getTime() - 7 * 86400000);
+      const mesAnt = mesAnteriorClamp(hoy);
+      const iso = (d: Date) => d.toISOString().split('T')[0];
+
+      // Las mismas funciones que usa el reporte semanal: si el asistente las recalculara
+      // por su cuenta, podría contestar un peso distinto del que dice el mail del viernes.
+      const pesoRango = pesoPromedioRango(lotes, desde, hasta);
+      const pesoMes = pesoPromedioMes(lotes, hoy);
+      const pesoMesAnterior = pesoPromedioMes(lotes, mesAnt);
+      const cicloMes = cicloMesPromedio(lotes, movimientos, hoy);
+      const cicloMesAnterior = cicloMesPromedio(lotes, movimientos, mesAnt);
+
+      return {
+        rango: { desde: iso(desde), hasta: iso(hasta) },
+        peso_paquete_gr: {
+          en_el_rango: pesoRango,
+          mes_en_curso: pesoMes,
+          mes_anterior: pesoMesAnterior,
+        },
+        ciclo_fase2_dias: { mes_en_curso: cicloMes, mes_anterior: cicloMesAnterior },
+        ciclo_ultimas_semanas: ciclosPorSemana(lotes, movimientos),
+        rango_objetivo_lechuga_gr: { minimo: PESO_LECHUGA_MIN_GR, maximo: PESO_LECHUGA_MAX_GR },
+        nota: 'El peso sale del pesaje testigo que se carga al cosechar cada lote (en lechuga el paquete ES '
+          + 'una planta). Un cero significa que en ese período no hubo ningún lote cosechado CON pesaje '
+          + 'cargado, no que haya pesado cero. El ciclo es la fase 2 (de trasplante a cosecha). '
+          + `En lechuga el rango acordado es ${PESO_LECHUGA_MIN_GR} a ${PESO_LECHUGA_MAX_GR} g por planta: `
+          + 'por debajo salió chica, por encima salió pasada.',
+      };
     },
   },
   {
