@@ -105,6 +105,22 @@ const CSS_TABLA = `
 .stk-edit:hover .stk-lapiz, .stk-lapiz:focus { opacity: 1; }
 `;
 
+// ── Que medio de pago es una tarjeta de credito ───────────────────────────────────────
+//
+// Una compra pagada con tarjeta se carga dos veces sin que nada avise: una acá, articulo por
+// articulo, y otra cuando el resumen del mes entra como un solo gasto por el total. Las dos
+// son plausibles, ninguna es un error por si misma, y el doble conteo recien aparece en el
+// resultado del mes como "los insumos se fueron al doble".
+//
+// Por el nombre y no por el dato, a diferencia de lo que hace el editor de cuentas: aca no
+// hay saldos a mano para mirarles el signo, solo la lista de medios de pago. Si algun dia hay
+// otra tarjeta, va en esta lista.
+const TARJETAS = ['visa', 'mastercard', 'amex', 'tarjeta'];
+const esTarjeta = (medio: string): boolean => {
+  const m = String(medio || '').toLowerCase();
+  return !!m && TARJETAS.some((t) => m.includes(t));
+};
+
 export default function StocksManager({ articulos, stocks, lotes, ventas, precios, clientes, gastosSugeridos, usuario, anioActual, mesActual }: Props) {
   const router = useRouter();
   const [anio, setAnio] = useState(anioActual);
@@ -785,6 +801,14 @@ export default function StocksManager({ articulos, stocks, lotes, ventas, precio
                       <p style={{ margin: '0 0 8px', fontSize: '12px', color: '#6b7280' }}>
                         Total: <strong>${fmt(Number(compraCantidad) * Number(compraPrecio), 0)}</strong>
                       </p>
+                    )}
+                    {esTarjeta(compraMedioPago) && (
+                      <div style={{ flex: '1 1 100%', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '6px', padding: '7px 10px', fontSize: '11.5px', color: '#92400e', lineHeight: 1.5 }}>
+                        <strong>Ojo con el resumen de la tarjeta.</strong> Esta compra se carga como un gasto más. Si el
+                        resumen de {compraMedioPago} también se cargó <em>por el total</em>, este insumo queda contado dos
+                        veces: una acá y otra adentro de ese total. El resumen va consumo por consumo —en Gastos,
+                        «Cargar varios gastos de una»— y ahí este renglón se destilda.
+                      </div>
                     )}
                     {/* A 30 días. El costo pertenece a este mes igual —criterio devengado—
                         pero la plata no salió, así que no puede bajar el saldo de la cuenta

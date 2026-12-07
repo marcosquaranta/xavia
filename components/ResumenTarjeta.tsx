@@ -45,7 +45,13 @@ export default function ResumenTarjeta({ categoriasPrevias = [], yaCargados = []
   // Queda destildable porque el resumen del banco es otra cosa: ahí cada movimiento sí pasó
   // el día que dice, y la fecha propia es el dato bueno.
   const [fechaParaTodos, setFechaParaTodos] = useState(true);
-  const [filas, setFilas] = useState<(LineaResumen & { usar: boolean; repetido?: GastoYaCargado | null })[]>([]);
+  // `razonIA` queda en la fila y se muestra debajo del desplegable: "igual que PAMPERO
+  // ROSARIO de octubre" se aprueba de un vistazo, y "no encontre nada parecido" avisa cual
+  // hay que mirar. Una categoria propuesta sin el porque se aprueba sin leerla.
+  const [filas, setFilas] = useState<(LineaResumen & { usar: boolean; repetido?: GastoYaCargado | null; razonIA?: string })[]>([]);
+  const [leyendo, setLeyendo] = useState(false);
+  const [clasificando, setClasificando] = useState(false);
+  const [notaOcr, setNotaOcr] = useState<string | null>(null);
   const [guardando, setGuardando] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; texto: string } | null>(null);
 
@@ -93,6 +99,85 @@ export default function ResumenTarjeta({ categoriasPrevias = [], yaCargados = []
       fecha: fechaDefecto, descripcion: '', monto: 0, categoria: 'gastos_generales',
       esTotal: false, esIngreso: false, usar: true, repetido: null,
     } as any]);
+  }
+
+  // ── De la captura al cuadro de texto ──────────────────────────────────────────────
+  //
+  // Devuelve TEXTO, no gastos: el texto entra al mismo `analizar` que el pegado a mano, y de
+  // ahi a la misma tabla, con la misma deteccion de totales, de ingresos y de repetidos. Dos
+  // caminos distintos para cargar un resumen serian dos lugares donde el aviso de duplicados
+  // puede quedar desactualizado. Y queda editable: lo que el modelo leyo mal se corrige
+  // tipeando, al lado de la imagen.
+  async function leerCaptura(archivos: FileList | null) {
+    if (!archivos?.length) return;
+    if (filas.length && !window.confirm('Se reemplaza el texto de arriba y la tabla de abajo. ¿Seguimos?')) return;
+    setLeyendo(true); setMsg(null); setNotaOcr(null);
+    try {
+      const imagenes = await Promise.all(Array.from(archivos).slice(0, 6).map((f) => new Promise<any>((ok, mal) => {
+        const fr = new FileReader();
+        fr.onerror = () => mal(new Error(`No se pudo leer ${f.name}`));
+        fr.onload = () => ok({
+          nombre: f.name, tipo: f.type || 'image/png',
+          // El dataURL viene como "data:image/png;base64,AAAA": solo va la parte de atras.
+          base64: String(fr.result || '').split(',')[1] || '',
+        });
+        fr.readAsDataURL(f);
+      })));
+      const r = await fetch('/api/gastos/resumen-imagen', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ imagenes }),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j?.error || 'No se pudo leer la captura.');
+      if (!String(j.texto || '').trim()) throw new Error('No se encontró ningún movimiento en la imagen.');
+      setTexto(j.texto);
+      setFilas([]);
+      setNotaOcr(String(j.comentario || '').trim() || null);
+    } catch (e: any) {
+      setMsg({ ok: false, texto: e?.message || 'No se pudo leer la captura.' });
+    } finally { setLeyendo(false); }
+  }
+
+  // ── Clasificar lo que quedó en la categoría por defecto ───────────────────────────
+  //
+  // El match por texto exacto ya resolvio lo que se repite igual. Lo que queda son los
+  // renglones cuyo comercio el resumen escribio distinto esta vez --"VIUMI *PAMPERO ROSA
+  // C.06/06" contra "VIUMI*PAMPERO ROSARIO"-- y esos son casi todos. Se mandan solo esos: no
+  // tiene sentido volver a preguntar por los que ya tienen antecedente exacto, y pisar una
+  // categoria corregida a mano seria perder trabajo.
+  async function clasificar() {
+    const pendientes = filas
+      .map((f, i) => ({ f, i }))
+      .filter(({ f }) => f.usar && f.categoria === 'gastos_generales' && String(f.descripcion || '').trim());
+    if (!pendientes.length) {
+      setMsg({ ok: true, texto: 'Todos los renglones tildados ya tienen una categoría propuesta.' });
+      return;
+    }
+    setClasificando(true); setMsg(null);
+    try {
+      const r = await fetch('/api/gastos/categorizar', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ descripciones: pendientes.map(({ f }) => f.descripcion.trim()) }),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j?.error || 'No se pudo clasificar.');
+      const porDesc = new Map<string, { categoria: string; razon: string }>();
+      for (const c of (j.categorias || [])) {
+        const k = String(c?.descripcion || '').trim().toUpperCase();
+        if (k && !porDesc.has(k)) porDesc.set(k, { categoria: String(c.categoria), razon: String(c.razon || '') });
+      }
+      let cambiados = 0;
+      setFilas((p) => p.map((x, i) => {
+        if (!pendientes.some((q) => q.i === i)) return x;
+        const prop = porDesc.get(String(x.descripcion || '').trim().toUpperCase());
+        if (!prop?.categoria) return x;
+        cambiados++;
+        return { ...x, categoria: prop.categoria, razonIA: prop.razon };
+      }));
+      setMsg({ ok: true, texto: `Se propuso categoría para ${cambiados} de ${pendientes.length} renglones. Revisalas antes de cargar.` });
+    } catch (e: any) {
+      setMsg({ ok: false, texto: e?.message || 'No se pudo clasificar.' });
+    } finally { setClasificando(false); }
   }
 
   function analizar() {
@@ -158,7 +243,7 @@ export default function ResumenTarjeta({ categoriasPrevias = [], yaCargados = []
       <div className="card" style={{ marginBottom: '14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
         <div>
           <p className="card-title" style={{ margin: 0 }}>Cargar varios gastos de una</p>
-          <p className="card-sub" style={{ margin: '2px 0 0' }}>Pegás el resumen de la tarjeta o del banco y salen todos los movimientos juntos, cada uno con su categoría.</p>
+          <p className="card-sub" style={{ margin: '2px 0 0' }}>Subís una captura o el PDF del resumen —o lo pegás— y salen todos los movimientos juntos, cada uno con su categoría.</p>
         </div>
         <button type="button" className="btn secondary" style={{ fontSize: '13px' }} onClick={() => setAbierto(true)}>Abrir →</button>
       </div>
@@ -188,6 +273,28 @@ export default function ResumenTarjeta({ categoriasPrevias = [], yaCargados = []
             usarla para todos los renglones
           </label>
         </div>
+      </div>
+
+      {/* ── Subir la captura o el PDF ───────────────────────────────────────────────
+          Marcos lo pidio asi: cargar una captura del resumen y pasarla a texto. Copiar
+          treinta renglones a mano es media hora y es donde se tipean mal los importes, que
+          es el peor lugar para equivocarse: un consumo con un digito de mas descuadra la
+          tarjeta y la diferencia aparece en otra cuenta. */}
+      <div style={{ marginBottom: '8px', padding: '8px 10px', border: '1px dashed #d1d5db', borderRadius: '6px', background: '#fcfcfb' }}>
+        <label style={{ fontSize: '11.5px', fontWeight: 700, color: '#374151', display: 'block', marginBottom: '3px' }}>
+          ¿Tenés una captura o el PDF del resumen?
+        </label>
+        <input type="file" accept="image/*,application/pdf" multiple disabled={leyendo || guardando}
+          onChange={(e) => { leerCaptura(e.target.files); e.target.value = ''; }}
+          style={{ fontSize: '11.5px' }} />
+        <p style={{ margin: '3px 0 0', fontSize: '10.5px', color: '#9ca3af', lineHeight: 1.45 }}>
+          {leyendo
+            ? 'Leyendo el resumen… puede tardar medio minuto.'
+            : 'Se transcribe al cuadro de abajo para que lo revises antes de cargar nada. Hasta 6 archivos.'}
+        </p>
+        {notaOcr && (
+          <p style={{ margin: '4px 0 0', fontSize: '11px', color: '#92400e', lineHeight: 1.45 }}>{notaOcr}</p>
+        )}
       </div>
 
       <textarea
@@ -220,6 +327,16 @@ export default function ResumenTarjeta({ categoriasPrevias = [], yaCargados = []
             }}
             disabled={guardando}>
             Limpiar
+          </button>
+        )}
+        {/* Clasificar con IA, despues de analizar. El match por texto exacto ya resolvio
+            lo que se repite igual; esto es para los comercios que el resumen escribe
+            distinto cada vez, que son casi todos. Aprende del historial de Xavia, no del
+            criterio del modelo: ver lib/categorizarGastosIA.ts. */}
+        {filas.length > 0 && (
+          <button type="button" className="btn secondary" style={{ fontSize: '12.5px' }}
+            onClick={clasificar} disabled={clasificando || guardando}>
+            {clasificando ? 'Clasificando…' : 'Clasificar con IA los que faltan'}
           </button>
         )}
         {filas.length > 0 && (
@@ -275,6 +392,11 @@ export default function ResumenTarjeta({ categoriasPrevias = [], yaCargados = []
                           <option key={c.value} value={c.value}>{c.label}</option>
                         ))}
                       </select>
+                      {f.razonIA && (
+                        <span style={{ display: 'block', fontSize: '10px', color: '#6b7280', maxWidth: '190px', lineHeight: 1.35 }}>
+                          {f.razonIA}
+                        </span>
+                      )}
                     </td>
                     <td style={{ padding: '3px 6px', textAlign: 'right' }}>
                       <input type="number" step="any" value={f.monto} disabled={guardando}

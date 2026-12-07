@@ -114,7 +114,11 @@ export function parsearResumen(
       monto: Math.abs(monto),
       categoria: categoriaPrevia(descripcion) || categoriaPorDefecto,
       esTotal: PALABRAS_TOTAL.test(descripcion),
-      esIngreso: PALABRAS_INGRESO.test(descripcion),
+      // Un importe NEGATIVO es plata a favor, diga lo que diga la descripcion. Antes solo se
+      // miraban las palabras, y un credito rotulado "AJUSTE" o "N.C. 4412" --que no es
+      // ninguna de las palabras de la lista-- entraba como gasto: la tarjeta quedaba
+      // descuadrada por el doble del importe y la diferencia aparecia en otra cuenta.
+      esIngreso: monto < 0 || PALABRAS_INGRESO.test(descripcion),
     });
   }
   return out;
