@@ -11,11 +11,12 @@ import type { ClienteVenta } from '@/lib/types';
 import { getCobranzas, importeCobranza } from '@/lib/xubio';
 import { leerSaldadas, numerosSaldados } from '@/lib/facturasSaldadas';
 import { claveComprobante } from '@/lib/comprobantes';
+import { notasDelCliente } from '@/lib/notasHuerfanas';
 import { cubrirConCobrosDeXubio, cierresDeCobrosApp, type CierreFactura } from '@/lib/facturasCliente';
 import { comprobantesParaMirar, cobranzasParaMirar } from '@/lib/xubioLectura';
 import { leerEdiciones, imputacionesManuales } from '@/lib/cobranzasEdit';
 import { leerAjustes, ajustesPorFactura } from '@/lib/ajusteFactura';
-import { correccionesPorFactura, importeAReclamar, explicarCorreccion } from '@/lib/correccionesFactura';
+import { correccionesPorFactura, totalesDeNotasEnXubio, importeAReclamar, explicarCorreccion } from '@/lib/correccionesFactura';
 import { leerNotas } from '@/lib/notaCredito';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -68,7 +69,7 @@ export async function GET(req: NextRequest) {
     // original. Se restan de la hoja de la app y no de la foto de Xubio porque la NC de hoy
     // no está en esa foto hasta mañana, y esperar un día para ver el efecto de una
     // corrección es exactamente lo que no puede pasar.
-    const correcciones = correccionesPorFactura(ajustesPorFactura(ajustesRaw), notasRaw);
+    const correcciones = correccionesPorFactura(ajustesPorFactura(ajustesRaw), notasRaw, undefined, totalesDeNotasEnXubio(comps));
 
     const k = norm(cli.nombre_xubio || cli.nombre_display);
 
@@ -115,9 +116,19 @@ export async function GET(req: NextRequest) {
       .sort((a, b) => b.fecha.localeCompare(a.fecha));
 
     // Las notas de crédito del período, para poder avisar que el saldo no es la suma simple.
-    const notasCredito = comps
-      .filter((c: any) => Number(c?.tipo) === 3 && norm(nombreClienteComprobante(c)) === k)
+    const compsDelCliente = comps.filter((c: any) => norm(nombreClienteComprobante(c)) === k);
+    const notasCredito = compsDelCliente
+      .filter((c: any) => Number(c?.tipo) === 3)
       .reduce((a: number, c: any) => a + (Number(c?.importetotal) || 0), 0);
+
+    // Las notas que están en Xubio y no dicen de qué factura son. Son las que hacen que un
+    // pago no cierre con ninguna combinación: el cliente las descontó y acá no figuran en
+    // ninguna factura. Van a la pantalla para poder asignarlas en el momento, que es el
+    // único rato en que alguien sabe cuál era.
+    // Van TODAS: las que no dicen de qué factura son, y las que están en otra. Las
+    // segundas son el caso de La Reina — la nota estaba bien puesta y el cliente la
+    // descontó de otra factura. Ver lib/notasHuerfanas.ts.
+    const notasCliente = notasDelCliente(compsDelCliente, notasRaw);
 
     // Por CLAVE y no por texto literal, igual que la precarga: el mismo comprobante escrito
     // distinto no se reconocía y una factura ya cobrada se seguía ofreciendo como abierta.
@@ -209,6 +220,7 @@ export async function GET(req: NextRequest) {
         cobradoTotal,
       ).map((f) => ({ ...f, reclamadaEl: reclamadas.get(f.numero) || '' })),
       notasCredito: Math.round(notasCredito),
+      notasDelCliente: notasCliente,
       // Lo cobrado que todavía NO está asignado a ninguna factura: es la plata que la app
       // reparte sola, y por lo tanto lo único que explica qué figura cubierto por deducción.
       cobradoTotal: Math.round(cobradoTotal),

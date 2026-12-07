@@ -7,7 +7,7 @@ import { comprobantesParaMirar } from '@/lib/xubioLectura';
 import { claveComprobante } from '@/lib/comprobantes';
 import { leerAjustes, ajustesPorFactura } from '@/lib/ajusteFactura';
 import { leerNotas } from '@/lib/notaCredito';
-import { correccionesPorFactura, importeAReclamar } from '@/lib/correccionesFactura';
+import { correccionesPorFactura, totalesDeNotasEnXubio, importeAReclamar } from '@/lib/correccionesFactura';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { getComprobantes } from '@/lib/xubio';
 import { enviarConsultaImputacion, type FacturaConsulta } from '@/lib/consultaImputacion';
@@ -68,7 +68,7 @@ export async function POST(req: NextRequest) {
       leerAjustes(),
       leerNotas(),
     ]);
-    const correcciones = correccionesPorFactura(ajustesPorFactura(ajustesRaw), notasRaw);
+    const correcciones = correccionesPorFactura(ajustesPorFactura(ajustesRaw), notasRaw, undefined, totalesDeNotasEnXubio(comps));
 
     const k = norm(cli.nombre_xubio || cli.nombre_display);
     const facturas: FacturaConsulta[] = [];

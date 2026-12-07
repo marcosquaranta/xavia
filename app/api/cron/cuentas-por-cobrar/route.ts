@@ -7,7 +7,7 @@ import { facturasPorCliente } from '@/lib/facturasCliente';
 import { leerSaldadas, numerosSaldados } from '@/lib/facturasSaldadas';
 import { leerEdiciones, imputacionesManuales } from '@/lib/cobranzasEdit';
 import { leerAjustes, ajustesPorFactura } from '@/lib/ajusteFactura';
-import { correccionesPorFactura } from '@/lib/correccionesFactura';
+import { correccionesPorFactura, totalesDeNotasEnXubio } from '@/lib/correccionesFactura';
 import { leerNotas } from '@/lib/notaCredito';
 import { claveComprobante } from '@/lib/comprobantes';
 import { nombreClienteVisible } from '@/lib/clientes';
@@ -101,7 +101,7 @@ export async function GET(req: NextRequest) {
     const todas = facturasPorCliente(
       comps, cobros, clientes, numerosSaldados(saldadas), cobranzas,
       imputacionesManuales(edicionesRaw, claveComprobante),
-      correccionesPorFactura(ajustesPorFactura(ajustesRaw), notas),
+      correccionesPorFactura(ajustesPorFactura(ajustesRaw), notas, undefined, totalesDeNotasEnXubio(comps)),
     );
 
     const filas: { id_control: string; cliente: string; monto: number; cantidad: number; masVieja: string; dias: number }[] = [];

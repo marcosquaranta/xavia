@@ -40,6 +40,37 @@ export interface CorreccionFactura {
   fecha: string;
 }
 
+// ══ Cuánto acreditó de verdad una nota de crédito ════════════════════════════════════
+//
+// La app guardaba en `importe` la suma de cantidad × precio, que para un cliente A es el
+// NETO: Xubio le agrega el IVA después. Y el importe de la FACTURA contra la que se resta
+// sale de Xubio, que viene con IVA. Así que toda NC de cliente A restaba un 10,5% de menos,
+// siempre, y la factura quedaba con un saldo que no existía.
+//
+// Se vio entero en La Reina (7-dic-2026): la NC A-00002-00000071 figuraba por $77.350 y en
+// Xubio era $85.471,75. La factura A-00002-00001051 quedaba con "faltan $85.472" y la orden
+// de pago del cliente descontaba exactamente eso. Se verificó en las diez notas de clientes
+// A que había cargadas: la razón es 1,105 en todas. En las B la razón es 1, porque ahí el
+// precio ya es final — por eso el error era invisible en la mitad de los casos.
+//
+// La verdad es la de Xubio: el total del comprobante, que es lo que el cliente descuenta.
+// Tomándolo de ahí quedan bien las notas viejas sin tocar ninguna fila, y las nuevas quedan
+// bien aunque la app guarde otra cosa. Para la nota emitida hoy, que todavía no entró a la
+// foto de Xubio, manda lo que guardó la app — por eso además se guarda con IVA en origen
+// (ver notaCredito.ts); esto es la red, no el único arreglo.
+export function totalesDeNotasEnXubio(comprobantes: any[]): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const c of comprobantes || []) {
+    if (Number(c?.tipo) !== 3) continue;
+    const k = claveComprobante(c?.numeroDocumento ?? (c as any)?.numero);
+    if (!k) continue;
+    // Las NC vienen en negativo: lo que importa es cuánto se acreditó.
+    const total = Math.abs(Math.round(Number(c?.importetotal ?? (c as any)?.importe) || 0));
+    if (total > 0) out.set(k, total);
+  }
+  return out;
+}
+
 // Las NC emitidas desde la app, agrupadas por la factura que acreditan.
 //
 // Solo las 'emitida': una anulada no acreditó nada, y restarla haría que la factura figure
@@ -52,11 +83,27 @@ export function notasPorFactura(
   // pantallas que no miran las NC de Xubio no pasan nada y se restan todas.
   yaRestadas?: Set<string>,
 ): Map<string, NotaCreditoRegistrada[]> {
-  const out = new Map<string, NotaCreditoRegistrada[]>();
+  // ── Una sola fila por número de nota ──────────────────────────────────────────────
+  //
+  // Un intento de emisión que falló después de que Xubio diera el número deja igual su fila
+  // acá, y entonces el mismo número aparece dos o tres veces —pasó con la A-00002-00000073,
+  // que está tres veces y con tres clientes distintos—. Una nota acredita UNA factura: sin
+  // esto, la misma plata se restaba de dos o tres facturas a la vez.
+  //
+  // Gana la que tiene CAE: es la que ARCA autorizó. Entre las que no tienen, la primera.
+  const porNumero = new Map<string, NotaCreditoRegistrada>();
   for (const f of filas || []) {
     const estado = String(f?.estado || '').trim();
     if (estado && estado !== 'emitida') continue;
-    if (yaRestadas?.has(claveComprobante(f?.numero_nc))) continue;
+    const num = claveComprobante(f?.numero_nc);
+    if (!num) continue;
+    const previa = porNumero.get(num);
+    if (!previa || (!String(previa.cae || '').trim() && String(f?.cae || '').trim())) porNumero.set(num, f);
+  }
+
+  const out = new Map<string, NotaCreditoRegistrada[]>();
+  for (const [num, f] of porNumero) {
+    if (yaRestadas?.has(num)) continue;
     const k = claveComprobante(f?.numero_factura);
     if (!k) continue;
     const l = out.get(k) || [];
@@ -71,6 +118,9 @@ export function correccionesPorFactura(
   ajustes: Map<string, AjusteAplicado>,
   notas: NotaCreditoRegistrada[],
   yaRestadas?: Set<string>,
+  // Lo que cada nota vale según Xubio, de `totalesDeNotasEnXubio`. Cuando está, manda:
+  // es el número con IVA que el cliente descuenta de verdad. Ver el comentario de arriba.
+  totalesXubio?: Map<string, number>,
 ): Map<string, CorreccionFactura> {
   const porNota = notasPorFactura(notas, yaRestadas);
   const out = new Map<string, CorreccionFactura>();
@@ -79,12 +129,18 @@ export function correccionesPorFactura(
     out.set(k, { importeApp: a.importeApp, creditado: 0, notas: [], motivo: a.motivo, fecha: a.fecha });
   }
 
+  const valorDe = (n: NotaCreditoRegistrada): number => {
+    const deXubio = totalesXubio?.get(claveComprobante(n?.numero_nc));
+    if (deXubio) return deXubio;
+    return Math.round(Number(n.importe)) || 0;
+  };
+
   for (const [k, lista] of porNota) {
     const previa = out.get(k);
-    const creditado = lista.reduce((s, n) => s + (Math.round(Number(n.importe)) || 0), 0);
+    const creditado = lista.reduce((s, n) => s + valorDe(n), 0);
     const detalle = lista.map((n) => ({
       numero: String(n.numero_nc || ''),
-      importe: Math.round(Number(n.importe)) || 0,
+      importe: valorDe(n),
       fecha: String(n.fecha || '').split(/[T ]/)[0],
     }));
     // Ajuste Y nota sobre la misma factura no debería pasar: al emitir la NC el ajuste se

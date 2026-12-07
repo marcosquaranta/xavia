@@ -18,7 +18,7 @@ import { cuentasFaltantes } from '@/lib/cuentasCobro';
 import { sugerirCombinaciones } from '@/lib/conciliacionCobro';
 import { claveComprobante } from '@/lib/comprobantes';
 import { leerAjustes, ajustesPorFactura } from '@/lib/ajusteFactura';
-import { correccionesPorFactura } from '@/lib/correccionesFactura';
+import { correccionesPorFactura, totalesDeNotasEnXubio } from '@/lib/correccionesFactura';
 import { leerNotas } from '@/lib/notaCredito';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import type { ClienteVenta } from '@/lib/types';
@@ -161,7 +161,7 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
   const imputadas = imputacionesManuales(edicionesRaw, claveComprobante);
   // Ajustes a mano Y notas de crédito emitidas. La NC es hoy el camino normal para
   // corregir una factura, y hasta ahora no bajaba la deuda en ninguna pantalla.
-  const ajustes = correccionesPorFactura(ajustesPorFactura(ajustesRaw), notasParaDeuda);
+  const ajustes = correccionesPorFactura(ajustesPorFactura(ajustesRaw), notasParaDeuda, undefined, totalesDeNotasEnXubio(cacheXubio));
 
   // ── Qué factura paga cada cobranza de Xubio ─────────────────────────────────────────
   //

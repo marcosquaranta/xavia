@@ -829,7 +829,7 @@ export async function emitirNotaCredito(args: {
   clienteId: number; esA: boolean; fecha: string; items: FacturaItem[]; facturaOriginal: string;
   // El transaccionid de la factura original. Si no viene, se busca por número.
   facturaId?: number;
-}): Promise<{ ok: boolean; numeroDocumento?: string; cae?: string; transaccionid?: number; error?: string; sinAsociar?: boolean }> {
+}): Promise<{ ok: boolean; numeroDocumento?: string; cae?: string; transaccionid?: number; error?: string; sinAsociar?: boolean; importeTotal?: number }> {
   const facturaId = args.facturaId && args.facturaId > 0
     ? args.facturaId
     : await idDeFacturaParaAsociar(args.clienteId, args.facturaOriginal);
@@ -903,6 +903,13 @@ export async function emitirNotaCredito(args: {
     numeroDocumento: res.data?.numeroDocumento,
     cae: res.data?.cae || res.data?.CAE,
     transaccionid: res.data?.transaccionid,
+    // Lo que la nota acredita DE VERDAD, con IVA. Los ítems se mandan al precio neto y el
+    // IVA lo agrega Xubio, así que la suma de cantidad × precio que calculó la app es un
+    // 10,5% menor en los clientes A. Esa suma era la que se guardaba, y después se restaba
+    // de una factura que sí viene con IVA: toda factura corregida quedaba con un saldo
+    // falso del 10,5% de la nota. Se devuelve el total de Xubio para guardar ese.
+    // Viene en negativo en los comprobantes: acá importa cuánto se acreditó.
+    importeTotal: Math.abs(Math.round(Number(res.data?.importetotal) || 0)) || undefined,
     // Se emitió pero sin la asociación formal: hay que vincularla a mano en Xubio antes de
     // presentarla. Decirlo es la diferencia entre arreglarlo hoy y descubrirlo en ARCA.
     //

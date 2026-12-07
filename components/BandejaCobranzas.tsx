@@ -1,5 +1,5 @@
 'use client';
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { sugerirCombinaciones, toleranciaDe } from '@/lib/conciliacionCobro';
 import { cuentasElegibles, cuentaSugerida, cantidadPreferidas, cuentasDeRetencion } from '@/lib/cuentasCobro';
@@ -151,6 +151,65 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
   // "Cobrada igual": el ajuste de un toque cuando el cliente pagó de menos y la diferencia
   // se da por buena. Tiene su propio estado porque no es la confirmación del cobro.
   const [dandoPorCobrada, setDandoPorCobrada] = useState(false);
+  // ── Las notas de crédito del cliente que no dicen a qué factura van ────────────────
+  //
+  // Son las que se emitieron directo en Xubio. El cliente las descuenta del pago y acá no
+  // figuran en ninguna factura, así que la combinación no cierra nunca y la diferencia no
+  // tiene explicación visible. Ver lib/notasHuerfanas.ts.
+  //
+  // `null` = todavía no se preguntó. No se piden al abrir la fila: las facturas vienen
+  // precargadas con la página y pedir esto siempre sería una consulta de más en el camino
+  // que se recorre cada vez. Se piden solas recién cuando aparece una diferencia, que es
+  // cuando sirven.
+  const [notasNC, setNotasNC] = useState<{ numero: string; fecha: string; importe: number; factura: string }[] | null>(null);
+  const [pidiendoNC, setPidiendoNC] = useState(false);
+  const [aplicandoNC, setAplicandoNC] = useState<string | null>(null);
+
+  async function traerNotasSinAsignar(id: string) {
+    if (!id) return;
+    setPidiendoNC(true);
+    try {
+      const r = await fetch(`/api/cobranzas/facturas?id_control=${encodeURIComponent(id)}`);
+      const j = await r.json();
+      setNotasNC(r.ok ? (j.notasDelCliente || []) : []);
+    } catch { setNotasNC([]); }
+    setPidiendoNC(false);
+  }
+
+  async function aplicarNota(nc: { numero: string; fecha: string; importe: number; factura: string }, factura: string) {
+    const texto = nc.factura
+      ? `La nota de crédito ${nc.numero} (${fmt$(nc.importe)}) está aplicada hoy a ${nc.factura} y va a pasar a ${factura}.\n\n`
+        + `El cliente debe lo mismo: cambia de cuál de sus facturas se descuenta. ${nc.factura} vuelve a su importe. ¿Confirmás?`
+      : `La nota de crédito ${nc.numero} (${fmt$(nc.importe)}) va a quedar aplicada a la factura ${factura}.\n\n`
+        + `No se emite nada ni se toca Xubio: se anota de qué factura es, y a partir de ahí esa factura figura por lo que de verdad hay que cobrar. ¿Confirmás?`;
+    if (!window.confirm(texto)) return;
+    setAplicandoNC(nc.numero); setErr(null);
+    try {
+      const r = await fetch('/api/cobranzas/nota-factura', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          numero_nc: nc.numero, numero_factura: factura, id_control: idControl,
+          cliente: clientes.find((c) => c.id_control === idControl)?.nombre || '',
+          importe: nc.importe, fecha: nc.fecha, mover: !!nc.factura,
+        }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j.error || 'No se pudo aplicar la nota de crédito');
+      // Se baja acá mismo en vez de volver a pedir las facturas: `traerFacturas` reusa las
+      // precargadas de la página, que siguen con el importe viejo.
+      // La factura nueva baja; la que la tenía antes, si había, vuelve a subir.
+      setFacturas((prev) => prev.map((x) => {
+        if (x.numero === factura) return { ...x, importe: Math.max(0, Math.round(x.importe) - nc.importe) };
+        if (nc.factura && x.numero === nc.factura) return { ...x, importe: Math.round(x.importe) + nc.importe };
+        return x;
+      }));
+      setNotasNC((prev) => (prev || []).map((x) => (x.numero === nc.numero ? { ...x, factura } : x)));
+      router.refresh();
+    } catch (e: any) {
+      setErr(e?.message || 'No se pudo aplicar la nota de crédito');
+    }
+    setAplicandoNC(null);
+  }
   // El resultado de volver a probar el automático, para contestar ahí mismo.
   const [reintento, setReintento] = useState<string | null>(null);
   const [reintentando, setReintentando] = useState(false);
@@ -239,7 +298,7 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
   }
 
   async function traerFacturas(id: string) {
-    setFacturas([]); setElegidas([]); setACuenta(false);
+    setFacturas([]); setElegidas([]); setACuenta(false); setNotasNC(null);
     recalcularRetencion(id);
     if (!id) return;
     // Si el cliente ya vino precargado, no hay nada que pedir.
@@ -249,7 +308,7 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
     try {
       const r = await fetch(`/api/cobranzas/facturas?id_control=${encodeURIComponent(id)}`);
       const j = await r.json();
-      if (r.ok) setFacturas(j.facturas || []);
+      if (r.ok) { setFacturas(j.facturas || []); setNotasNC(j.notasDelCliente || []); }
     } catch { /* si no se pueden traer, se confirma igual sin marcar facturas */ }
     setCargandoFacturas(false);
   }
@@ -267,6 +326,18 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
   // canceló facturas por la suma de las dos cosas, y buscar combinaciones por el neto hace
   // que la combinación correcta quede fuera de tolerancia justo cuando hay retención.
   const objetivo = importeNum + (Math.round(Number(retencion)) || 0);
+
+  // Las notas de crédito sin asignar se piden solas la PRIMERA vez que aparece una
+  // diferencia, y no al abrir la fila: en la inmensa mayoría de los cobros no hay
+  // diferencia y sería una consulta de más cada vez. Acá y no durante el render porque
+  // pedir datos mientras se dibuja vuelve a dibujar, y eso no termina.
+  useEffect(() => {
+    if (notasNC !== null || pidiendoNC || !idControl || elegidas.length !== 1) return;
+    const suma = facturas.filter((f) => elegidas.includes(f.numero)).reduce((a, f) => a + f.importe, 0);
+    if (!suma || Math.round(suma) - objetivo <= 0) return;
+    traerNotasSinAsignar(idControl);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [idControl, elegidas, facturas, objetivo, notasNC, pidiendoNC]);
 
   const sugerencias = useMemo(() => {
     if (!facturas.length) return [];
@@ -886,6 +957,62 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
                 )}
                 {suma > 0 && dif === 0 && <span style={{ fontWeight: 400 }}> (exacto)</span>}
               </p>
+            );
+          })()}
+
+          {/* ── Primero: ¿la diferencia es una nota de crédito? ───────────────────────
+              Antes de resignar nada hay que descartar lo más probable: que el cliente haya
+              descontado una NC que se emitió directo en Xubio y que por eso la app no
+              tiene atada a ninguna factura. Pasó con La Reina el 7-dic-2026 — faltaban
+              $85.472 y era exactamente la nota A-00002-00000071.
+
+              Aplicarla no emite nada ni toca Xubio: escribe de qué factura es, que es el
+              dato que Xubio no guarda de forma legible. */}
+          {(() => {
+            const suma = facturas.filter((f) => elegidas.includes(f.numero)).reduce((a, f) => a + f.importe, 0);
+            const dif = Math.round(suma) - objetivo;
+            if (!(dif > 0) || !suma || elegidas.length !== 1) return null;
+            // Se piden solas la primera vez que hay diferencia.
+            if (notasNC === null) {
+              return <p style={{ margin: '0 0 8px', fontSize: '11px', color: '#6b7280' }}>Buscando notas de crédito sin asignar…</p>;
+            }
+            // Las que ya están en ESTA factura no se ofrecen: su descuento ya está
+            // adentro del importe que se está comparando.
+            const utiles = notasNC.filter((n) => claveComprobante(n.factura) !== claveComprobante(elegidas[0]));
+            if (!utiles.length) return null;
+            const calzaAlguna = utiles.some((n) => Math.abs(n.importe - dif) <= 2);
+            return (
+              <div style={{ margin: '0 0 8px', padding: '8px 10px', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '7px' }}>
+                <p style={{ margin: '0 0 6px', fontSize: '11.5px', fontWeight: 700, color: '#1e40af' }}>
+                  {calzaAlguna
+                    ? 'La diferencia coincide con una nota de crédito de este cliente.'
+                    : `Este cliente tiene ${utiles.length === 1 ? 'una nota de crédito' : `${utiles.length} notas de crédito`} que no están descontadas de esta factura.`}
+                </p>
+                {utiles.map((n) => {
+                  const calza = Math.abs(n.importe - dif) <= 2;
+                  return (
+                    <div key={n.numero} style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', margin: '0 0 4px' }}>
+                      <span style={{ fontFamily: 'ui-monospace, monospace', fontSize: '11.5px', color: '#1e3a8a', fontWeight: calza ? 700 : 400 }}>
+                        {n.numero}
+                      </span>
+                      <span style={{ fontSize: '11.5px', color: '#1e3a8a', fontWeight: calza ? 700 : 400 }}>{fmt$(n.importe)}</span>
+                      <span style={{ fontSize: '10.5px', color: '#6b7280' }}>{fmtDia(n.fecha)}</span>
+                      {calza && <span style={{ fontSize: '10px', fontWeight: 700, color: '#166534', background: '#dcfce7', padding: '1px 7px', borderRadius: '999px' }}>ES LA DIFERENCIA</span>}
+                      {n.factura
+                        ? <span style={{ fontSize: '10.5px', color: '#92400e' }}>hoy está en <span style={{ fontFamily: 'ui-monospace, monospace' }}>{n.factura}</span></span>
+                        : <span style={{ fontSize: '10.5px', color: '#92400e' }}>sin factura asignada</span>}
+                      <button type="button" disabled={trabajando || !!aplicandoNC}
+                        onClick={() => aplicarNota(n, elegidas[0])}
+                        style={{ fontSize: '11px', fontWeight: 700, padding: '3px 10px', borderRadius: '6px', border: `1px solid ${calza ? '#166534' : '#bfdbfe'}`, background: calza ? '#166534' : 'white', color: calza ? 'white' : '#1e40af', cursor: trabajando || aplicandoNC ? 'not-allowed' : 'pointer' }}>
+                        {aplicandoNC === n.numero ? 'Aplicando…' : n.factura ? `Moverla a ${elegidas[0]}` : `Aplicar a ${elegidas[0]}`}
+                      </button>
+                    </div>
+                  );
+                })}
+                <span style={{ display: 'block', marginTop: '3px', fontSize: '10.5px', color: '#6b7280', lineHeight: 1.45 }}>
+                  Moverla no cambia cuánto debe el cliente: cambia de cuál de sus facturas se descuenta. No se emite nada ni se toca Xubio.
+                </span>
+              </div>
             );
           })()}
 

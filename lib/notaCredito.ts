@@ -25,7 +25,7 @@ import type { VentaDia, PrecioVenta, ClienteVenta } from './types';
 
 export const HOJA_NOTAS = 'NotasCredito';
 export const HEADERS_NOTAS = [
-  'numero_nc', 'numero_factura', 'id_control', 'cliente', 'fecha', 'importe',
+  'numero_nc', 'numero_factura', 'id_control', 'cliente', 'fecha', 'importe', 'importe_neto',
   'cae', 'mail_enviado', 'transaccionid', 'detalle', 'usuario', 'fecha_carga', 'estado',
 ];
 
@@ -35,7 +35,11 @@ export interface NotaCreditoRegistrada {
   id_control: string;
   cliente: string;
   fecha: string;
+  // Lo que la nota acredita, CON IVA: es lo que el cliente descuenta.
   importe: number | string;
+  // Lo que calculó la app (cantidad × precio, neto). Queda para poder explicar el
+  // número; lo que se resta de la factura es `importe`.
+  importe_neto?: number | string;
   cae: string;
   mail_enviado: string;
   transaccionid: number | string;
@@ -201,14 +205,29 @@ export async function emitirNCDeFactura(args: {
   // La hoja ya existía cuando se agregó esta columna, y `asegurarHoja` no toca una hoja que
   // ya está: sin esto `appendRowObj` descarta el dato en silencio —mapea contra el header
   // que hay— y la red de seguridad volvería a mandarle la nota al cliente mañana.
-  await asegurarColumnas(HOJA_NOTAS, ['mail_enviado']).catch(() => null);
+  // `importe` pasó a guardarse CON IVA (ver abajo) y `importe_neto` es lo que la app
+  // calculó. Las dos columnas se aseguran por lo mismo: la hoja ya existía.
+  await asegurarColumnas(HOJA_NOTAS, ['mail_enviado', 'importe_neto']).catch(() => null);
+  // ── Cuánto acredita, con IVA ──────────────────────────────────────────────────────
+  //
+  // `importe` es la suma de cantidad × precio, y el precio de un cliente A es NETO: el IVA
+  // lo agrega Xubio al emitir. Guardar ese número y después restarlo de una factura —que
+  // viene de Xubio, con IVA— dejaba toda factura corregida con un saldo falso del 10,5% de
+  // la nota. Lo vimos entero en La Reina el 7-dic-2026: la nota figuraba $77.350, en Xubio
+  // era $85.471,75, y la orden de pago del cliente descontaba los $85.471.
+  //
+  // Se guarda lo que Xubio dice que vale la nota. Si Xubio no lo devolvió queda el neto,
+  // que es lo que había antes, y el total igual se corrige al día siguiente cuando la nota
+  // entra a la foto de Xubio (ver totalesDeNotasEnXubio en correccionesFactura.ts).
+  const acreditado = r.importeTotal || Math.round(importe);
   await appendRowObj(HOJA_NOTAS, {
     numero_nc: r.numeroDocumento || '',
     numero_factura: numeroFactura,
     id_control: String(cli.id_control),
     cliente: String(cli.nombre_display || cli.nombre_xubio || ''),
     fecha: hoy,
-    importe: Math.round(importe),
+    importe: acreditado,
+    importe_neto: Math.round(importe),
     cae: completado.cae || '',
     mail_enviado: completado.mailEnviado,
     transaccionid: r.transaccionid || '',
@@ -234,7 +253,7 @@ export async function emitirNCDeFactura(args: {
     numeroNC: String(r.numeroDocumento || ''),
     numeroFactura,
     cliente: String(cli.nombre_display || cli.nombre_xubio || ''),
-    importe: Math.round(importe),
+    importe: acreditado,
     detalle: items.map((i) => `${i.cantidad} ${i.codigo}`).join(' · '),
     automatica: false,
     sinAsociar: r.sinAsociar,
@@ -242,7 +261,7 @@ export async function emitirNCDeFactura(args: {
     problemas: completado.problemas, omitido: completado.omitido,
   });
 
-  return { ok: true, numeroNC: r.numeroDocumento, cae: completado.cae, importe: Math.round(importe), sinAsociar: r.sinAsociar, mailEnviado: completado.mailEnviado, problemas: completado.problemas, omitido: completado.omitido };
+  return { ok: true, numeroNC: r.numeroDocumento, cae: completado.cae, importe: acreditado, sinAsociar: r.sinAsociar, mailEnviado: completado.mailEnviado, problemas: completado.problemas, omitido: completado.omitido };
 }
 
 // ── La nota de crédito que sale sola al corregir una factura ─────────────────────────
@@ -354,14 +373,29 @@ export async function emitirNCPorCorreccion(args: {
   // La hoja ya existía cuando se agregó esta columna, y `asegurarHoja` no toca una hoja que
   // ya está: sin esto `appendRowObj` descarta el dato en silencio —mapea contra el header
   // que hay— y la red de seguridad volvería a mandarle la nota al cliente mañana.
-  await asegurarColumnas(HOJA_NOTAS, ['mail_enviado']).catch(() => null);
+  // `importe` pasó a guardarse CON IVA (ver abajo) y `importe_neto` es lo que la app
+  // calculó. Las dos columnas se aseguran por lo mismo: la hoja ya existía.
+  await asegurarColumnas(HOJA_NOTAS, ['mail_enviado', 'importe_neto']).catch(() => null);
+  // ── Cuánto acredita, con IVA ──────────────────────────────────────────────────────
+  //
+  // `importe` es la suma de cantidad × precio, y el precio de un cliente A es NETO: el IVA
+  // lo agrega Xubio al emitir. Guardar ese número y después restarlo de una factura —que
+  // viene de Xubio, con IVA— dejaba toda factura corregida con un saldo falso del 10,5% de
+  // la nota. Lo vimos entero en La Reina el 7-dic-2026: la nota figuraba $77.350, en Xubio
+  // era $85.471,75, y la orden de pago del cliente descontaba los $85.471.
+  //
+  // Se guarda lo que Xubio dice que vale la nota. Si Xubio no lo devolvió queda el neto,
+  // que es lo que había antes, y el total igual se corrige al día siguiente cuando la nota
+  // entra a la foto de Xubio (ver totalesDeNotasEnXubio en correccionesFactura.ts).
+  const acreditado = r.importeTotal || Math.round(importe);
   await appendRowObj(HOJA_NOTAS, {
     numero_nc: r.numeroDocumento || '',
     numero_factura: numeroFactura,
     id_control: String(cli.id_control),
     cliente: String(cli.nombre_display || cli.nombre_xubio || ''),
     fecha: hoy,
-    importe: Math.round(importe),
+    importe: acreditado,
+    importe_neto: Math.round(importe),
     cae: completado.cae || '',
     mail_enviado: completado.mailEnviado,
     transaccionid: r.transaccionid || '',
@@ -387,7 +421,7 @@ export async function emitirNCPorCorreccion(args: {
     numeroNC: String(r.numeroDocumento || ''),
     numeroFactura,
     cliente: String(cli.nombre_display || cli.nombre_xubio || ''),
-    importe: Math.round(importe),
+    importe: acreditado,
     detalle: items.map((i) => `${i.cantidad} ${i.codigo}`).join(' · '),
     automatica: true,
     sinAsociar: r.sinAsociar,
@@ -396,7 +430,7 @@ export async function emitirNCPorCorreccion(args: {
     motivo: 'Se corrigieron las cantidades de la venta después de facturar',
   });
 
-  return { ok: true, numeroNC: r.numeroDocumento, cae: completado.cae, importe: Math.round(importe), mailEnviado: completado.mailEnviado, problemas: completado.problemas, omitido: completado.omitido };
+  return { ok: true, numeroNC: r.numeroDocumento, cae: completado.cae, importe: acreditado, mailEnviado: completado.mailEnviado, problemas: completado.problemas, omitido: completado.omitido };
 }
 
 // ── El mail de la nota de crédito ────────────────────────────────────────────────────

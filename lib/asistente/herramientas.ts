@@ -16,7 +16,7 @@ import { facturasPorCliente, diagnosticoReparto } from '../facturasCliente';
 import { leerSaldadas, numerosSaldados } from '../facturasSaldadas';
 import { leerEdiciones, imputacionesManuales } from '../cobranzasEdit';
 import { leerAjustes, ajustesPorFactura } from '../ajusteFactura';
-import { correccionesPorFactura } from '../correccionesFactura';
+import { correccionesPorFactura, totalesDeNotasEnXubio } from '../correccionesFactura';
 import { leerNotas } from '../notaCredito';
 import { claveComprobante } from '../comprobantes';
 import { nombreClienteVisible } from '../clientes';
@@ -590,7 +590,7 @@ export const HERRAMIENTAS: Herramienta[] = [
       const todas = facturasPorCliente(
         comprobantes, cobros, clientes, numerosSaldados(saldadasFilas), cobranzasXubio,
         imputacionesManuales(edic, claveComprobante),
-        correccionesPorFactura(ajustesPorFactura(ajustesRaw), await leerNotas()), diag,
+        correccionesPorFactura(ajustesPorFactura(ajustesRaw), await leerNotas(), undefined, totalesDeNotasEnXubio(comprobantes)), diag,
       );
       const norm = (x: any) => String(x || '').toLowerCase();
       const filtro = norm(a?.cliente);

@@ -7,7 +7,7 @@ import { importeCobranza } from '@/lib/xubio';
 import { comprobantesParaMirar, cobranzasParaMirar } from '@/lib/xubioLectura';
 import { leerSaldadas, numerosSaldados } from '@/lib/facturasSaldadas';
 import { leerAjustes, ajustesPorFactura } from '@/lib/ajusteFactura';
-import { correccionesPorFactura, importeAReclamar } from '@/lib/correccionesFactura';
+import { correccionesPorFactura, totalesDeNotasEnXubio, importeAReclamar } from '@/lib/correccionesFactura';
 import { leerNotas } from '@/lib/notaCredito';
 import { claveComprobante } from '@/lib/comprobantes';
 import { cuentaDeCobranza } from '@/lib/xubioCache';
@@ -67,7 +67,7 @@ export async function GET(req: NextRequest) {
     const saldadas = numerosSaldados(saldadasFilas);
     // Igual que la lista de facturas: la NC también baja lo que hay que cobrar. Si acá se
     // contara distinto, el mayor y la lista dirían dos cosas de la misma factura.
-    const ajustes = correccionesPorFactura(ajustesPorFactura(ajustesRaw), notasRaw);
+    const ajustes = correccionesPorFactura(ajustesPorFactura(ajustesRaw), notasRaw, undefined, totalesDeNotasEnXubio(comps));
     const k = norm(cli.nombre_xubio || cli.nombre_display);
     const delCliente = (c: any) => norm(nombreClienteComprobante(c)) === k;
 

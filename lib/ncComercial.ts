@@ -253,14 +253,18 @@ export async function emitirNCPorImporte(args: {
   // La hoja ya existía cuando se agregó esta columna, y `asegurarHoja` no toca una hoja que
   // ya está: sin esto `appendRowObj` descarta el dato en silencio —mapea contra el header
   // que hay— y la red de seguridad volvería a mandarle la nota al cliente mañana.
-  await asegurarColumnas(HOJA_NOTAS, ['mail_enviado']).catch(() => null);
+  // `importe` pasó a guardarse CON IVA (ver abajo) y `importe_neto` es lo que la app
+  // calculó. Las dos columnas se aseguran por lo mismo: la hoja ya existía.
+  await asegurarColumnas(HOJA_NOTAS, ['mail_enviado', 'importe_neto']).catch(() => null);
   await appendRowObj(HOJA_NOTAS, {
     numero_nc: r.numeroDocumento || '',
     numero_factura: numeroFactura,
     id_control: String(base.cliente.id_control),
     cliente: String(base.cliente.nombre_display || base.cliente.nombre_xubio || ''),
     fecha: hoy,
-    importe: Math.round(rep.importe),
+    // Con IVA, que es lo que el cliente descuenta. Ver notaCredito.ts.
+    importe: r.importeTotal || Math.round(rep.importe),
+    importe_neto: Math.round(rep.importe),
     cae: completado.cae || '',
     mail_enviado: completado.mailEnviado,
     transaccionid: r.transaccionid || '',
