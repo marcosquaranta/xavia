@@ -68,9 +68,9 @@ export const AVISOS: AvisoConfigurable[] = [
   },
   {
     clave: 'email_reporte_precios',
-    titulo: 'Precios por cliente (mensual)',
-    descripcion: 'El 20 de cada mes. Qué precios le cobramos a cada cliente, cuándo fue su último aumento y de cuánto fue —en porcentaje y en plata por mes—, del que más compra al que menos. Destaca a los que llevan más de 90 días sin aumento.',
-    porDefecto: ['marcos.quaranta@gmail.com'],
+    titulo: 'Precios por cliente (quincenal)',
+    descripcion: 'El 5 y el 20 de cada mes. Qué precios le cobramos a cada cliente, cuándo fue su último aumento y de cuánto fue —en porcentaje y en plata por mes—, del que más compra al que menos. Destaca a los que llevan más de 90 días sin aumento.',
+    porDefecto: ['marcos.quaranta@gmail.com', 'juanpablosoroeta@gmail.com'],
   },
   {
     clave: 'email_resumen_facturacion',

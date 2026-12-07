@@ -13,34 +13,61 @@ import { fechaArgentinaHoy } from '@/lib/ocupacion';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 120;
 
-// ── El reporte de precios, una vez por mes ───────────────────────────────────────────
+// ── El reporte de precios, cada dos semanas ──────────────────────────────────────────
 //
 // Para qué existe: decidir a quién aumentarle. Esa decisión necesita dos números al lado —
 // cuánto compra el cliente y hace cuánto que no se le sube— y estaban en pantallas
 // distintas. Un cliente grande con ocho meses sin aumento es un problema caro; uno chico al
 // que se le subió el mes pasado no es ninguno.
 //
-// Va el día 20 porque es cuando todavía se puede avisar un aumento para el mes que viene.
-// El 1 sería tarde y el 10 cae en medio del cierre del mes anterior.
+// ── Por qué el 5 y el 20, y no "cada 14 días" ──
+//
+// Marcos lo pidió quincenal el 7-dic-2026; antes era una vez por mes, el 20. El 20 se
+// mantiene porque tiene una razón: es cuando todavía se puede avisar un aumento para el mes
+// que viene. El 1 sería tarde y el 10 cae en medio del cierre del mes anterior.
+//
+// Contar 14 días corridos desde una fecha ancla haría que la corrida se vaya moviendo de
+// día y que dos veces al año caigan tres en un mes. Con dos días fijos del mes el reporte
+// llega siempre el mismo día, la mitad de ciclo queda cubierta, y toda la lógica de "ya se
+// mandó" sigue siendo comparar dos textos.
 //
 // Corre todos los días y chequea el día acá adentro, no en el cron de Vercel: una sola
-// corrida mensual que falle por un timeout de Sheets dejaría el mes sin reporte, y nadie se
-// enteraría hasta el mes siguiente. Se manda una sola vez por mes porque se anota la última
+// corrida que falle por un timeout de Sheets dejaría el período sin reporte, y nadie se
+// enteraría hasta el siguiente. Se manda una sola vez por período porque se anota la última
 // corrida en la hoja de configuración.
 const CLAVE_CONFIG = 'email_reporte_precios';
 const CLAVE_ULTIMO = 'reporte_precios_ultimo_mes';
-const DIA_DEL_MES = 20;
+const DIAS_DEL_MES = [5, 20];
 // ── Hasta cuándo se puede mandar ────────────────────────────────────────────────────
 //
-// El cron corre todos los días y manda solo si todavía no se mandó este mes. Eso depende
-// de que el "ya se mandó" quede guardado: si esa escritura falla, el aviso sale TODOS los
-// días del 20 en adelante. Fue lo que pasó.
+// El cron corre todos los días y manda solo si todavía no se mandó en este período. Eso
+// depende de que el "ya se mandó" quede guardado: si esa escritura falla, el aviso sale
+// TODOS los días a partir del 20. Fue lo que pasó.
 //
 // Esta ventana es el cinturón además de los tirantes. Aunque el flag no se guarde nunca,
-// el reporte puede repetirse a lo sumo cuatro veces y no once. Y como el fallo ahora se
-// informa (ver `guardado` más abajo), se puede arreglar en vez de descubrirlo por el
-// cuarto mail.
-const DIA_LIMITE = 23;
+// el reporte puede repetirse a lo sumo cuatro veces por período y no once. Y como el fallo
+// ahora se informa (ver `guardado` más abajo), se puede arreglar en vez de descubrirlo por
+// el cuarto mail.
+const DIAS_DE_GRACIA = 3;
+
+// En qué período cae hoy, o '' si hoy no toca. El valor es el que se guarda como "ya se
+// mandó": lleva el día justamente para que el del 5 y el del 20 sean dos cosas distintas y
+// uno no tape al otro. El que estaba guardado antes de esto es un '2026-11' pelado, que no
+// coincide con ninguno — así que la primera corrida después del cambio manda, que es lo
+// que corresponde.
+function periodoDe(hoy: string): string {
+  const dia = Number(hoy.slice(8, 10));
+  // De atrás para adelante: el día 20 cae dentro de la gracia del 20, no del 5.
+  for (const d of [...DIAS_DEL_MES].sort((a, b) => b - a)) {
+    if (dia >= d && dia <= d + DIAS_DE_GRACIA) return `${hoy.slice(0, 7)}-${String(d).padStart(2, '0')}`;
+  }
+  return '';
+}
+
+// El próximo día que toca, para poder decirlo cuando no se manda.
+function proximoDia(dia: number): number {
+  return DIAS_DEL_MES.find((d) => d > dia) ?? DIAS_DEL_MES[0];
+}
 // Qué ventana se mira para el volumen. 60 días y no 30: con 30, un cliente que esa semana
 // no pidió aparece como chico y queda al final de una lista que se ordena justamente por
 // eso.
@@ -84,19 +111,19 @@ export async function GET(req: NextRequest) {
       readSheet<ConfigItem>('Configuracion').catch(() => [] as ConfigItem[]),
     ]);
 
-    const mes = mesDe(hoy);
+    const periodo = periodoDe(hoy);
+    // Lo que se guarda como "ya se mandó". Si hoy no toca, igual hace falta un texto para
+    // el modo `ver`/`forzar`: se usa el mes, que es lo que había antes.
+    const mes = periodo || mesDe(hoy);
     const yaMandado = String(config.find((c) => String(c.clave).trim() === CLAVE_ULTIMO)?.valor || '').trim();
     if (!soloVer && !forzar) {
-      if (dia < DIA_DEL_MES) {
-        return NextResponse.json({ ok: true, enviado: false, hoy, motivo: `es el día ${dia}: se manda el ${DIA_DEL_MES}` });
-      }
-      if (dia > DIA_LIMITE) {
+      if (!periodo) {
         return NextResponse.json({ ok: true, enviado: false, hoy,
-          motivo: `es el día ${dia}: la ventana para mandarlo va del ${DIA_DEL_MES} al ${DIA_LIMITE}`,
-          ultimoMesGuardado: yaMandado || '(nada guardado)' });
+          motivo: `es el día ${dia}: se manda el ${DIAS_DEL_MES.join(' y el ')} de cada mes. El próximo es el ${proximoDia(dia)}`,
+          ultimoGuardado: yaMandado || '(nada guardado)' });
       }
-      if (yaMandado === mes) {
-        return NextResponse.json({ ok: true, enviado: false, hoy, motivo: `el reporte de ${mes} ya se mandó` });
+      if (yaMandado === periodo) {
+        return NextResponse.json({ ok: true, enviado: false, hoy, motivo: `el reporte del ${periodo} ya se mandó` });
       }
     }
 
@@ -157,12 +184,13 @@ export async function GET(req: NextRequest) {
 
     if (soloVer) {
       return NextResponse.json({
-        hoy, mes, dia,
+        hoy, dia, periodo: periodo || '(hoy no toca)',
         // Lo primero que hay que mirar si el reporte llega más de una vez: si esto no es
-        // el mes en curso, la marca no se guardó y por eso se repite.
-        ultimo_mes_guardado: yaMandado || '(nada guardado)',
-        se_repetiria: dia >= DIA_DEL_MES && dia <= DIA_LIMITE && yaMandado !== mes,
-        ventana: `del ${DIA_DEL_MES} al ${DIA_LIMITE}`,
+        // el período en curso, la marca no se guardó y por eso se repite.
+        ultimo_guardado: yaMandado || '(nada guardado)',
+        se_repetiria: !!periodo && yaMandado !== periodo,
+        dias_del_mes: DIAS_DEL_MES,
+        gracia_dias: DIAS_DE_GRACIA,
         clientes: activos.length,
         atrasados: atrasadosL.length,
         filas: activos.map((f) => ({
