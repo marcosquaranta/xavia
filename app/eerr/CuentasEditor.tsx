@@ -58,12 +58,23 @@ function esTarjeta(s: { calculado: number; real: number | null; inicial: number 
   return negativos.some((x) => x < 0) && !negativos.some((x) => x > 0);
 }
 
-export default function CuentasEditor({ anio, mes, saldos, movimientos, detalle = {} }: {
+export default function CuentasEditor({ anio, mes, saldos, movimientos, detalle = {}, teoricoHoy = null, hoyISO = '' }: {
   anio: number; mes: number; saldos: SaldoMes[];
   movimientos: MovimientoCuenta[];
   // El extracto de cada cuenta: todos los movimientos que forman el saldo calculado. Ver
   // movimientosDeCuenta en lib/cuentas.ts.
   detalle?: Record<string, MovimientoCuentaDetalle[]>;
+  // ── El saldo teorico A HOY, por cuenta ─────────────────────────────────────────────
+  //
+  // Null en los meses terminados, donde el teorico a hoy ES el de fin de mes y una segunda
+  // columna con el mismo numero solo haria dudar.
+  //
+  // En el mes en curso cambia para que sirva: uno mira el home banking el 12, tipea ese
+  // saldo, y la diferencia se compara contra el teorico AL 12 y no contra uno que incluye
+  // movimientos que todavia no pasaron. Asi el saldo real se puede cargar cualquier dia del
+  // mes, que es lo que pidio Marcos.
+  teoricoHoy?: Record<string, number> | null;
+  hoyISO?: string;
 }) {
   const router = useRouter();
   // Los límites del mes que se está cerrando. El formulario arranca en el último día de ESE
@@ -162,12 +173,23 @@ export default function CuentasEditor({ anio, mes, saldos, movimientos, detalle 
   // guardó. Antes venía del servidor: se tipeaba el saldo del resumen y la columna seguía
   // mostrando la diferencia vieja hasta que volvía el guardado — justo en el momento en que
   // uno mira si cerró, que es para lo único que sirve esa columna.
+  // Contra el teorico A HOY cuando el mes esta en curso, y contra el de fin de mes cuando
+  // termino. Es la misma columna porque es la misma pregunta --"el resumen que estoy mirando
+  // coincide con lo que la app tiene cargado"-- y la respuesta correcta depende de hasta
+  // cuando llega ese resumen. Comparar un saldo del dia 12 contra un teorico de fin de mes
+  // da un numero que no significa nada, y fue por eso que cargar el saldo a mitad de mes no
+  // servia para nada.
+  const teoricoDe = (s: SaldoMes): number => {
+    const t = teoricoHoy?.[s.medio];
+    return typeof t === 'number' ? t : s.calculado;
+  };
+
   function difDe(s: SaldoMes): number | null {
     const v = saldoReal[s.medio];
     if (v === undefined || String(v).trim() === '') return null;
     const n = Number(v);
     if (!isFinite(n)) return null;
-    return n - s.calculado;
+    return n - teoricoDe(s);
   }
 
   function guardarReal(s: SaldoMes) {
@@ -180,6 +202,12 @@ export default function CuentasEditor({ anio, mes, saldos, movimientos, detalle 
     setDudaSigno(null);
     llamar({ accion: 'saldo_guardar', anio, mes, medio_pago: s.medio, saldo_real: n });
   }
+
+  // Cuantas columnas tiene la tabla, para los renglones que la cruzan entera. Con la
+  // columna del teorico a hoy son nueve; sin ella, ocho. Hardcodeado en 8 hacia que el
+  // extracto quedara una columna corto justo en el mes en curso.
+  const COLS = teoricoHoy ? 9 : 8;
+  const diaCorto = hoyISO ? `${hoyISO.slice(8, 10)}/${hoyISO.slice(5, 7)}` : 'hoy';
 
   const totalMovido = movimientos.reduce((a, m) => a + (Number(m.monto) || 0), 0);
   const mesPrev = mes === 1 ? { anio: anio - 1, mes: 12 } : { anio, mes: mes - 1 };
@@ -271,11 +299,21 @@ export default function CuentasEditor({ anio, mes, saldos, movimientos, detalle 
         Click en el nombre de una cuenta para ver <strong>todos sus movimientos del mes</strong>, en orden y con el
         saldo corriendo: cobros, gastos y pases entre cuentas. La suma da el saldo teórico.
       </p>
+      {teoricoHoy && (
+        <p style={{ margin: '0 0 8px', fontSize: '11.5px', color: '#92400e', lineHeight: 1.5 }}>
+          El mes está en curso, así que hay <strong>dos</strong> saldos teóricos: el de fin de mes —que todavía le faltan
+          días por pasar— y el <strong>del {diaCorto}</strong>. Podés cargar el saldo real hoy mismo: la columna de
+          diferencia lo compara contra el del {diaCorto}, que es el que coincide con lo que te muestra el banco.
+        </p>
+      )}
       <div style={{ overflowX: 'auto' }}>
         <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: '640px' }}>
           <thead>
             <tr style={{ background: '#fafaf9' }}>
-              {['Cuenta', 'Inicial', '+ Cobrado', '− Gastos', '± Entre cuentas', '= Saldo teórico', 'Real del resumen', 'Dif.'].map((h, i) => (
+              {(teoricoHoy
+                ? ['Cuenta', 'Inicial', '+ Cobrado', '− Gastos', '± Entre cuentas', '= Teórico fin de mes', `= Teórico al ${diaCorto}`, 'Real del resumen', 'Dif.']
+                : ['Cuenta', 'Inicial', '+ Cobrado', '− Gastos', '± Entre cuentas', '= Saldo teórico', 'Real del resumen', 'Dif.']
+              ).map((h, i) => (
                 <th key={h} style={{ ...cel, textAlign: i === 0 ? 'left' : 'right', fontSize: '10px', color: '#6b7280', textTransform: 'uppercase', whiteSpace: 'nowrap' }}>{h}</th>
               ))}
             </tr>
@@ -323,7 +361,11 @@ export default function CuentasEditor({ anio, mes, saldos, movimientos, detalle 
                   <td style={{ ...celNum, color: s.cobranzas ? '#059669' : '#d1d5db' }}>{$(s.cobranzas)}</td>
                   <td style={{ ...celNum, color: s.gastos ? '#b45309' : '#d1d5db' }}>{$(s.gastos)}</td>
                   <td style={{ ...celNum, color: '#6b7280' }}>{$(s.entradas - s.salidas)}</td>
-                  <td style={{ ...celNum, fontWeight: 700 }}>{$(s.calculado)}</td>
+                  <td style={{ ...celNum, fontWeight: teoricoHoy ? 400 : 700, color: teoricoHoy ? '#9ca3af' : undefined }}>{$(s.calculado)}</td>
+                  {/* El teorico a hoy. En el mes en curso es el que importa --es contra el
+                      que se compara el resumen que uno tiene a mano-- asi que va en negrita
+                      y el de fin de mes queda gris: todavia le faltan dias por pasar. */}
+                  {teoricoHoy && <td style={{ ...celNum, fontWeight: 700 }}>{$(teoricoDe(s))}</td>}
                   <td style={{ ...cel, textAlign: 'right', whiteSpace: 'nowrap' }}>
                     {/* El "=" copia el teórico al real. Es el caso más común de todos: la
                         cuenta cerró y escribir el mismo número a mano es puro trabajo, con
@@ -334,9 +376,13 @@ export default function CuentasEditor({ anio, mes, saldos, movimientos, detalle 
                     <button type="button" title="Poner el mismo importe que el saldo teórico"
                       disabled={ocupado}
                       onClick={() => {
-                        const v = String(Math.round(s.calculado));
-                        setSaldoReal((p) => ({ ...p, [s.medio]: v }));
-                        llamar({ accion: 'saldo_guardar', anio, mes, medio_pago: s.medio, saldo_real: Math.round(s.calculado) });
+                        // El teorico que la columna de diferencia esta usando, no siempre el
+                        // de fin de mes: si no, a mitad de mes el boton "=" dejaba la
+                        // diferencia distinta de cero, que es justo lo contrario de lo que
+                        // significa apretarlo.
+                        const t = Math.round(teoricoDe(s));
+                        setSaldoReal((p) => ({ ...p, [s.medio]: String(t) }));
+                        llamar({ accion: 'saldo_guardar', anio, mes, medio_pago: s.medio, saldo_real: t });
                       }}
                       style={{
                         marginRight: '5px', width: '24px', height: '24px', padding: 0, borderRadius: '4px',
@@ -372,7 +418,7 @@ export default function CuentasEditor({ anio, mes, saldos, movimientos, detalle 
                 </tr>,
                 dudaSigno?.medio === s.medio ? (
                   <tr key={`${s.medio}-signo`}>
-                    <td colSpan={8} style={{ padding: '0 8px 8px' }}>
+                    <td colSpan={COLS} style={{ padding: '0 8px 8px' }}>
                       <div style={{ background: '#fef2f2', border: '1px solid #fecaca', borderRadius: '6px', padding: '8px 11px', fontSize: '12px', color: '#991b1b' }}>
                         El saldo de <strong>{s.medio}</strong> es una <strong>deuda</strong>: va en negativo. Cargado en
                         positivo, la caja del mes queda mal por el doble del número y la diferencia aparece en otra cuenta.
@@ -402,7 +448,7 @@ export default function CuentasEditor({ anio, mes, saldos, movimientos, detalle 
                 // ── El extracto de la cuenta ──────────────────────────────────────────
                 abierta === s.medio ? (
                   <tr key={`${s.medio}-det`}>
-                    <td colSpan={8} style={{ padding: '0 8px 10px' }}>
+                    <td colSpan={COLS} style={{ padding: '0 8px 10px' }}>
                       <div style={{ border: '1px solid #e5e7eb', borderRadius: '7px', padding: '8px 10px', background: '#fcfcfb' }}>
                         <p style={{ margin: '0 0 6px', fontSize: '11.5px', color: '#6b7280' }}>
                           Todo lo que movió <strong>{s.medio}</strong> este mes, en orden. La suma da el saldo teórico:

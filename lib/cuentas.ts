@@ -210,10 +210,21 @@ export function saldosDelMes(
   // plata, así que son el registro real de lo cobrado: sin esto la columna daba cero aunque
   // el mes estuviera lleno de cobros, porque solo miraba las líneas cargadas a mano.
   cobranzasXubio: { fecha: any; cuenta: any; importe: any }[] = [],
+  // ── Cortar el mes en una fecha ────────────────────────────────────────────────────
+  //
+  // Sin esto, el saldo teorico es siempre el del ULTIMO DIA del mes, y eso hace que a mitad
+  // de mes la cuenta no se pueda conciliar: uno mira el home banking el 12, tipea ese saldo,
+  // y la columna de diferencia lo compara contra un teorico que incluye movimientos de todo
+  // el mes. La diferencia da cualquier cosa y no quiere decir nada. Marcos lo pidio asi:
+  // tener el saldo teorico a la fecha de hoy ademas del de fin de mes.
+  //
+  // Una fecha posterior al fin de mes se ignora: un mes cerrado no se corta.
+  corte?: string,
 ): SaldoMes[] {
   const mm = String(mes).padStart(2, '0');
   const desde = `${anio}-${mm}-01`;
-  const hasta = `${anio}-${mm}-${String(new Date(anio, mes, 0).getDate()).padStart(2, '0')}`;
+  const finDeMes = `${anio}-${mm}-${String(new Date(anio, mes, 0).getDate()).padStart(2, '0')}`;
+  const hasta = corte && corte >= desde && corte < finDeMes ? corte : finDeMes;
   let mesPrev = mes - 1, anioPrev = anio;
   if (mesPrev === 0) { mesPrev = 12; anioPrev--; }
 

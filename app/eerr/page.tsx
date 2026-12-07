@@ -168,6 +168,21 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
   const resumenPasos = resumenChecklist(pasos);
 
   const esMesActual = anio === hoy.getFullYear() && mes === (hoy.getMonth() + 1);
+  // ── El saldo teorico A HOY ────────────────────────────────────────────────────────
+  //
+  // Solo tiene sentido en el mes en curso: en un mes terminado el teorico a hoy ES el de fin
+  // de mes. Se calcula con la misma funcion, cortada en la fecha de Argentina --no la del
+  // servidor, que en Vercel es UTC y a la noche ya esta en el dia siguiente.
+  //
+  // Sin esto, cargar el saldo real a mitad de mes no servia para nada: la diferencia se
+  // comparaba contra un teorico que ya incluia movimientos posteriores a la fecha del
+  // resumen que uno estaba mirando.
+  const teoricoHoy = esMesActual
+    ? Object.fromEntries(
+        saldosDelMes(gastos, cobranzas, saldosGuardados, anio, mes, cobranzasXubio, fechaArgentinaHoy())
+          .map((s) => [s.medio, s.calculado]),
+      )
+    : null;
   const hrefMes = (a: number, m: number) => `/eerr?anio=${a}&mes=${m}`;
   let mesSig = mes + 1, anioSig = anio;
   if (mesSig === 13) { mesSig = 1; anioSig++; }
@@ -329,6 +344,7 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
               anterior — que es cómo terminaba una transferencia de septiembre cargada con
               fecha de octubre. */}
           <CuentasEditor key={`${anio}-${mes}`} anio={anio} mes={mes} saldos={saldos}
+            teoricoHoy={teoricoHoy} hoyISO={fechaArgentinaHoy()}
             detalle={Object.fromEntries(saldos.map((s) => [
               s.medio,
               movimientosDeCuenta(s.medio, gastos, cobranzas, anio, mes, cobranzasXubio),
