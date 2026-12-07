@@ -54,7 +54,7 @@
     },
     {
       "path": "/api/cron/recordatorios-cobro",
-      "schedule": "0 12 * * 1"
+      "schedule": "0 11 * * 1"
     },
     {
       "path": "/api/cron/bandeja-pendiente",

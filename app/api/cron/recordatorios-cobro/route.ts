@@ -6,8 +6,21 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
 // Recordatorios de cobro semanales (ver lib/recordatoriosCobro.ts). Lo dispara Vercel Cron
-// los lunes a la mañana con las facturas de la semana; un admin también puede correrlo a
-// mano desde /cobranzas, y con ?simular=1 ve qué saldría sin que se mande nada.
+// los lunes con las facturas de la semana; un admin también puede correrlo a mano desde
+// /cobranzas, y con ?simular=1 ve qué saldría sin que se mande nada.
+//
+// ── La hora ──
+//
+// En vercel.json está en el slot de las 11 UTC = 8 de la mañana de Buenos Aires (Argentina
+// no tiene horario de verano, así que el offset es siempre -3). Lo pidió Marcos el
+// 7-dic-2026: antes estaba en el slot de las 9.
+//
+// Pero el slot NO es la hora exacta: Vercel dispara el cron en algún momento de esa hora, y
+// en esta cuenta cae sistemáticamente cerca del final. Las corridas registradas en la hoja
+// RecordatoriosCobro, con el slot de las 12 UTC, están todas a las 12:53. Así que esto sale
+// entre las 8 y las 9, en la práctica cerca de las 8:50. Si alguna vez hace falta que salga
+// antes de las 8 en punto, hay que bajar el slot a las 10 UTC y aceptar que puede salir
+// desde las 7.
 export async function GET(req: NextRequest) {
   const authHeader = req.headers.get('authorization');
   const cronSecret = process.env.CRON_SECRET;
