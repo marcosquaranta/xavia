@@ -13,8 +13,9 @@ export const maxDuration = 300;
 // ══ Las 8 de la mañana: facturar lo que esperó a propósito ════════════════════════════
 //
 // Hay clientes cuya ficha dice `comprobante_diferido = SI` (hoy, La Gallega). Sus ventas no
-// se facturan el día que se cargan: quedan PENDIENTE, y el comprobante se crea acá, con el
-// CAE y el mail en la misma pasada.
+// se facturan el día que se cargan: al cargarlas quedan marcadas PENDIENTE —en
+// /api/ventas/cargar, que es lo único que las pone en esta cola— y el comprobante se crea
+// acá, con el CAE y el mail en la misma pasada.
 //
 // Lo pidió Marcos (3-dic-2026) para tener la tarde y la noche de margen por si el reparto o
 // Juan Pablo corrigen algo.

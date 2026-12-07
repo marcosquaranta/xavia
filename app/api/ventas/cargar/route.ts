@@ -148,13 +148,35 @@ export async function POST(req: NextRequest) {
       // `emitirPendientes` no va a emitir, y el acuse quedaría en blanco sin decir por qué.
       // Las dos marcas juntas son contradictorias —facturar antes de la entrega y facturar
       // a la mañana siguiente— y la que manda es la última que pidió Marcos (3-dic-2026).
+      const marcadosAlCargar = fichas
+        .filter((c) => String((c as any).factura_al_cargar || '').trim().toUpperCase() === 'SI');
       const alCargar = new Set(
-        fichas
-          .filter((c) => String((c as any).factura_al_cargar || '').trim().toUpperCase() === 'SI')
-          .filter((c) => !esperaLaManana(c))
-          .map((c) => String(c.id_control)),
+        marcadosAlCargar.filter((c) => !esperaLaManana(c)).map((c) => String(c.id_control)),
+      );
+      // Los que tienen las dos marcas: no se facturan ahora, pero su venta tiene que quedar
+      // en la cola para que el pase de las 8 la encuentre.
+      const difierenAlCargar = new Set(
+        marcadosAlCargar.filter((c) => esperaLaManana(c)).map((c) => String(c.id_control)),
       );
       const paraFacturar = aCargar.filter((v) => alCargar.has(String(v.id_control)));
+
+      // ── Los diferidos: a la cola, sin emitir ──────────────────────────────────────
+      //
+      // Esto faltaba, y era el bug entero: al cliente diferido se lo saca de `alCargar`
+      // (bien, no hay que facturarlo ahora) pero su venta se guarda con `exportado` en
+      // blanco, y el cron de las 8 busca ventas en 'PENDIENTE'. Resultado: la venta no la
+      // facturaba nadie —ni al cargar ni a la mañana— y no fallaba nada, que es lo peor:
+      // La Gallega se quedaba sin factura y la app no tenía nada que avisar.
+      //
+      // 'PENDIENTE' es justamente "está en la cola de facturación". Marcarla acá no la
+      // factura: el cierre de las 14 también mira esa cola pero saltea a los diferidos
+      // (ver el filtro de `emitirPendientes`), así que la levanta solo el pase de las 8.
+      const aLaManana = aCargar.filter((v) => difierenAlCargar.has(String(v.id_control)));
+      if (aLaManana.length) {
+        await batchUpdateRows('Ventas', 'id_venta', aLaManana.map((v) => ({
+          keyValue: v.id_venta, fila: filaDe(v), updates: { exportado: 'PENDIENTE' },
+        })));
+      }
 
       // ── Ensayo: qué pasaría, sin emitir nada ─────────────────────────────
       //
