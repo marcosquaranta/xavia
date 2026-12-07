@@ -9,10 +9,7 @@ import type { Lote, Movimiento, Ubicacion, Variedad, VentaDia, ClienteVenta, Pre
 import { calcularPlan, tareasDelDia, siembraDelDia, parseReparto, REPARTO_DEFAULT, MARGEN_SIEMBRA, type SiembraHoy } from '@/lib/planificacion';
 import { calcularCapacidad, diasCicloDefault, trasplantesAgrupados, cosechasAgrupadas, type GrupoLotes } from '@/lib/planificacionServer';
 import { evolucionVentaPorArticulo, resumenMesActual } from '@/lib/estadisticasVentas';
-import { generarAlertas, motivoAlertaCosecha, alertasStockBajo, alertasCobrosComprometidos, type MotivoAlertaCosecha } from '@/lib/alertasPanel';
-import { comprometidasDeBandeja } from '@/lib/comprometidas';
-import { HOJA_BANDEJA, type ItemBandeja } from '@/lib/bandejaCobranzas';
-import { claveComprobante } from '@/lib/comprobantes';
+import { generarAlertas, motivoAlertaCosecha, alertasStockBajo, type MotivoAlertaCosecha } from '@/lib/alertasPanel';
 import { leerDescartes, sinDescartadas } from '@/lib/alertasDescartadas';
 import DescartarAlerta from '@/components/DescartarAlerta';
 import { calcularDriversMes } from '@/lib/usoTeorico';
@@ -21,7 +18,6 @@ import { calcularCamara, diferenciaAjustesMes, ventasDeHoyYaDescontadas, DIAS_CA
 const NOMBRE_CULTIVO_CAMARA: Record<string, string> = {
   rucula: 'Rúcula', lechuga_crespa: 'Lechuga crespa', lechuga_roble: 'Lechuga roble', albahaca: 'Albahaca',
 };
-import { saldoPorCliente, alertasCajones } from '@/lib/cajones';
 import { descartePorFaseMes } from '@/lib/descarte';
 import { germinacionYSupervivenciaMes } from '@/lib/germinacion';
 import { hayQueAvisarKm, esDiaDeAvisoKm, ultimaLectura, kmEnRango, VEHICULO_PARTNER, diasSinCargarKm, DIAS_ATRASO_INSISTENTE } from '@/lib/kilometraje';
@@ -266,20 +262,24 @@ export default async function PanelPage() {
   // tiempo transcurrido. El resto (mesadas vacías, sin siembras recientes, ocupación, etc.)
   // sí se muestra acá.
   let alertas = generarAlertas(lotes, tubosMesadas, ciclosRealesMap, ocGlobal).filter(a => a.categoria !== 'lote_atraso');
-  // Cajones que un cliente debe hace más de 7 días sin registrar movimiento — pedido
-  // explícito para que salte en las Alertas del home, no solo en la sección Cajones.
-  try {
-    const saldosCajones = saldoPorCliente(movimientosCajones, clientesPanel, hoy);
-    const alertasCajonesPanel = alertasCajones(saldosCajones, 7);
-    alertas = [
-      ...alertas,
-      ...alertasCajonesPanel.map(a => ({
-        tipo: 'warn' as const,
-        msg: `${a.nombre} debe ${a.saldo} cajones — sin movimiento hace ${a.diasSinMovimiento}d`,
-        categoria: 'general' as const,
-      })),
-    ];
-  } catch {}
+  // ── Lo que ya NO sale en las alertas de "Tareas de hoy" ────────────────────────────
+  //
+  // Los cajones que un cliente debe, y los cobros avisados sin imputar. Los dos estaban acá
+  // por pedido explícito en su momento, y los dos los sacó Marcos el 7-dic-2026.
+  //
+  // El motivo es lo que es este bloque: son las tareas de HOY, lo que hay que hacer en el
+  // galpón antes de que termine el día. Un cajón que no volvió hace nueve días y un cobro
+  // esperando imputación son cosas ciertas, pero no se resuelven hoy ni las resuelve quien
+  // mira esta pantalla, y mezcladas con "sembrar" y "sacar lo viejo de la cámara" le bajan
+  // el precio a todo lo demás: una lista donde la mitad no es para hoy se deja de leer.
+  //
+  // Ninguna de las dos se perdió, y es importante que siga siendo así:
+  //  · los cajones están en la sección Cajones y en el aviso de los lunes a Juan Pablo
+  //    (`email_cajones_lunes`);
+  //  · los cobros comprometidos están en la bandeja de Cobranzas, que es donde se imputan.
+  //    Ese aviso existía porque mientras esperan, sus facturas dejan de salir en el reclamo
+  //    del lunes — eso sigue siendo verdad, así que si algún día deja de verse en
+  //    Cobranzas hay que volver a avisarlo en algún lado, no dejarlo sin dueño.
   // Insumos con stock estimado por debajo del umbral de pedido (15 días de uso) — mismo
   // motor que ya se usa en Stocks (alertasStockBajo), a pedido explícito para que también
   // salten acá y no solo entrando a Stocks a revisar. Con link directo a Stocks (href).
@@ -297,14 +297,6 @@ export default async function PanelPage() {
     ];
   } catch {}
 
-  // Cobros avisados y todavía sin imputar. Están acá porque mientras esperan, sus facturas
-  // dejan de salir en el reclamo del lunes: si eso no se ve en ningún lado, una factura
-  // puede quedar sin reclamarse durante semanas sin que nadie haya decidido eso.
-  try {
-    const bandejaPanel = await readSheet<ItemBandeja>(HOJA_BANDEJA).catch(() => [] as ItemBandeja[]);
-    const { sinImputar } = comprometidasDeBandeja(bandejaPanel, fechaArgentinaHoy(), claveComprobante);
-    alertas = [...alertas, ...alertasCobrosComprometidos(sinImputar)];
-  } catch {}
 
   // Producto viejo en cámara. El stock de cámara ya se muestra abajo, pero el número que
   // ahí se ve es el total: 500 paquetes de ayer y 40 de hace ocho días se leen como stock
