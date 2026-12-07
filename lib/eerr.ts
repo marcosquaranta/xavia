@@ -440,9 +440,20 @@ export function desgloseVentas(d: Omit<DatosEERR, 'previsiones'>, anio: number, 
       if (qty <= 0) continue;
       const monto = qty * precioFinal(d.precios, String(v.id_control), v.sucursal, art.key, cli);
 
+      // ── Se lee y se escribe con la MISMA clave ────────────────────────────────
+      //
+      // Estaba `get(art.key)` y `set(art.label, a)`. Como nunca se guardaba nada bajo la
+      // clave, el get devolvia undefined SIEMPRE: cada venta arrancaba un acumulador
+      // nuevo en cero y el set pisaba el anterior. Resultado: cada articulo terminaba
+      // mostrando la ULTIMA venta del mes en vez del total.
+      //
+      // Se veia: "Rucula 100 u / $190.000" cuando solo La Gallega habia llevado 2.789 u,
+      // y los porcentajes daban 0,8% / 0,7% sin sumar nunca 100%. Por cliente estaba bien
+      // --ahi el get y el set usan los dos `nombreCli`-- y por eso el error no saltaba
+      // comparando las dos columnas: una mentia y la otra no.
       const a = porArticulo.get(art.key) || { label: art.label, unidades: 0, monto: 0 };
       a.unidades += qty; a.monto += monto;
-      porArticulo.set(art.label, a);
+      porArticulo.set(art.key, a);
 
       const c = porCliente.get(nombreCli) || { label: nombreCli, unidades: 0, monto: 0 };
       c.unidades += qty; c.monto += monto;

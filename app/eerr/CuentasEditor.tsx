@@ -353,6 +353,14 @@ export default function CuentasEditor({ anio, mes, saldos, movimientos, detalle 
                         width: '110px', textAlign: 'right', fontSize: '12.5px', padding: '3px 6px', borderRadius: '4px',
                         border: dudaSigno?.medio === s.medio ? '1px solid #dc2626' : '1px solid #e5e7eb',
                       }} />
+                    {/* La convención del signo, en la fila donde se tipea. Estaba explicada
+                        adentro del extracto y en el aviso que salta cuando se carga al
+                        revés: los dos lugares aparecen DESPUÉS, y la duda es antes. */}
+                    {esTarjeta(s) && (
+                      <div style={{ fontSize: '10px', color: '#9ca3af', textAlign: 'right', marginTop: '2px' }}>
+                        en negativo: es deuda
+                      </div>
+                    )}
                   </td>
                   {/* La diferencia sale de lo que está ESCRITO, no de lo último guardado.
                       Antes se leía del servidor: se tipeaba el saldo del resumen y la

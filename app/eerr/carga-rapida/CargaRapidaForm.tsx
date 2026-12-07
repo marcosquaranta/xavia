@@ -91,7 +91,8 @@ export default function CargaRapidaForm({
           }),
           transferencias: transferenciasLlenas.map((t) => ({
             medio_pago: t.medio_pago, medio_pago_destino: t.medio_pago_destino,
-            monto: Number(t.monto), descripcion: t.descripcion,
+            // En valor absoluto a propósito: ver la nota del signo más arriba.
+            monto: Math.abs(Number(t.monto)), descripcion: t.descripcion,
           })),
         }),
       });
@@ -169,6 +170,17 @@ export default function CargaRapidaForm({
       </p>
       <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#6b7280' }}>
         Plata que sale de una cuenta y entra a otra — no es un gasto. Acá también va el pago del resumen de la tarjeta.
+        {/* El signo. Marcos preguntó por qué el pago de la tarjeta le aparecía en negativo y
+            si no debería ir positivo. Acá el monto SIEMPRE va positivo: la dirección la dan
+            las dos cuentas, no el signo. Después, en los saldos, el mismo movimiento se ve
+            restando en la cuenta de donde salió y sumando en la que lo recibió, y eso es lo
+            que estaba viendo. Un negativo tipeado acá daría vuelta la transferencia sin que
+            nada avise, así que además se toma en valor absoluto al guardar. */}
+        <span style={{ display: 'block', marginTop: '3px' }}>
+          El monto va <strong>en positivo</strong>, siempre: la dirección la marcan las dos cuentas. En los saldos vas a
+          ver el mismo importe <strong>restando</strong> en la cuenta de la que salió y <strong>sumando</strong> en la que
+          lo recibió — eso está bien, es un solo movimiento visto de los dos lados.
+        </span>
       </p>
 
       {!yaHayPagoTarjeta && (

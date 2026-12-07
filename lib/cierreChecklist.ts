@@ -329,7 +329,7 @@ export function pasosDelCierre(args: {
       + 'La comparacion con el mes pasado se hace sobre la facturacion y no en pesos: con las ventas moviendose todos los '
       + 'meses, "gastamos mas en sustrato" no quiere decir nada si ademas se vendio mas. Lo que importa es cuanto pesa cada '
       + 'rubro sobre lo que se factura, y eso es lo que se compara.',
-    href: '/stocks',
+    href: `/stocks?anio=${anio}&mes=${mes}`,
     mensaje: mensajeFranco,
   });
 
@@ -369,7 +369,9 @@ export function pasosDelCierre(args: {
     ayuda: 'Un gasto de insumos que no se aplica a Stocks no entra al costo por ningun lado: no esta en el gasto del mes '
       + '(los insumos salen de Stocks) ni en el consumo (porque nunca se cargo la compra). Aplicarlo le suma la cantidad '
       + 'comprada al stock del articulo en el mes de la compra, y de ahi sale el costo cuando se cuenta el final.',
-    href: '/stocks',
+    // Al ancla y con el mes puesto. Antes era '/stocks' pelado: caias en la pantalla, en
+    // el mes de hoy --que no es el que estas cerrando-- y con la lista vacia.
+    href: `/stocks?anio=${anio}&mes=${mes}#insumos-pendientes`,
   });
 
   // ══ 4. Las diferencias de saldo, una por una ═══════════════════════════════════════

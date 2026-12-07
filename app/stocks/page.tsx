@@ -16,7 +16,10 @@ import DescartarAlerta from '@/components/DescartarAlerta';
 import ComprasDelMes from '@/components/ComprasDelMes';
 export const dynamic = 'force-dynamic';
 
-export default async function StocksPage() {
+// El anio y el mes vienen por la URL para que el checklist del cierre pueda mandar al mes
+// que se esta cerrando --que casi nunca es el mes en curso--. Sin esto el link abria en el
+// mes de hoy y la lista de compras pendientes aparecia vacia, que es peor que no linkear.
+export default async function StocksPage({ searchParams }: { searchParams?: { anio?: string; mes?: string } }) {
   const user = await getCurrentUser();
   if (!user) redirect('/login');
   let articulos: Articulo[] = [], stocks: StockMes[] = [], lotes: Lote[] = [];
@@ -37,7 +40,11 @@ export default async function StocksPage() {
     ]);
   } catch (e: any) { err = e?.message || 'Error'; }
 
-  const hoy = new Date();
+  const hoy = new Date();
+
+  const anioPedido = Number(searchParams?.anio) || hoy.getFullYear();
+
+  const mesPedido = Number(searchParams?.mes) || (hoy.getMonth() + 1);
   const valorizacionActual = calcularValorizacionMes(articulos, stocks, hoy.getFullYear(), hoy.getMonth() + 1);
 
   // Alertas de stock bajo (< 15 días de uso) — antes vivían en el Panel, se movieron acá
@@ -160,8 +167,8 @@ export default async function StocksPage() {
         <ComprasDelMes
           compras={compras}
           movimientos={movimientosStock}
-          anioActual={hoy.getFullYear()}
-          mesActual={hoy.getMonth() + 1}
+          anioActual={anioPedido}
+          mesActual={mesPedido}
         />
 
         <StocksManager
@@ -173,8 +180,8 @@ export default async function StocksPage() {
           clientes={clientes}
           gastosSugeridos={gastosSugeridos}
           usuario={user.email}
-          anioActual={hoy.getFullYear()}
-          mesActual={hoy.getMonth() + 1}
+          anioActual={anioPedido}
+          mesActual={mesPedido}
         />
       </div>
     </>

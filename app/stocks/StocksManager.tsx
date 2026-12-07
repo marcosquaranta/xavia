@@ -1040,8 +1040,12 @@ export default function StocksManager({ articulos, stocks, lotes, ventas, precio
 
           {/* Sugerencias de compra desde Gastos */}
           {gastosDelMes.length > 0 && (
-            <div className="card" style={{ marginBottom: '12px', border: '1px solid #fde68a', background: '#fffbeb' }}>
-              <p style={{ margin: '0 0 8px', fontSize: '13px', fontWeight: 700 }}>Sugerencias de compra desde Gastos — {gastosDelMes.length} pendiente(s)</p>
+            <div className="card" id="insumos-pendientes" style={{ marginBottom: '12px', scrollMarginTop: '16px', border: '1px solid #fde68a', background: '#fffbeb' }}>
+              <p style={{ margin: '0 0 2px', fontSize: '13px', fontWeight: 700 }}>Compras de insumos sin aplicar a Stocks — {gastosDelMes.length} pendiente(s)</p>
+              <p style={{ margin: '0 0 8px', fontSize: '11.5px', color: '#92400e', lineHeight: 1.45 }}>
+                Son gastos cargados con categoría Insumos que todavía no entraron a ningún stock. Decí qué artículo se
+                compró y cuánto, y la cantidad se suma al stock del mes de la compra.
+              </p>
               <table style={{ fontSize: '12px', width: '100%' }}>
                 <thead>
                   <tr>

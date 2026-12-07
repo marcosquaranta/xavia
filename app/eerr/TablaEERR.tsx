@@ -2,6 +2,7 @@
 import { Fragment, useState } from 'react';
 import type { EERR } from '@/lib/eerr';
 import { agruparGastos } from '@/lib/gastosAgrupados';
+import { LABEL_SUELDOS, agruparSueldosPorPersona, sueltosDeSueldos } from '@/lib/sueldosPorPersona';
 
 // Tabla del EERR con las mismas líneas que el Excel, en el mismo orden y aunque el mes no
 // tenga movimiento — si las líneas aparecen y desaparecen según el mes no se puede comparar
@@ -94,8 +95,72 @@ export interface DetalleLinea {
   esCompra: boolean;
 }
 
-export default function TablaEERR({ act, ant, nombre, nombrePrev, detalle = {}, detallePrev = {}, desglose }: {
+// ── Una torta chica, al lado de la lista ───────────────────────────────────────────
+//
+// La pidio Marcos el 7-dic-2026 para ventas por articulo y por cliente. No reemplaza la
+// tabla: la tabla tiene los numeros y la torta tiene la forma. Lo que la torta contesta de
+// un vistazo es "cuanto depende esto de uno solo", que en una lista de quince clientes
+// ordenada por monto hay que leer sumando.
+//
+// SVG inline y nada de librerias: son seis gajos y un total.
+const COLORES_TORTA = ['#166534', '#2563eb', '#b45309', '#7c3aed', '#0891b2', '#be123c', '#4b5563'];
+const GAJOS = 6;
+
+function Torta({ filas, total }: { filas: { label: string; monto: number }[]; total: number }) {
+  if (!(total > 0)) return null;
+  // Los seis mas grandes y el resto junto: con quince gajos no se distingue ninguno, y los
+  // chicos son justo los que no importan para la pregunta que la torta contesta.
+  const top = filas.slice(0, GAJOS);
+  const resto = filas.slice(GAJOS).reduce((a, f) => a + f.monto, 0);
+  const partes = resto > 0 ? [...top, { label: `Otros (${filas.length - GAJOS})`, monto: resto }] : top;
+
+  const R_ = 52, CX = 56, CY = 56;
+  let acum = 0;
+  const gajos = partes.map((f, i) => {
+    const desde = acum / total, hasta = (acum + f.monto) / total;
+    acum += f.monto;
+    // Un solo gajo que ocupa todo no se puede dibujar con un arco: el inicio y el fin
+    // caen en el mismo punto y el path queda vacio. Se dibuja como circulo entero.
+    if (hasta - desde >= 0.9999) {
+      return <circle key={f.label} cx={CX} cy={CY} r={R_} fill={COLORES_TORTA[i % COLORES_TORTA.length]} />;
+    }
+    const a0 = desde * 2 * Math.PI - Math.PI / 2;
+    const a1 = hasta * 2 * Math.PI - Math.PI / 2;
+    const x0 = CX + R_ * Math.cos(a0), y0 = CY + R_ * Math.sin(a0);
+    const x1 = CX + R_ * Math.cos(a1), y1 = CY + R_ * Math.sin(a1);
+    const grande = hasta - desde > 0.5 ? 1 : 0;
+    return (
+      <path
+        key={f.label}
+        d={`M ${CX} ${CY} L ${x0.toFixed(2)} ${y0.toFixed(2)} A ${R_} ${R_} 0 ${grande} 1 ${x1.toFixed(2)} ${y1.toFixed(2)} Z`}
+        fill={COLORES_TORTA[i % COLORES_TORTA.length]}
+      />
+    );
+  });
+
+  return (
+    <div style={{ display: 'flex', gap: '10px', alignItems: 'center', margin: '6px 0 2px', flexWrap: 'wrap' }}>
+      <svg width="112" height="112" viewBox="0 0 112 112" role="img" aria-label="Participacion sobre el total" style={{ flexShrink: 0 }}>
+        {gajos}
+      </svg>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', minWidth: 0 }}>
+        {partes.map((f, i) => (
+          <div key={f.label} style={{ display: 'flex', gap: '5px', alignItems: 'center', fontSize: '10.5px', color: '#4b5563' }}>
+            <span style={{ flexShrink: 0, width: '9px', height: '9px', borderRadius: '2px', background: COLORES_TORTA[i % COLORES_TORTA.length] }} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '150px' }}>{f.label}</span>
+            <span style={{ color: '#9ca3af', whiteSpace: 'nowrap' }}>{((f.monto / total) * 100).toFixed(1).replace('.', ',')}%</span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export default function TablaEERR({ act, ant, nombre, nombrePrev, detalle = {}, detallePrev = {}, desglose, nombresEquipo = [] }: {
   act: EERR; ant: EERR; nombre: string; nombrePrev: string;
+  // Los nombres del equipo, para agrupar la linea de Sueldos por persona en vez de por el
+  // texto del concepto. Vacio = se agrupa como el resto (ver lib/sueldosPorPersona.ts).
+  nombresEquipo?: string[];
   detalle?: Record<string, DetalleLinea>;
   // Los gastos del mes anterior de cada línea, para comparar concepto contra concepto.
   detallePrev?: Record<string, DetalleLinea>;
@@ -259,7 +324,22 @@ export default function TablaEERR({ act, ant, nombre, nombrePrev, detalle = {}, 
     // La lista cruda de movimientos servía para auditar, no para la pregunta que uno trae
     // al abrir una línea: "¿por qué subió?". Agrupado y ordenado por cuánto se movió, lo
     // que explica el cambio queda arriba de todo.
-    const todos = agruparGastos(det.items, prev?.items || []);
+    // ── Sueldos es la excepcion: se agrupa por PERSONA ───────────────────────────────
+    //
+    // En cualquier otro rubro el concepto es el texto, y agrupar por texto es lo que impide
+    // juntar dos proveedores distintos. En sueldos el concepto es la persona: lo que uno
+    // quiere saber al abrir la linea es cuanto costo cada uno, sueldo y adelantos juntos.
+    // Antes salian quince renglones para ocho personas, cada una partida en dos o tres, y
+    // todas marcadas NUEVO porque la descripcion lleva el mes adentro y nunca coincidia con
+    // la del mes anterior.
+    const esSueldos = label === LABEL_SUELDOS && nombresEquipo.length > 0;
+    const todos = esSueldos
+      ? agruparSueldosPorPersona(det.items, prev?.items || [], nombresEquipo)
+      : agruparGastos(det.items, prev?.items || []);
+    // Los que no se pudieron atribuir a nadie. Casi siempre quieren decir que un gasto quedo
+    // con la categoria equivocada --en la captura de Marcos habia un consumo de tarjeta
+    // adentro de Sueldos--, asi que el numero se dice en vez de esconderse.
+    const sueltos = esSueldos ? sueltosDeSueldos(det.items, nombresEquipo) : [];
     // ── Lo que no se repitió no ocupa un renglón ──────────────────────────────────
     //
     // Un concepto en cero este mes es algo que estuvo el mes pasado y ya no está. Aparecía
@@ -277,7 +357,16 @@ export default function TablaEERR({ act, ant, nombre, nombrePrev, detalle = {}, 
           <p style={{ margin: '0 0 5px', fontSize: '11px', color: '#6b7280' }}>
             {det.esCompra
               ? `Compras del mes de estos artículos — ${$(suma)}. La línea de arriba es el CONSUMO (había + compró − quedó), así que no tiene por qué dar lo mismo.`
-              : `${det.items.length} movimiento(s) en ${grupos.length} concepto(s) · ${$(suma)} · ordenados por cuánto se movieron contra ${nombrePrev}`}
+              : esSueldos
+                ? `${det.items.length} movimiento(s) de ${grupos.length} persona(s) · ${$(suma)} · sueldo y adelantos juntos, ordenados por cuánto se movieron contra ${nombrePrev}`
+                : `${det.items.length} movimiento(s) en ${grupos.length} concepto(s) · ${$(suma)} · ordenados por cuánto se movieron contra ${nombrePrev}`}
+            {sueltos.length > 0 && (
+              <span style={{ display: 'block', marginTop: '2px', color: '#b45309' }}>
+                {sueltos.length} movimiento(s) quedaron sin persona y van en renglón aparte. Es una de dos: o esa
+                persona no está cargada en Empleados —agregala y se agrupa sola—, o el gasto no es un sueldo y quedó
+                con la categoría equivocada.
+              </span>
+            )}
           </p>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11.5px' }}>
             <tbody>
@@ -417,6 +506,7 @@ export default function TablaEERR({ act, ant, nombre, nombrePrev, detalle = {}, 
                 <summary style={{ cursor: 'pointer', fontSize: '11.5px', fontWeight: 700, color: '#374151', listStyle: 'revert' }}>
                   {titulo} <span style={{ fontWeight: 400, color: '#9ca3af' }}>({filas.length})</span>
                 </summary>
+                <Torta filas={filas} total={filas.reduce((a, f) => a + f.monto, 0)} />
                 <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '11.5px', marginTop: '5px' }}>
                   <tbody>
                     {filas.map((f) => (
@@ -435,6 +525,40 @@ export default function TablaEERR({ act, ant, nombre, nombrePrev, detalle = {}, 
                         </td>
                       </tr>
                     ))}
+                    {/* El total. Faltaba, y sin el no hay forma de saber si la lista esta
+                        completa: fue justo asi que se vio que por articulo estaba mal
+                        --sumaba $798.000 contra $26.700.000 de ventas-- porque cada
+                        articulo mostraba su ultima venta en vez del total. Un desglose que
+                        no dice cuanto suma puede mentir sin que se note. */}
+                    {(() => {
+                      const totalFilas = filas.reduce((a, f) => a + f.monto, 0);
+                      const unidadesFilas = filas.reduce((a, f) => a + f.unidades, 0);
+                      const cierra = act.ventas.total > 0 && Math.abs(totalFilas - act.ventas.total) / act.ventas.total < 0.01;
+                      return (
+                        <>
+                          <tr style={{ borderTop: '1px solid #d6d3d1' }}>
+                            <td style={{ padding: '4px 6px 4px 0', fontWeight: 700 }}>Total</td>
+                            <td style={{ padding: '4px 6px 4px 0', textAlign: 'right', color: '#6b7280', whiteSpace: 'nowrap', fontWeight: 600 }}>
+                              {Math.round(unidadesFilas).toLocaleString('es-AR')} u
+                            </td>
+                            <td style={{ padding: '4px 0', textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }}>
+                              {$(totalFilas)}
+                            </td>
+                            <td style={{ padding: '4px 0 4px 8px', textAlign: 'right', color: '#6b7280', whiteSpace: 'nowrap', fontWeight: 600 }}>
+                              {act.ventas.total > 0 ? `${((totalFilas / act.ventas.total) * 100).toFixed(1).replace('.', ',')}%` : ''}
+                            </td>
+                          </tr>
+                          {!cierra && act.ventas.total > 0 && (
+                            <tr>
+                              <td colSpan={4} style={{ padding: '3px 0 0', fontSize: '10.5px', color: '#b45309', lineHeight: 1.45 }}>
+                                No cierra contra las ventas del mes ({$(act.ventas.total)}): falta {$(act.ventas.total - totalFilas)}.
+                                Casi siempre es un articulo sin precio cargado para ese cliente.
+                              </td>
+                            </tr>
+                          )}
+                        </>
+                      );
+                    })()}
                   </tbody>
                 </table>
               </details>

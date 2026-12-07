@@ -55,9 +55,13 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
   let saldadas: FacturaSaldada[] = [];
   // Los cobros registrados desde la app: de ahí sale cuánto retuvieron los clientes.
   let cobrosApp: CobroRegistrado[] = [];
+  // Los nombres del equipo. Se usan para agrupar la linea de Sueldos por PERSONA en vez de
+  // por el texto del concepto: ver lib/sueldosPorPersona.ts. Si la hoja no se puede leer,
+  // la linea vuelve al agrupado por concepto y el resto de la pantalla no se entera.
+  let empleados: { nombre?: string }[] = [];
   let err: string | null = null;
   try {
-    [articulos, stocks, gastos, ventas, precios, clientes, previsiones, cobranzas, saldosGuardados, cobranzasXubio, cobrosApp] = await Promise.all([
+    [articulos, stocks, gastos, ventas, precios, clientes, previsiones, cobranzas, saldosGuardados, cobranzasXubio, cobrosApp, empleados] = await Promise.all([
       readSheet<Articulo>('Articulos'), readSheet<StockMes>('Stocks'), readSheet<Gasto>('Gastos'),
       readSheet<VentaDia>('Ventas'), readSheet<PrecioVenta>('Precios').catch(() => []),
       readSheet<ClienteVenta>('Clientes').catch(() => []),
@@ -65,6 +69,7 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
       // Las cobranzas que ya están en Xubio: de ahí sale cuánto entró en cada cuenta.
       readSheet<CobranzaCache>(HOJA_COBRANZAS_CACHE).catch(() => [] as CobranzaCache[]),
       readSheet<CobroRegistrado>(HOJA_COBROS).catch(() => [] as CobroRegistrado[]),
+      readSheet<{ nombre?: string }>('Empleados').catch(() => [] as { nombre?: string }[]),
     ]);
     // Las facturas dadas por saldadas a mano: no mueven el puente, pero se muestran.
     saldadas = await leerSaldadas();
@@ -371,6 +376,7 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
 
         <TablaEERR act={act} ant={ant} nombre={nombre} nombrePrev={nombrePrev}
           desglose={desgloseVentas(datos, anio, mes)}
+          nombresEquipo={empleados.map((e) => String(e?.nombre || '')).filter(Boolean)}
           detalle={Object.fromEntries(
             [...act.costoVariable.lineas, ...act.costosFijos.lineas].map((l) => [
               l.label, gastosDeLinea(gastos, articulos, l.label, anio, mes),
