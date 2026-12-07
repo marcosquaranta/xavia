@@ -20,9 +20,7 @@ import ChecklistCierre from './ChecklistCierre';
 import InstruccionesCierre from './InstruccionesCierre';
 import { leerPasosManuales, marcadosDelMes } from '@/lib/cierreManual';
 import OrigenAplicacionCard from '@/components/OrigenAplicacion';
-import { origenYAplicacion, deudaProveedoresAlCierre, causasDeLaDiferencia } from '@/lib/origenAplicacion';
-import { pagadosEnRango } from '@/lib/proveedores';
-import { calcularValorizacionMes as valorizacionDelMes } from '@/lib/valorizacionStock';
+import { fondosDelMes } from '@/lib/fondosDelMes';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { leerArticulosExtra } from '@/lib/articulosVenta';
 import { leerSaldadas, type FacturaSaldada } from '@/lib/facturasSaldadas';
@@ -139,39 +137,20 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
       : null,
   }, anioPrev, mesPrev);
 
-  const mm = String(mes).padStart(2, '0');
-  const desdeMes = `${anio}-${mm}-01`;
-  const hastaMes = `${anio}-${mm}-${String(new Date(anio, mes, 0).getDate()).padStart(2, '0')}`;
-  const cobranzasMes = cobranzas
-    .filter((c) => { const f = String(c.fecha || '').split(/[T ]/)[0]; return f >= desdeMes && f <= hastaMes; })
-    .sort((a, b) => String(a.fecha).localeCompare(String(b.fecha)));
-  const saldos = saldosDelMes(gastos, cobranzas, saldosGuardados, anio, mes, cobranzasXubio);
-
-  // Lo cobrado del mes. Las cobranzas de Xubio vienen por el TOTAL de la factura —la retención
-  // incluida— así que esto ya cuenta la factura como cobrada entera, que es lo correcto: el
-  // cliente no quedó debiendo nada. Lo retenido vuelve a salir como gasto (ver lib/cobros.ts),
-  // y eso es lo que explica por qué a la cuenta entró menos.
-  // Lo que se dio por saldado a mano DENTRO del mes, por fecha de marcado: el día que
-  // alguien decide dejar de reclamar una factura es el día que esa plata se pierde, no el
-  // día en que se emitió. Casi siempre son facturas viejas, y por eso el monto no tiene
-  // relación con lo facturado del mes.
-  const saldadasDelMes = saldadas
-    .filter((f) => {
-      if (String(f.estado) === 'revertida') return false;
-      const d = String(f.fecha_marcado || '').split(/[T ]/)[0];
-      return d >= desdeMes && d <= hastaMes;
-    })
-    .reduce((a, f) => a + (Number(f.importe) || 0), 0);
-
-  const cobradoMesTotal =
-    cobranzasMes.reduce((a, c) => a + (Number(c.monto) || 0), 0)
-    + cobranzasXubio
-      .filter((c) => { const f = String(c.fecha || '').split(/[T ]/)[0]; return f >= desdeMes && f <= hastaMes; })
-      .reduce((a, c) => a + (Number(c.importe) || 0), 0);
-  // Los pasos que alguien marco a mano. La hoja no existe hasta el primer marcado. Va
-  // ANTES de armar los pasos: hay estados que dependen de ello --una diferencia de saldo
-  // descartada no es una diferencia pendiente-- y calcularlo despues dejaba el checklist
-  // diciendo que faltaban cosas que ya estaban dadas por revisadas.
+  // ── El puente entre el resultado y la caja ──
+  //
+  // Lo arma lib/fondosDelMes.ts, que es tambien lo que usa el analisis con IA de la
+  // diferencia. Estaba todo escrito aca adentro y era el unico lugar donde existia: con dos
+  // lugares que lo necesitan, dos armados del mismo puente pueden dar distinto, y un
+  // analisis sobre un numero que la pantalla no muestra no se puede verificar contra nada.
+  const F = fondosDelMes({
+    anio, mes,
+    resultado: act.resultado,
+    facturadoMes: act.ventas.total,
+    previsionesMes: (previsionesDelMes?.despidos || 0) + (previsionesDelMes?.sac || 0),
+    articulos, stocks, gastos, cobranzas, saldosGuardados, cobranzasXubio, saldadas,
+  });
+  const { fondos, saldos, saldosCaja, desdeMes, hastaMes, cobranzasMes } = F;
   const marcados = marcadosDelMes(await leerPasosManuales(), anio, mes);
   const pasos = pasosDelCierre({
     eerr: act, gastos, stocks, articulos, saldos, hayPrevision: !!guardada, anio, mes,
@@ -187,91 +166,6 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
     previsionDeHoy: previsionesSugeridas(base.masaSalarial),
   });
   const resumenPasos = resumenChecklist(pasos);
-
-  // ── Origen y aplicación de fondos ──
-  //
-  // El puente entre el resultado y la caja. Cada pieza se calcula con el dato que ya existe:
-  // la variación de deudores sale de lo facturado menos lo cobrado DEL MES (exacto con un
-  // mes de datos, a diferencia del saldo, que necesitaría toda la historia), la de
-  // proveedores de las compras que al cierre de cada mes todavía no estaban pagadas, y la de
-  // stock de la valorización que ya se calcula para el EERR.
-  const mmPrev = String(mesPrev).padStart(2, '0');
-  const finMesPrev = `${anioPrev}-${mmPrev}-${String(new Date(anioPrev, mesPrev, 0).getDate()).padStart(2, '0')}`;
-  const valorAct = valorizacionDelMes(articulos, stocks, anio, mes);
-  const valorPrev = valorizacionDelMes(articulos, stocks, anioPrev, mesPrev);
-  // 'Aporte socios' NO es una cuenta de caja.
-  //
-  // Es un medio de pago en la lista, así que aparece en la tabla de saldos como un banco
-  // más, con un saldo que se hunde cada vez que un socio paga algo de su bolsillo. Sumado al
-  // total de caja, hacía que la caja del mes cayera por plata que nunca estuvo en una cuenta
-  // de la empresa — y el puente se compensaba solo, sin que el número apareciera en ningún
-  // renglón. El total daba bien y la explicación no estaba en ninguna parte.
-  //
-  // Ahora sale de la caja y entra al puente como lo que es: un gasto real que no la tocó.
-  const esCaja = (x: { medio: string }) => x.medio !== 'Aporte socios';
-  const saldosCaja = saldos.filter(esCaja);
-  const sumaSaldos = (xs: typeof saldos, campo: 'inicial' | 'calculado') =>
-    xs.reduce((a, x) => a + (campo === 'inicial' ? x.inicial : (x.real ?? x.calculado)), 0);
-  // Solo se compara contra la caja si hay saldos reales cargados: con los calculados, la
-  // diferencia daría cero siempre y el bloque diría que todo cierra cuando no se sabe.
-  const hayCajaReal = saldosCaja.some((x) => x.real !== null) && saldosCaja.some((x) => x.hayInicial);
-
-  // Lo que los socios pagaron de su bolsillo este mes, por fecha de caja — el mismo criterio
-  // con el que se arma el saldo de cualquier cuenta.
-  const gastosSocios = pagadosEnRango(gastos, desdeMes, hastaMes)
-    .filter((g) => g.medio_pago === 'Aporte socios' && g.categoria !== 'movimiento_interno')
-    .reduce((a, g) => a + (Number(g.monto) || 0), 0);
-
-  // Lo que el resumen dice y la app no registró, sumado. Es la mitad del "sin explicar" que
-  // tiene nombre y cuenta; la otra mitad es que el puente no llega.
-  const difDeCuentas = saldosCaja
-    .filter((x) => x.real !== null)
-    .reduce((a, x) => a + (x.diferencia || 0), 0);
-  // Y cuánto movimiento quedó sin confirmar: el de las cuentas que no tienen saldo del
-  // resumen. No es un error, es incertidumbre — pero hay que poder ponerle un número, porque
-  // mientras sea grande el "sin explicar" no significa nada.
-  const sinReal = saldosCaja.filter((x) => x.real === null);
-  const movimientoSinConfirmar = sinReal.reduce((a, x) => a + Math.abs(x.calculado - x.inicial), 0);
-
-  const fondos = origenYAplicacion({
-    resultado: act.resultado,
-    facturadoMes: act.ventas.total,
-    cobradoMes: cobradoMesTotal,
-    saldadasMes: saldadasDelMes,
-    deudaProveedoresInicio: deudaProveedoresAlCierre(gastos, finMesPrev),
-    deudaProveedoresFin: deudaProveedoresAlCierre(gastos, hastaMes),
-    previsionesMes: (previsionesDelMes?.despidos || 0) + (previsionesDelMes?.sac || 0),
-    stockInicio: valorPrev.total ?? null,
-    stockFin: valorAct.total ?? null,
-    cajaInicio: hayCajaReal ? sumaSaldos(saldosCaja, 'inicial') : null,
-    cajaFin: hayCajaReal ? sumaSaldos(saldosCaja, 'calculado') : null,
-    gastosPagadosPorSocios: gastosSocios,
-    diferenciaDeCuentas: difDeCuentas,
-    movimientoSinConfirmar,
-    cuentasSinReal: sinReal.map((x) => x.medio),
-    // ── Los sospechosos del residuo ────────────────────────────────────────────────
-    //
-    // No entran en el puente —si entraran serían renglones, no residuo— pero son lo que
-    // más veces lo explica. Se calculan acá, de los mismos gastos que ya están leídos.
-    retencionesMes: gastos
-      .filter((g) => g.categoria === 'retenciones_sufridas')
-      .filter((g) => { const f = String(g.fecha || '').split(/[T ]/)[0]; return f >= desdeMes && f <= hastaMes; })
-      .reduce((a, g) => a + (Number(g.monto) || 0), 0),
-    internosSinDestino: (() => {
-      const rotos = gastos
-        .filter((g) => g.categoria === 'movimiento_interno' && !String((g as any).medio_pago_destino || '').trim())
-        .filter((g) => { const f = String(g.fecha || '').split(/[T ]/)[0]; return f >= desdeMes && f <= hastaMes; });
-      return { cantidad: rotos.length, monto: rotos.reduce((a, g) => a + (Number(g.monto) || 0), 0) };
-    })(),
-    pagosDeComprasViejas: gastos
-      .filter((g) => {
-        const fPago = String((g as any).fecha_pago || '').split(/[T ]/)[0];
-        const fCompra = String(g.fecha || '').split(/[T ]/)[0];
-        // Pagada en este mes, comprada antes: el costo fue en otro mes y la plata salió ahora.
-        return !!fPago && fPago >= desdeMes && fPago <= hastaMes && !!fCompra && fCompra < desdeMes;
-      })
-      .reduce((a, g) => a + (Number(g.monto) || 0), 0),
-  });
 
   const esMesActual = anio === hoy.getFullYear() && mes === (hoy.getMonth() + 1);
   const hrefMes = (a: number, m: number) => `/eerr?anio=${a}&mes=${m}`;
@@ -423,7 +317,7 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
         </div>
 
         <div id="fondos" style={{ scrollMarginTop: '16px' }}>
-          <OrigenAplicacionCard datos={fondos} causas={causasDeLaDiferencia(saldosCaja)} nombreMes={nombre} />
+          <OrigenAplicacionCard datos={fondos} causas={F.causas} nombreMes={nombre} anio={anio} mes={mes} />
         </div>
 
         <div className="card" id="cuentas" style={{ marginTop: '12px', scrollMarginTop: '16px' }}>

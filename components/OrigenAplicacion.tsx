@@ -1,5 +1,6 @@
 'use client';
 import type { OrigenAplicacion, CausaDiferencia } from '@/lib/origenAplicacion';
+import BuscarDiferencia from './BuscarDiferencia';
 
 // ── A dónde se fue el resultado del mes ──────────────────────────────────────────────
 //
@@ -12,8 +13,14 @@ import type { OrigenAplicacion, CausaDiferencia } from '@/lib/origenAplicacion';
 
 const fmt = (n: number) => (n < 0 ? '−' : '') + '$' + Math.abs(Math.round(n)).toLocaleString('es-AR');
 
-export default function OrigenAplicacionCard({ datos, causas = [], nombreMes }: { datos: OrigenAplicacion; causas?: CausaDiferencia[]; nombreMes: string }) {
+export default function OrigenAplicacionCard({ datos, causas = [], nombreMes, anio, mes }: {
+  datos: OrigenAplicacion; causas?: CausaDiferencia[]; nombreMes: string;
+  // El mes que se esta cerrando: lo necesita el analisis de la diferencia, que vuelve a
+  // leer los datos del servidor para poder mirar movimiento por movimiento.
+  anio: number; mes: number;
+}) {
   const { resultado, lineas, cajaEsperada, cajaReal, sinExplicar } = datos;
+  const { cajaInicio, cajaFin } = datos;
   const { porCuentasQueNoCierran, porElPuente, movimientoSinConfirmar, cuentasSinReal } = datos;
 
   return (
@@ -45,8 +52,20 @@ export default function OrigenAplicacionCard({ datos, causas = [], nombreMes }: 
             </tr>
           ))}
 
+          {/* ── Las dos son VARIACIONES ────────────────────────────────────────────
+              Decía "debería haber QUEDADO en caja" arriba de "lo que de verdad se MOVIÓ", y
+              las dos son lo mismo: cuánto se movió la caja en el mes, no cuánta hay. Un
+              saldo y una variación con etiquetas que no lo aclaran es exactamente lo que
+              hacía que el bloque no se entendiera —Marcos: "no es tan claro"— y encima
+              invita a comparar la variación esperada contra el saldo de la cuenta, que no
+              tienen por qué parecerse en nada. */}
           <tr style={{ borderTop: '2px solid #e5e7eb' }}>
-            <td style={{ padding: '7px 8px', fontWeight: 700 }}>Debería haber quedado en caja</td>
+            <td style={{ padding: '7px 8px', fontWeight: 700 }}>
+              Así debería haberse movido la caja
+              <span style={{ display: 'block', fontSize: '11px', fontWeight: 400, color: '#9ca3af' }}>
+                El resultado más todo lo de arriba. Es la variación del mes, no el saldo.
+              </span>
+            </td>
             <td style={{ padding: '7px 8px', textAlign: 'right', fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}>{fmt(cajaEsperada)}</td>
           </tr>
 
@@ -60,12 +79,29 @@ export default function OrigenAplicacionCard({ datos, causas = [], nombreMes }: 
           ) : (
             <>
               <tr>
-                <td style={{ padding: '7px 8px', fontWeight: 700 }}>Lo que de verdad se movió la caja</td>
+                <td style={{ padding: '7px 8px', fontWeight: 700 }}>
+                  Así se movió de verdad
+                  {cajaInicio !== null && cajaFin !== null && (
+                    <span style={{ display: 'block', fontSize: '11px', fontWeight: 400, color: '#9ca3af' }}>
+                      Sumando todas las cuentas: de {fmt(cajaInicio)} al cierre del mes anterior a {fmt(cajaFin)} al
+                      cierre de este.
+                    </span>
+                  )}
+                </td>
                 <td style={{ padding: '7px 8px', textAlign: 'right', fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}>{fmt(cajaReal)}</td>
               </tr>
               <tr style={{ background: Math.abs(sinExplicar || 0) > 1000 ? '#fffbeb' : '#f0fdf4' }}>
                 <td style={{ padding: '7px 8px', fontWeight: 700, color: Math.abs(sinExplicar || 0) > 1000 ? '#92400e' : '#166534' }}>
                   Sin explicar
+                  {/* La resta, dicha en palabras. El número solo no dice para qué lado está
+                      el problema, y "sin explicar: −$1.100.000" se lee igual de mal si falta
+                      plata que si sobra, que son dos búsquedas distintas. */}
+                  {Math.abs(sinExplicar || 0) > 1000 && (
+                    <span style={{ display: 'block', fontSize: '11px', fontWeight: 400, color: '#b45309' }}>
+                      La caja se movió {fmt(Math.abs(sinExplicar || 0))} {(sinExplicar || 0) > 0 ? 'mejor' : 'peor'} de lo
+                      que explican los renglones de arriba.
+                    </span>
+                  )}
                 </td>
                 <td style={{ padding: '7px 8px', textAlign: 'right', fontWeight: 800, fontVariantNumeric: 'tabular-nums', color: Math.abs(sinExplicar || 0) > 1000 ? '#92400e' : '#166534' }}>
                   {fmt(sinExplicar || 0)}
@@ -141,46 +177,13 @@ export default function OrigenAplicacionCard({ datos, causas = [], nombreMes }: 
             </div>
           )}
 
-          {/* ── El orden en que conviene buscar ───────────────────────────────────────
-              Las pistas de arriba dicen QUÉ puede ser; esto dice POR DÓNDE empezar. Están
-              ordenadas por lo que más veces resuelve y menos cuesta mirar: no tiene
-              sentido revisar factura por factura antes de haber cargado los saldos que
-              faltan, porque mientras falte un saldo el número ni siquiera es confiable. */}
-          <details style={{ marginTop: '9px' }}>
-            <summary style={{ cursor: 'pointer', fontSize: '11.5px', fontWeight: 700, color: '#92400e' }}>
-              Cómo buscar la diferencia, paso a paso
-            </summary>
-            <ol style={{ margin: '6px 0 0', paddingLeft: '18px', fontSize: '11.5px', color: '#374151', lineHeight: 1.6 }}>
-              <li>
-                <strong>Cargá los saldos del resumen que falten.</strong> Mientras una cuenta no tenga saldo real,
-                su movimiento entero está sin confirmar y el "sin explicar" no significa nada. Es lo primero
-                siempre, y muchas veces alcanza.
-              </li>
-              <li>
-                <strong>Mirá cuenta por cuenta, de la que más se despega a la que menos.</strong> El bloque de abajo
-                las ordena. Abrí la que más difiere: el extracto del mes muestra todos sus movimientos con el saldo
-                corriendo, y lo que buscás es el que está en el resumen y no está ahí, o el que está dos veces.
-              </li>
-              <li>
-                <strong>Revisá los movimientos entre cuentas.</strong> Una transferencia a la que le falta la punta
-                de entrada saca plata de un lado y no la pone en ninguno: descuadra las dos cuentas y el total.
-                Es la causa más común después de los saldos.
-              </li>
-              <li>
-                <strong>Fijate en la tarjeta aparte.</strong> Su saldo sale de dos lados —el resumen, y los consumos
-                cargados menos los pagos— y se cuadra distinto que una caja: abrí la cuenta y mirá la cuenta de la deuda.
-              </li>
-              <li>
-                <strong>Recién ahí, lo devengado contra lo pagado.</strong> Compras de otros meses pagadas en este,
-                retenciones, cobros que entraron por fuera. Es lo último porque es lo más caro de revisar y lo que
-                menos veces es la causa.
-              </li>
-            </ol>
-            <p style={{ margin: '6px 0 0', fontSize: '10.5px', color: '#9ca3af', lineHeight: 1.45 }}>
-              Si después de los cinco pasos sigue sin cerrar, anotalo y seguí: un mes puede quedar con un residuo
-              chico. Lo que no puede pasar es que crezca mes a mes — ahí hay algo sistemático y conviene mirarlo junto.
-            </p>
-          </details>
+          {/* ── Buscar el residuo ─────────────────────────────────────────────────────
+              Acá había un instructivo de cinco pasos, siempre el mismo, que no miraba los
+              datos del mes. Marcos: «no me es claro... me gustaría que pudieses buscar vos
+              con IA analizando toda la info y decirme qué puede ser». El problema no era el
+              orden de los pasos: era que le dejaba al lector todo el trabajo de cruzar los
+              números, que es justamente el trabajo. Ver components/BuscarDiferencia.tsx. */}
+          <BuscarDiferencia anio={anio} mes={mes} />
           {/* Cuánto de todo esto es directamente incertidumbre. No es un error: es que no
               hay con qué comparar. Mientras sea grande, el "sin explicar" no significa nada
               y buscar el movimiento que falta es perder el tiempo. */}

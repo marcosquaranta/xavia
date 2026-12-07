@@ -38,8 +38,16 @@ export interface LineaFondos {
 export interface OrigenAplicacion {
   resultado: number;
   lineas: LineaFondos[];
+  // Las dos son VARIACIONES del mes, no saldos: cuanto se movio la caja, no cuanto hay.
+  // Que la etiqueta dijera "deberia haber QUEDADO en caja" al lado de "lo que de verdad se
+  // MOVIO" era justo lo que hacia que el bloque no se entendiera: un saldo y una variacion
+  // leidos como si fueran lo mismo.
   cajaEsperada: number;
   cajaReal: number | null;   // null = no hay saldos cargados para comparar
+  // Los dos saldos de los que sale esa variacion, para poder mostrarlos. Sin ellos, "la caja
+  // se movio -$1.200.000" no se puede verificar contra nada: no se ve de cuanto a cuanto.
+  cajaInicio: number | null;
+  cajaFin: number | null;
   sinExplicar: number | null;
   // Sospechosos del residuo, con monto. No lo descomponen: ayudan a descartar.
   pistas: PistaResiduo[];
@@ -271,6 +279,8 @@ export function origenYAplicacion(e: EntradasFondos): OrigenAplicacion {
     lineas,
     cajaEsperada,
     cajaReal,
+    cajaInicio: e.cajaInicio === null ? null : Math.round(e.cajaInicio),
+    cajaFin: e.cajaFin === null ? null : Math.round(e.cajaFin),
     sinExplicar,
     porCuentasQueNoCierran,
     porElPuente,
