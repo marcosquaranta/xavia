@@ -148,6 +148,9 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
   // Qué factura tiene abierto el detalle de cómo se cerró.
   const [verCierre, setVerCierre] = useState<string | null>(null);
   const [trabajando, setTrabajando] = useState(false);
+  // "Cobrada igual": el ajuste de un toque cuando el cliente pagó de menos y la diferencia
+  // se da por buena. Tiene su propio estado porque no es la confirmación del cobro.
+  const [dandoPorCobrada, setDandoPorCobrada] = useState(false);
   // El resultado de volver a probar el automático, para contestar ahí mismo.
   const [reintento, setReintento] = useState<string | null>(null);
   const [reintentando, setReintentando] = useState(false);
@@ -883,6 +886,83 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
                 )}
                 {suma > 0 && dif === 0 && <span style={{ fontWeight: 400 }}> (exacto)</span>}
               </p>
+            );
+          })()}
+
+          {/* ── "Cobrada igual", cuando la diferencia se da por buena ──────────────────
+              El caso real: pagaron $85.472 de menos y no se les va a reclamar. Hasta
+              ahora había que abrir el lápiz de la factura, elegir "corregir solo en la
+              app", calcular a mano cuánto queda y escribir un motivo — cuatro pasos para
+              decir "dejalo así". Esto hace exactamente eso, de un toque.
+
+              NO emite nota de crédito y NO toca Xubio: baja lo que la app reclama, igual
+              que el lápiz, y queda asentado con motivo y usuario (lib/ajusteFactura).
+              Si lo que corresponde es acreditarle la diferencia de verdad, eso sigue
+              siendo la NC del lápiz, que es otra decisión.
+
+              Solo con UNA factura elegida: con varias no hay forma de saber en cuál queda
+              la diferencia, y repartirla sola sería inventar un número. */}
+          {(() => {
+            if (dandoPorCobrada) return <p style={{ margin: '0 0 8px', fontSize: '11.5px', color: '#6b7280' }}>Ajustando la factura…</p>;
+            const suma = facturas.filter((f) => elegidas.includes(f.numero)).reduce((a, f) => a + f.importe, 0);
+            const dif = Math.round(suma) - objetivo;
+            if (!(dif > 0) || !suma) return null;
+            if (elegidas.length !== 1) {
+              return (
+                <p style={{ margin: '0 0 8px', fontSize: '10.5px', color: '#6b7280', lineHeight: 1.45 }}>
+                  Si esa diferencia se da por buena, ajustá con el lápiz la factura donde queda:
+                  con varias elegidas la app no puede saber en cuál.
+                </p>
+              );
+            }
+            const f = facturas.find((x) => x.numero === elegidas[0]);
+            if (!f) return null;
+            const queda = Math.round(f.importe) - dif;
+            return (
+              <div style={{ margin: '0 0 8px' }}>
+                <button type="button" disabled={trabajando}
+                  onClick={async () => {
+                    const texto = `Se va a dar por cobrada ${f.numero} igual.
+
+`
+                      + `La factura pasa de ${fmt$(f.importe)} a ${fmt$(queda)} — se resignan ${fmt$(dif)}.
+
+`
+                      + `NO se emite nota de crédito y Xubio no se toca: baja lo que la app le reclama al cliente. ¿Confirmás?`;
+                    if (!window.confirm(texto)) return;
+                    setDandoPorCobrada(true); setErr(null);
+                    try {
+                      const r = await fetch('/api/cobranzas/ajuste-factura', {
+                        method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          numero: f.numero, id_control: idControl,
+                          cliente: clientes.find((c) => c.id_control === idControl)?.nombre || '',
+                          importeXubio: Math.round(f.importe), importeApp: queda,
+                          motivo: `Cobrada igual: pagaron ${fmt$(dif)} de menos y la diferencia se da por buena`,
+                        }),
+                      });
+                      const j = await r.json().catch(() => ({}));
+                      if (!r.ok) throw new Error(j.error || 'No se pudo ajustar la factura');
+                      // El importe se baja en la lista que esta fila ya tiene, y no se
+                      // vuelve a pedir: `traerFacturas` reusa las precargadas de la
+                      // página, que todavía traen el importe viejo, y mostrar "faltan
+                      // $85.472" justo después de haberlos resignado es el error que
+                      // este botón viene a sacar. El refresh es para el resto de la
+                      // pantalla.
+                      setFacturas((prev) => prev.map((x) => (x.numero === f.numero ? { ...x, importe: queda } : x)));
+                      router.refresh();
+                    } catch (e: any) {
+                      setErr(e?.message || 'No se pudo ajustar la factura');
+                    }
+                    setDandoPorCobrada(false);
+                  }}
+                  style={{ fontSize: '11.5px', fontWeight: 700, padding: '5px 12px', background: 'white', color: '#92400e', border: '1px solid #fcd34d', borderRadius: '6px', cursor: trabajando ? 'not-allowed' : 'pointer' }}>
+                  Darla por cobrada igual — ajustar {f.numero} a {fmt$(queda)}
+                </button>
+                <span style={{ display: 'block', marginTop: '3px', fontSize: '10.5px', color: '#6b7280', lineHeight: 1.45 }}>
+                  Se resignan {fmt$(dif)}. No sale nota de crédito ni se toca Xubio: queda asentado con tu usuario y el motivo.
+                </span>
+              </div>
             );
           })()}
 

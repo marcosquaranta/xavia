@@ -12,6 +12,34 @@ export const PV_NO_FISCAL = '00001'; // Factura B, sin CAE (no se informa)
 
 let cachedToken: { token: string; exp: number } | null = null;
 
+// ══ Un caché cortito para las LECTURAS ════════════════════════════════════════════════
+//
+// Imputar un cobro en Xubio no es una escritura: antes hay que leerle el plan de cuentas,
+// los clientes, los circuitos contables y las cobranzas anteriores (de ahí se deduce la
+// moneda y el instrumento). Eso son cuatro o cinco pedidos, y el de cobranzas trae 180
+// días de recibos, que es el más lento de todos. Registrar 10 cobros seguidos repetía todo
+// eso 10 veces, y un cobro pagado en 3 partes lo repetía 3 veces para el mismo cobro.
+//
+// Con 90 segundos de caché una tanda entera lee una sola vez. Es seguro porque nada de
+// esto se usa para decidir si una cobranza YA existe —eso se mira contra la planilla, no
+// contra Xubio—: se usa para COPIAR la forma de los cobros anteriores (qué circuito, qué
+// moneda, qué cuenta). Una cobranza creada hace 10 segundos no cambia esa forma.
+//
+// Se guarda la PROMESA, no el resultado: si dos pedidos piden lo mismo a la vez, hacen una
+// sola consulta. Y si falla, se borra en el acto — un error no se cachea.
+const TTL_LECTURA_MS = 90_000;
+const memoLectura = new Map<string, { exp: number; valor: Promise<any> }>();
+function conMemo<T>(clave: string, f: () => Promise<T>): Promise<T> {
+  const ya = memoLectura.get(clave);
+  if (ya && ya.exp > Date.now()) return ya.valor as Promise<T>;
+  const valor = f().catch((e) => { memoLectura.delete(clave); throw e; });
+  memoLectura.set(clave, { exp: Date.now() + TTL_LECTURA_MS, valor });
+  return valor;
+}
+
+// Por si alguna vez hace falta forzar la relectura después de escribir en Xubio.
+export function olvidarLecturasXubio() { memoLectura.clear(); }
+
 async function getToken(): Promise<string> {
   if (cachedToken && cachedToken.exp > Date.now() + 60_000) return cachedToken.token;
   // `.trim()`: ni el client_id ni el secret llevan espacios ni saltos de línea propios, así
@@ -92,8 +120,10 @@ export async function getComprobantes(desde: string, hasta: string): Promise<any
 // sí se puede es sumar lo cobrado por cliente y compararlo con lo facturado: alcanza para
 // NO mandarle un recordatorio a alguien que está al día, que es el error caro acá.
 export async function getCobranzas(desde: string, hasta: string): Promise<any[]> {
-  const cobs = await xubioGet<any[]>(`cobranzaBean?fechaDesde=${desde}&fechaHasta=${hasta}`);
-  return Array.isArray(cobs) ? cobs : [];
+  return conMemo(`cobranzas:${desde}:${hasta}`, async () => {
+    const cobs = await xubioGet<any[]>(`cobranzaBean?fechaDesde=${desde}&fechaHasta=${hasta}`);
+    return Array.isArray(cobs) ? cobs : [];
+  });
 }
 
 // Importe de una cobranza = suma de sus instrumentos de cobro (efectivo, cheque, banco).
@@ -193,20 +223,27 @@ const PATHS_CUENTAS = ['cuenta?activo=1', 'cuenta', 'cuenta?activo=0'];
 // desplegable, sin ningún error: parecía que Xubio no la tenía. Unir las listas cuesta una
 // consulta más y hace imposible ese modo de fallar.
 export async function getCuentas(cobranzasFallback: any[] = []): Promise<{ cuentas: CuentaXubio[]; origen: string; aviso?: string }> {
-  const porId = new Map<number, CuentaXubio>();
-  const origenes: string[] = [];
-  for (const path of PATHS_CUENTAS) {
-    try {
-      const raw = await xubioGet<any[]>(path);
-      const cuentas = (Array.isArray(raw) ? raw : []).map(mapCuenta).filter((c) => c.id !== 0 && c.nombre);
-      if (!cuentas.length) continue;
-      let nuevas = 0;
-      for (const c of cuentas) if (!porId.has(c.id)) { porId.set(c.id, c); nuevas++; }
-      if (nuevas) origenes.push(`${path}: ${nuevas}`);
-    } catch (e: any) {
-      console.error(`[xubio] ${path} falló:`, e?.message || e);
+  // El plan de cuentas es lo más estable que tiene Xubio: se lee una vez y se reusa.
+  const { delPlan, origenesPlan } = await conMemo('planDeCuentas', async () => {
+    const vistas = new Map<number, CuentaXubio>();
+    const origenesPlan: string[] = [];
+    for (const path of PATHS_CUENTAS) {
+      try {
+        const raw = await xubioGet<any[]>(path);
+        const cuentas = (Array.isArray(raw) ? raw : []).map(mapCuenta).filter((c) => c.id !== 0 && c.nombre);
+        if (!cuentas.length) continue;
+        let nuevas = 0;
+        for (const c of cuentas) if (!vistas.has(c.id)) { vistas.set(c.id, c); nuevas++; }
+        if (nuevas) origenesPlan.push(`${path}: ${nuevas}`);
+      } catch (e: any) {
+        console.error(`[xubio] ${path} falló:`, e?.message || e);
+      }
     }
-  }
+    return { delPlan: [...vistas.values()], origenesPlan };
+  });
+
+  const porId = new Map<number, CuentaXubio>(delPlan.map((c) => [c.id, c] as const));
+  const origenes: string[] = [...origenesPlan];
   // Las cuentas donde YA entró plata se suman siempre, no solo como respaldo. El plan de
   // cuentas que devuelve la API no trae todas las que existen en Xubio —hay cuentas que se
   // ven en la pantalla de Xubio y no aparecen acá— y una cuenta que recibió una cobranza
@@ -329,15 +366,19 @@ export function circuitosDeCobranzas(cobranzas: any[]): CircuitoXubio[] {
 export async function getCircuitosContables(cobranzasFallback: any[] = []): Promise<CircuitoXubio[]> {
   // El parámetro `activo` es un ENTERO (1 / 0), no un booleano: con activo=true no filtra
   // como uno espera. Se prueban las dos variantes.
-  for (const path of ['circuitoContableBean?activo=1', 'circuitoContableBean']) {
-    try {
-      const raw = await xubioGet<any[]>(path);
-      const out = (Array.isArray(raw) ? raw : []).map(mapCircuito).filter((c) => idUsable(c.id));
-      if (out.length) return out.map(c => ({ ...c, origen: 'listado de Xubio' }));
-    } catch (e: any) {
-      console.error(`[xubio] ${path} falló:`, e?.message || e);
+  const delListado = await conMemo('circuitos', async () => {
+    for (const path of ['circuitoContableBean?activo=1', 'circuitoContableBean']) {
+      try {
+        const raw = await xubioGet<any[]>(path);
+        const out = (Array.isArray(raw) ? raw : []).map(mapCircuito).filter((c) => idUsable(c.id));
+        if (out.length) return out.map((c) => ({ ...c, origen: 'listado de Xubio' }));
+      } catch (e: any) {
+        console.error(`[xubio] ${path} falló:`, e?.message || e);
+      }
     }
-  }
+    return [] as CircuitoXubio[];
+  });
+  if (delListado.length) return delListado;
   return circuitosDeCobranzas(cobranzasFallback);
 }
 
@@ -643,7 +684,7 @@ async function xubioPost<T = any>(path: string, body: any): Promise<{ ok: boolea
 
 export interface ClienteXubio { cliente_id: number; nombre: string; }
 export async function getClientesXubio(): Promise<ClienteXubio[]> {
-  return xubioGet<ClienteXubio[]>('clienteBean');
+  return conMemo('clientes', () => xubioGet<ClienteXubio[]>('clienteBean'));
 }
 
 const normNombre = (s: string) => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/\s+/g, ' ').trim();
