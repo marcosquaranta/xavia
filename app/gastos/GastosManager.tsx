@@ -49,6 +49,10 @@ interface Props {
   // Para elegir a quién se le adelantó el sueldo. Opcional: si la hoja de empleados no se
   // puede leer, el resto de la carga de gastos tiene que seguir funcionando igual.
   empleados?: { workno: string; nombre: string }[];
+  // Medio de pago con el que abrir la lista ya filtrada. Lo manda el checklist del
+  // cierre, que tiene un subpaso por cuenta: "cargar los gastos de Macro" tiene que
+  // abrir en Macro, o el link vuelve a llevar a cualquier lado.
+  medioInicial?: string;
   // Las tarjetas que arma la página del lado del servidor —cargar varios, deuda a
   // proveedores—. Llegan como children para que el ORDEN de la pantalla se decida en un
   // solo lugar: el formulario de nuevo gasto es lo que se usa todos los días y va primero,
@@ -56,7 +60,7 @@ interface Props {
   children?: React.ReactNode;
 }
 
-export default function GastosManager({ gastos, articulos, usuario, empleados = [], children }: Props) {
+export default function GastosManager({ gastos, articulos, usuario, empleados = [], medioInicial = '', children }: Props) {
   const router = useRouter();
   const [anio, setAnio] = useState(HOY.getFullYear());
   const [mes, setMes] = useState(HOY.getMonth() + 1);
@@ -66,7 +70,14 @@ export default function GastosManager({ gastos, articulos, usuario, empleados = 
   const [vista, setVista] = useState<'mes' | 'todos'>('mes');
   const [busqueda, setBusqueda] = useState('');
   const [filtroCat, setFiltroCat] = useState('');
-  const [filtroMedio, setFiltroMedio] = useState('');
+  const [filtroMedio, setFiltroMedio] = useState(medioInicial || '');
+  // ── Ordenar por importe, para cazar duplicados ───────────────────────────────────
+  //
+  // Lo pidio Marcos el 7-dic-2026: "dejame ordenar por importe a ver si veo duplicados,
+  // sin dividir por rubro, asi puedo ver repetidos al margen del rubro que sea". Por fecha
+  // un gasto cargado dos veces con fechas distintas queda lejos y no se ve; por importe
+  // quedan pegados, y dos renglones con el mismo numero saltan solos.
+  const [orden, setOrden] = useState<'fecha' | 'importe'>('fecha');
   // Se dibujan de a tandas: son miles de filas y renderizarlas todas de golpe tranca el
   // navegador justo cuando uno está buscando algo.
   const [limite, setLimite] = useState(300);
@@ -320,8 +331,25 @@ export default function GastosManager({ gastos, articulos, usuario, empleados = 
         return `${g.descripcion || ''} ${g.categoria || ''} ${g.medio_pago || ''} ${g.monto || ''}`
           .toLowerCase().includes(txt);
       })
-      .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)) || String(b.id_gasto).localeCompare(String(a.id_gasto)));
-  }, [gastos, busqueda, filtroCat, filtroMedio]);
+      .sort((a, b) => (orden === 'importe'
+        // Del mas grande al mas chico, y a igual importe por fecha: asi los repetidos
+        // quedan uno abajo del otro y en el orden en que se cargaron.
+        ? ((Number(b.monto) || 0) - (Number(a.monto) || 0)) || String(a.fecha).localeCompare(String(b.fecha))
+        : String(b.fecha).localeCompare(String(a.fecha)) || String(b.id_gasto).localeCompare(String(a.id_gasto))));
+  }, [gastos, busqueda, filtroCat, filtroMedio, orden]);
+
+  // Los importes que aparecen mas de una vez en lo que se esta mirando. No afirma que sean
+  // duplicados --dos cargas de nafta del mismo monto pasan-- pero son los unicos renglones
+  // que vale la pena mirar dos veces, y marcarlos es la diferencia entre encontrarlos y
+  // recorrer trescientas filas.
+  const repetidos = useMemo(() => {
+    const cuenta = new Map<number, number>();
+    for (const g of todos) {
+      const m = Math.round(Number(g.monto) || 0);
+      if (m > 0) cuenta.set(m, (cuenta.get(m) || 0) + 1);
+    }
+    return new Set([...cuenta.entries()].filter(([, n]) => n > 1).map(([m]) => m));
+  }, [todos]);
   const totalTodos = todos.reduce((a, g) => a + (Number(g.monto) || 0), 0);
 
   // Cuánto de ese total todavía no salió de la caja. Sin esto, el total del mes se lee como
@@ -973,9 +1001,20 @@ export default function GastosManager({ gastos, articulos, usuario, empleados = 
               <option value="">Todos los medios</option>
               {MEDIOS.map((m) => <option key={m} value={m}>{m}</option>)}
             </select>
+            <select value={orden} onChange={(e) => { setOrden(e.target.value as 'fecha' | 'importe'); setLimite(300); }}
+              title="Por importe los repetidos quedan pegados"
+              style={{ fontSize: '12.5px', padding: '6px 8px', border: '1px solid #d1d5db', borderRadius: '6px' }}>
+              <option value="fecha">Por fecha</option>
+              <option value="importe">Por importe (buscar repetidos)</option>
+            </select>
             <span style={{ fontSize: '12.5px', fontWeight: 700, whiteSpace: 'nowrap' }}>
               {todos.length} {todos.length === 1 ? 'gasto' : 'gastos'} · {fmtMoneda(totalTodos)}
             </span>
+            {orden === 'importe' && repetidos.size > 0 && (
+              <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#b45309', whiteSpace: 'nowrap' }}>
+                {repetidos.size} importe(s) aparecen mas de una vez
+              </span>
+            )}
           </div>
 
           {todos.length === 0 ? (

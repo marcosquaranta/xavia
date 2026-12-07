@@ -11,7 +11,7 @@ import { MEDIOS_PAGO } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
 
-export default async function GastosPage() {
+export default async function GastosPage({ searchParams }: { searchParams: { medio?: string } }) {
   const user = await getCurrentUser();
   if (!user) redirect('/login');
   if (user.rol !== 'admin') redirect('/panel');
@@ -43,6 +43,7 @@ export default async function GastosPage() {
         <p className="page-subtitle">Registro de gastos e insumos · carga y exportación mensual</p>
         {err ? <div className="alert-box error">{err}</div> : (
         <GastosManager gastos={gastos} articulos={articulos.filter((a) => a.activo === 'SI')} usuario={user.email}
+          medioInicial={String(searchParams?.medio || '')}
           empleados={empleados.filter((e) => e.activo === 'SI').map((e) => ({ workno: String(e.workno), nombre: e.nombre }))}>
           <ResumenTarjeta
             categoriasPrevias={gastos

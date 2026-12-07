@@ -163,8 +163,17 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
     + cobranzasXubio
       .filter((c) => { const f = String(c.fecha || '').split(/[T ]/)[0]; return f >= desdeMes && f <= hastaMes; })
       .reduce((a, c) => a + (Number(c.importe) || 0), 0);
+  // Los pasos que alguien marco a mano. La hoja no existe hasta el primer marcado. Va
+  // ANTES de armar los pasos: hay estados que dependen de ello --una diferencia de saldo
+  // descartada no es una diferencia pendiente-- y calcularlo despues dejaba el checklist
+  // diciendo que faltaban cosas que ya estaban dadas por revisadas.
+  const marcados = marcadosDelMes(await leerPasosManuales(), anio, mes);
   const pasos = pasosDelCierre({
     eerr: act, gastos, stocks, articulos, saldos, hayPrevision: !!guardada, anio, mes,
+    // El mes anterior, para poder decir que rubro de stock se movio y armarle el mensaje
+    // a Franco. Ya esta calculado mas arriba para la comparacion de la pantalla.
+    eerrAnterior: ant,
+    marcados,
     previsionGuardada: guardada
       ? { despidos: Number(guardada.despidos) || 0, sac: Number(guardada.sac) || 0, usuario: String(guardada.usuario || '') }
       : null,
@@ -173,8 +182,6 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
     previsionDeHoy: previsionesSugeridas(base.masaSalarial),
   });
   const resumenPasos = resumenChecklist(pasos);
-  // Los pasos que alguien marcó a mano. La hoja no existe hasta el primer marcado.
-  const marcados = marcadosDelMes(await leerPasosManuales(), anio, mes);
 
   // ── Origen y aplicación de fondos ──
   //

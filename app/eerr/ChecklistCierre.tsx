@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import type { PasoCierre } from '@/lib/cierreChecklist';
+import type { PasoCierre, SubPaso } from '@/lib/cierreChecklist';
 
 // Los pasos del cierre, numerados, con el estado que la app puede verificar sola.
 //
@@ -11,6 +11,42 @@ import type { PasoCierre } from '@/lib/cierreChecklist';
 // tildarlos, así que cada vez que se volvía a la pantalla había que acordarse de cuáles ya
 // estaban hechos. Lo que NO se hace es tildarlos solos: un tilde puesto por adivinanza es
 // peor que ninguno, porque das por hecho algo que no pasó.
+
+// ── Por que algunos links son <a> y no <Link> ──────────────────────────────────────
+//
+// Los que apuntan a un ancla de ESTA misma pantalla (#cuentas, #previsiones) tienen que ser
+// un <a> de toda la vida. Con <Link> a la misma ruta, Next hace una navegacion suave y el
+// hash no se aplica: el boton no hace nada. Era literalmente el reclamo -- "estoy apretando
+// el boton y no me lleva a ningun lado".
+function Ir({ href }: { href: string }) {
+  const estilo = { marginLeft: '8px', fontSize: '11.5px', fontWeight: 600, color: '#2563eb', textDecoration: 'none' } as const;
+  if (href.startsWith('#')) {
+    return <a href={href} style={estilo}>ir &rarr;</a>;
+  }
+  return <Link href={href} style={estilo}>ir &rarr;</Link>;
+}
+
+// El texto listo para mandar, con su boton de copiar. Un aviso que dice "validalo con
+// Franco" y te deja redactando es un aviso a medias.
+function MensajeParaCopiar({ titulo, texto }: { titulo: string; texto: string }) {
+  const [copiado, setCopiado] = useState(false);
+  return (
+    <details style={{ marginTop: '4px' }}>
+      <summary style={{ cursor: 'pointer', fontSize: '11px', color: '#b45309', fontWeight: 700, listStyle: 'revert' }}>
+        {titulo}
+      </summary>
+      <div style={{ marginTop: '4px', background: 'white', border: '1px solid #fde68a', borderRadius: '6px', padding: '8px 10px' }}>
+        <pre style={{ margin: 0, fontSize: '11.5px', color: '#374151', lineHeight: 1.5, whiteSpace: 'pre-wrap', fontFamily: 'inherit' }}>{texto}</pre>
+        <button
+          type="button"
+          onClick={() => { navigator.clipboard.writeText(texto).then(() => { setCopiado(true); setTimeout(() => setCopiado(false), 2000); }).catch(() => undefined); }}
+          style={{ marginTop: '7px', fontSize: '11px', fontWeight: 700, padding: '4px 11px', borderRadius: '6px', border: '1px solid #fcd34d', background: copiado ? '#dcfce7' : 'white', color: copiado ? '#166534' : '#92400e', cursor: 'pointer' }}>
+          {copiado ? 'copiado' : 'copiar el mensaje'}
+        </button>
+      </div>
+    </details>
+  );
+}
 
 const ESTILO = {
   listo: { icono: '✓', color: '#059669', fondo: '#f0fdf4' },
@@ -97,11 +133,51 @@ export default function ChecklistCierre({ pasos, listos, pendientes, total, anio
               <div style={{ minWidth: 0 }}>
                 <p style={{ margin: 0, fontSize: '13px', fontWeight: estado === 'pendiente' ? 700 : 500, color: marcado ? '#6b7280' : '#111827', textDecoration: marcado ? 'line-through' : 'none' }}>
                   {p.titulo}
-                  {p.href && (
-                    <Link href={p.href} style={{ marginLeft: '8px', fontSize: '11.5px', fontWeight: 600, color: '#2563eb', textDecoration: 'none' }}>ir →</Link>
-                  )}
+                  {p.href && <Ir href={p.href} />}
                 </p>
                 <p style={{ margin: '1px 0 0', fontSize: '11.5px', color: '#6b7280', lineHeight: 1.45 }}>{p.detalle}</p>
+                {/* Las tareas de adentro. Cada una con su propio estado y su propio
+                    link: un paso que son seis cosas no puede tener un solo boton. */}
+                {p.subpasos && p.subpasos.length > 0 && (
+                  <div style={{ marginTop: '5px', display: 'flex', flexDirection: 'column', gap: '1px', borderLeft: '2px solid #e5e7eb', paddingLeft: '9px' }}>
+                    {p.subpasos.map((sp: SubPaso) => {
+                      const spMarcado = sp.manual && hechos.has(sp.id);
+                      const spEstado = spMarcado ? 'listo' : sp.estado;
+                      const se = ESTILO[spEstado];
+                      return (
+                        <div key={sp.id} style={{ display: 'flex', gap: '7px', alignItems: 'flex-start', padding: '3px 0' }}>
+                          {sp.manual ? (
+                            <input
+                              type="checkbox"
+                              checked={!!spMarcado}
+                              onChange={() => alternar(sp.id)}
+                              disabled={guardando === sp.id}
+                              title="Marcalo cuando lo hayas revisado"
+                              style={{ flexShrink: 0, marginTop: '2px', width: '13px', height: '13px', cursor: 'pointer' }}
+                            />
+                          ) : (
+                            <span style={{
+                              flexShrink: 0, width: '14px', height: '14px', borderRadius: '50%', marginTop: '1px',
+                              background: spEstado === 'recordatorio' ? 'transparent' : se.color,
+                              color: spEstado === 'recordatorio' ? se.color : 'white',
+                              border: spEstado === 'recordatorio' ? '1px solid #e5e7eb' : 'none',
+                              display: 'flex', alignItems: 'center', justifyContent: 'center',
+                              fontSize: '9px', fontWeight: 700,
+                            }}>{se.icono}</span>
+                          )}
+                          <div style={{ minWidth: 0 }}>
+                            <p style={{ margin: 0, fontSize: '12px', fontWeight: spEstado === 'pendiente' ? 700 : 500, color: spMarcado ? '#6b7280' : '#374151', textDecoration: spMarcado ? 'line-through' : 'none' }}>
+                              {sp.titulo}
+                              {sp.href && <Ir href={sp.href} />}
+                            </p>
+                            <p style={{ margin: '1px 0 0', fontSize: '11px', color: '#6b7280', lineHeight: 1.45 }}>{sp.detalle}</p>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+                {p.mensaje && <MensajeParaCopiar titulo={p.mensaje.titulo} texto={p.mensaje.texto} />}
                 {p.ayuda && (
                   <details style={{ marginTop: '2px' }}>
                     <summary style={{ cursor: 'pointer', fontSize: '11px', color: '#2563eb', fontWeight: 600, listStyle: 'revert' }}>
