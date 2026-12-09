@@ -45,7 +45,11 @@ export default async function ClientesVentaPage({ searchParams }: { searchParams
       <Header user={user} current="admin" />
       <div className="container">
         <h1 className="page-title">Clientes de ventas</h1>
-        <p className="page-subtitle">Facturación y precios por cliente</p>
+        <p className="page-subtitle">
+          Facturación y precios por cliente ·{' '}
+          {/* Donde se decide un precio es la grilla, no acá: ver app/admin/precios/page.tsx. */}
+          <a href="/admin/precios" style={{ color: '#1d4ed8' }}>ver todos los precios juntos en una tabla →</a>
+        </p>
         <ClientesVentaManager abrirId={String(searchParams?.cliente || '').trim()}
           clientes={clientes} precios={precios} cambios={cambios}
           extrasUnidad={extrasUnidad} extrasKg={extrasKg} />

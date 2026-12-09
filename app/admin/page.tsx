@@ -21,7 +21,10 @@ export default async function AdminPage() {
   const secciones = [
     { href: '/admin/naves', titulo: 'Naves y mesadas', desc: 'Configurar capacidades y ubicaciones' },
     { href: '/admin/usuarios', titulo: 'Usuarios', desc: 'Gestionar accesos y roles' },
-    { href: '/admin/clientes-venta', titulo: 'Clientes', desc: 'Facturación, precios y Xubio' },
+    { href: '/admin/clientes-venta', titulo: 'Clientes', desc: 'Facturacion, sucursales y Xubio' },
+    // La grilla va aparte de la ficha a proposito: un precio no se decide solo, y lo que
+    // hace falta para ponerselo a un cliente es ver a cuanto se lo cobramos a los otros.
+    { href: '/admin/precios', titulo: 'Precios', desc: 'Todos los clientes y productos, en una tabla' },
     { href: '/admin/personal', titulo: 'Control de personal', desc: 'Horas, tardanzas y sueldo por mes (CrossChex)' },
     { href: '/admin/articulos-venta', titulo: 'Artículos de venta', desc: 'Dar de alta lo que se vende y su nombre en Xubio' },
     { href: '/admin/articulos', titulo: 'Artículos de stock', desc: 'Categorías, unidades y fórmula de uso teórico' },

@@ -101,6 +101,9 @@ const PRODUCTOS_QUE_CUENTAN = [
 ] as const;
 
 const URL_CLIENTES = 'https://xavia-self.vercel.app/admin/clientes-venta';
+// La grilla: todos los clientes y todos los productos en una tabla. Es donde se decide un
+// aumento, porque es el unico lugar donde se ve a cuanto se le cobra al resto.
+const URL_GRILLA = 'https://xavia-self.vercel.app/admin/precios';
 // La ficha de UN cliente, abierta y con el scroll puesto. Marcos lo pidió el 8-dic-2026:
 // desde el mail decidís a quién aumentarle, y el botón de abajo te dejaba en una lista de
 // cuarenta fichas cerradas para buscarlo a mano. Ver app/admin/clientes-venta/page.tsx.
@@ -419,8 +422,11 @@ export async function GET(req: NextRequest) {
         </p>
 
         <p style="margin:18px 0 0">
-          <a href="${URL_CLIENTES}" style="background:#166534;color:white;text-decoration:none;padding:9px 16px;border-radius:6px;font-weight:700;display:inline-block">
-            Abrir precios por cliente
+          <a href="${URL_GRILLA}" style="background:#166534;color:white;text-decoration:none;padding:9px 16px;border-radius:6px;font-weight:700;display:inline-block">
+            Abrir la grilla de precios
+          </a>
+          <a href="${URL_CLIENTES}" style="color:#6b7280;text-decoration:none;padding:9px 12px;font-size:12.5px;display:inline-block">
+            Fichas de clientes
           </a>
         </p>
       </div>`;
