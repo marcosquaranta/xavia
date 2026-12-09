@@ -61,9 +61,53 @@ export default function ChecklistCierre({ pasos, listos, pendientes, total, anio
   const router = useRouter();
   const [hechos, setHechos] = useState<Set<string>>(() => new Set(marcados));
   const [guardando, setGuardando] = useState<string | null>(null);
+  const [envio, setEnvio] = useState<{ ok: boolean; texto: string } | null>(null);
+
+  // ── Dar el mes por cerrado manda los informes ────────────────────────────────────
+  //
+  // Marcos, 9-dic-2026: "cuando marque el mes por cerrado, que se envien todos los
+  // reportes de fin de mes". Tiene sentido: cerrar el mes y mandar el informe son el mismo
+  // acto, y separarlos en dos botones hacia que el informe saliera tarde o no saliera.
+  //
+  // Dos decisiones que no son obvias:
+  //
+  // · Pregunta antes. Esto manda un mail que sale de Xavia a la casilla de administracion,
+  //   y un mail no se puede desenviar: destildar el paso despues no lo levanta de la
+  //   bandeja de nadie. Un tilde se pone sin pensar; una confirmacion que dice que se va a
+  //   mandar el informe, no.
+  //
+  // · Solo al TILDAR. Destildar el paso no manda nada ni avisa a nadie: es volver atras.
+  //
+  // El envio va despues de guardar el paso y no antes. Si el guardado falla, el mes no
+  // quedo cerrado y mandar el informe de un cierre que no se guardo seria peor que no
+  // mandar nada.
+  async function mandarInformes() {
+    setEnvio({ ok: true, texto: 'Mandando el informe del cierre…' });
+    try {
+      const r = await fetch('/api/eerr/informe', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ anio, mes }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
+      setEnvio({ ok: true, texto: '✓ Informe del cierre enviado a administración.' });
+    } catch (e: any) {
+      // El mes queda cerrado igual: el cierre es el dato, el mail es el aviso. Perder el
+      // cierre porque fallo un mail seria confundir las dos cosas.
+      setEnvio({ ok: false, texto: `El mes quedó cerrado, pero el informe no salió: ${e?.message || 'error'}. Mandalo con el botón de abajo.` });
+    }
+  }
 
   async function alternar(paso: string) {
     const nuevo = !hechos.has(paso);
+    // Confirmar antes de cerrar el mes, porque cerrar el mes manda el informe por mail.
+    if (paso === 'cierre_validado' && nuevo) {
+      const ok = window.confirm(
+        'Dar el mes por cerrado y mandar el informe del cierre por mail a administración.\n\n'
+        + 'El mail no se puede dar de baja después. ¿Lo mando?',
+      );
+      if (!ok) return;
+    }
     setGuardando(paso);
     // Se marca en pantalla al instante: el guardado va por detrás y, si falla, se revierte.
     setHechos((p) => { const n = new Set(p); if (nuevo) n.add(paso); else n.delete(paso); return n; });
@@ -73,6 +117,7 @@ export default function ChecklistCierre({ pasos, listos, pendientes, total, anio
         body: JSON.stringify({ anio, mes, paso, hecho: nuevo }),
       });
       if (!r.ok) throw new Error();
+      if (paso === 'cierre_validado' && nuevo) await mandarInformes();
       router.refresh();
     } catch {
       setHechos((p) => { const n = new Set(p); if (nuevo) n.delete(paso); else n.add(paso); return n; });
@@ -193,6 +238,12 @@ export default function ChecklistCierre({ pasos, listos, pendientes, total, anio
           );
         })}
       </div>
+
+      {envio && (
+        <p style={{ margin: '8px 0 0', fontSize: '12px', padding: '7px 10px', borderRadius: '6px', lineHeight: 1.5,
+          background: envio.ok ? '#f0fdf4' : '#fef2f2', color: envio.ok ? '#166534' : '#b91c1c',
+          border: `1px solid ${envio.ok ? '#bbf7d0' : '#fecaca'}` }}>{envio.texto}</p>
+      )}
 
       <p style={{ margin: '8px 0 0', fontSize: '10.5px', color: '#9ca3af', lineHeight: 1.5 }}>
         Los pasos con tilde los marcás vos: son los que la app no puede verificar sola. Los demás se ponen en ✓

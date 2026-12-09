@@ -178,6 +178,34 @@ export default function PrevisionesEditor({ anio, mes, masaSalarial, sugeridas, 
         {campo('Previsión SAC', sac, setSac, sugeridas.sac, difSac)}
       </div>
 
+      {/* ── Usar la sugerencia, los dos campos de una ──────────────────────────────────
+          El "volver" de cada campo ya existía, pero está abajo del input, en 11px y en
+          medio de la explicación: hay que encontrarlo dos veces y acordarse de apretar los
+          dos. Cuando el automático corrió el día 5 y después se cargó un sueldo, los dos
+          números quedan viejos a la vez — es un solo movimiento, y tiene que ser un solo
+          botón. (Marcos, 9-dic-2026.)
+
+          Llena los campos y no guarda. Es plata del cierre: se mira el número antes de
+          confirmarlo, y el botón de guardar sigue siendo el único punto de escritura. */}
+      {(difDespidos || difSac) && (
+        <div style={{ marginTop: '9px', display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap',
+          background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '7px', padding: '8px 11px' }}>
+          <span style={{ fontSize: '11.5px', color: '#92400e', lineHeight: 1.5 }}>
+            {difDespidos && difSac ? 'Los dos están' : 'Uno está'} distinto de lo que da la fórmula.
+            Con los sueldos cargados hoy serían <strong>{$(sugeridas.despidos + sugeridas.sac)}</strong>.
+          </span>
+          <button type="button" onClick={() => {
+            setDespidos(String(Math.round(sugeridas.despidos)));
+            setSac(String(Math.round(sugeridas.sac)));
+            setEstado('idle');
+          }}
+            style={{ marginLeft: 'auto', fontSize: '12px', fontWeight: 700, padding: '5px 13px', borderRadius: '6px',
+              border: '1px solid #fcd34d', background: 'white', color: '#92400e', cursor: 'pointer', whiteSpace: 'nowrap' }}>
+            Usar la sugerencia
+          </button>
+        </div>
+      )}
+
       {/* ── Usar la reserva ────────────────────────────────────────────────────────────
           Llega el momento: se paga el aguinaldo. Ese pago se carga como gasto de sueldos
           igual que siempre, pero NO es costo nuevo de este mes — se venía reservando desde
@@ -264,6 +292,18 @@ export default function PrevisionesEditor({ anio, mes, masaSalarial, sugeridas, 
         {estado === 'error' && <span style={{ fontSize: '12px', color: '#dc2626' }}>No se guardó: {error}</span>}
         {estado === 'idle' && !yaGuardado && (
           <span style={{ fontSize: '11.5px', color: '#b45309' }}>Todavía sin guardar para este mes — se está mostrando la sugerencia.</span>
+        )}
+        {/* Guardar un valor editado a mano ES completar el paso: el checklist lo deja en
+            pendiente mientras lo guardado no coincida con la fórmula, y eso está bien
+            —avisa que se cargó un sueldo después— pero hay meses en que el número a mano
+            es el correcto y entonces el paso no se puede cerrar nunca. Se cierra tildándolo
+            arriba, en el checklist; acá se dice, porque es donde estás parado cuando te
+            pasa. */}
+        {estado === 'ok' && (difDespidos || difSac) && (
+          <span style={{ fontSize: '11.5px', color: '#92400e', lineHeight: 1.5 }}>
+            Quedó un valor distinto de la fórmula, así que el checklist va a seguir marcando el paso.
+            Si el número de a mano es el que corresponde, tildá <strong>“Previsiones del mes”</strong> en el checklist y listo.
+          </span>
         )}
         {estado === 'idle' && yaGuardado && guardadas && (
           <span style={{ fontSize: '11.5px', color: '#9ca3af' }}>

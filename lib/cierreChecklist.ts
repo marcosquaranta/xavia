@@ -138,12 +138,6 @@ export function pasosDelCierre(args: {
 
   const hrefCargaRapida = `/eerr/carga-rapida?anio=${anio}&mes=${mes}`;
 
-  // Las diferencias de saldo que todavia nadie reviso. Una descartada a mano deja de
-  // contar como pendiente: ver el paso 4 para por que eso no es hacer trampa.
-  const difsPendientes = saldos.filter((s) =>
-    s.real !== null && s.diferencia !== null && Math.abs(s.diferencia) >= 1
-    && !marcados.has(`dif_ok:${s.medio}`));
-
   // ── Que rubro de stock se movio, para preguntarle a Franco ────────────────────────
   //
   // El paso de stocks decia "conta todo" y nada mas. Lo que de verdad hay que validar con
@@ -276,17 +270,15 @@ export function pasosDelCierre(args: {
     href: `${hrefCargaRapida}#transferencias`,
   });
 
-  sub1.push({
-    id: 'r_diferencias',
-    titulo: 'Chequear diferencias',
-    estado: sinSaldoReal > 0 ? 'pendiente' : difsPendientes.length > 0 ? 'pendiente' : 'listo',
-    detalle: sinSaldoReal > 0
-      ? 'Primero hay que cargar los saldos finales: sin ellos no hay contra que comparar.'
-      : difsPendientes.length > 0
-        ? `${difsPendientes.length} cuenta(s) no cierran contra el resumen. Estan abajo, una por una, con las causas posibles.`
-        : 'Todas las cuentas cierran contra el resumen.',
-    href: '#cuentas',
-  });
+  // ── "Chequear diferencias" vivia aca, y lo saque ──────────────────────────────────
+  //
+  // Era el mismo trabajo que el paso 4 ("Chequear las diferencias contra el resumen") pero
+  // sin los numeros: este decia "2 cuentas no cierran" y el otro lista cada cuenta con su
+  // diferencia, las causas posibles, y se puede descartar una por una. Lo marco Marcos el
+  // 9-dic-2026: "es igual al punto 4, dejemos uno de los 2, y como esta el 4 me gusta".
+  //
+  // Dos renglones para la misma tarea no son redundancia inofensiva: hacen dudar de si son
+  // dos cosas distintas, y el que duda termina haciendo el trabajo dos veces o ninguna.
 
   const sub1Faltan = sub1.filter((x) => x.estado === 'pendiente').length;
   pasos.push({
@@ -434,13 +426,28 @@ export function pasosDelCierre(args: {
   // Las previsiones ya no son una tarea: se guardan solas una vez por mes (ver
   // /api/cron/previsiones). Queda en la lista porque hay que poder ver que estan y
   // corregirlas si el mes tuvo algo que ninguna formula sabe.
+  // ── Por que este paso se puede tildar a mano ──────────────────────────────────────
+  //
+  // El paso queda en pendiente cuando lo guardado no coincide con lo que daria la formula
+  // hoy, y eso esta bien: avisa que se cargo un sueldo despues de que se guardaron. Pero
+  // hay meses en los que el numero de a mano es el correcto —una indemnizacion que la
+  // formula no sabe, un sueldo que no corresponde al mes— y entonces el paso no se puede
+  // cerrar nunca y el checklist queda en rojo para siempre. Un checklist que no se puede
+  // terminar es un checklist que nadie mira. Lo pidio Marcos el 9-dic-2026: "dejame
+  // completar el paso de alguna manera".
+  //
+  // Tildarlo no cambia los numeros: deja dicho que alguien miro la diferencia y decidio.
+  // Mismo criterio que las diferencias de saldo del paso 4.
+  const previsionDesfasada = !!(previsionGuardada && previsionDeHoy
+    && Math.abs((previsionGuardada.despidos + previsionGuardada.sac) - (previsionDeHoy.despidos + previsionDeHoy.sac)) >= 1);
   pasos.push({
     id: 'previsiones',
     titulo: 'Previsiones del mes - se guardan solas',
+    // Manual solo cuando hay algo que decidir. Si estan guardadas y coinciden con la
+    // formula, el tilde no agregaria nada: la app ya lo puede verificar sola.
+    manual: hayPrevision && previsionDesfasada,
     estado: !hayPrevision ? 'pendiente'
-      : (previsionGuardada && previsionDeHoy
-        && Math.abs((previsionGuardada.despidos + previsionGuardada.sac) - (previsionDeHoy.despidos + previsionDeHoy.sac)) >= 1)
-        ? 'pendiente' : 'listo',
+      : (previsionDesfasada && !marcados.has('previsiones')) ? 'pendiente' : 'listo',
     href: '#previsiones',
     detalle: hayPrevision
       ? (() => {
@@ -450,7 +457,9 @@ export function pasosDelCierre(args: {
         if (desfasada) {
           return `${quien}, pero quedaron viejas: con los sueldos que hay cargados hoy darian `
             + `${plata(h!.despidos + h!.sac)} en vez de ${plata(g!.despidos + g!.sac)}. `
-            + 'Se cargo un sueldo despues de que se guardaron - actualizalas mas abajo si el mes todavia no esta cerrado.';
+            + 'Se cargo un sueldo despues de que se guardaron: abajo tenes "Usar la sugerencia", que llena los dos '
+            + 'campos con lo que da la formula hoy. Si el numero de a mano es el que corresponde, tilda este paso '
+            + 'y queda dicho que lo miraste.';
         }
         return `${quien} para este mes. Restan del resultado y vuelven en el puente de caja: es plata comprometida que todavia esta en la cuenta.`;
       })()
@@ -478,7 +487,8 @@ export function pasosDelCierre(args: {
     titulo: 'Dar el mes por cerrado',
     estado: 'recordatorio',
     manual: true,
-    detalle: 'Cuando los pasos de arriba estén y el resultado tenga sentido, marcá acá. A partir de ahí el mes queda como revisado.',
+    detalle: 'Cuando los pasos de arriba estén y el resultado tenga sentido, marcá acá: el mes queda como revisado '
+      + 'y sale el informe del cierre por mail a administración. Pregunta antes de mandarlo — un mail no se puede dar de baja.',
   });
 
   return pasos;

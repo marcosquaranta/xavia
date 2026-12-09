@@ -221,6 +221,30 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
             : <span className="btn secondary" style={{ fontSize: '12px', opacity: 0.4, pointerEvents: 'none' }}>Mes siguiente ›</span>}
         </div>
 
+        {/* ── Los tres lugares a los que siempre se vuelve ───────────────────────────
+            Marcos, 9-dic-2026: "dejame botones con link directo a Previsiones, a libro
+            mayor, a movimientos entre cuentas".
+
+            Los tres ya estaban en la pantalla, pero repartidos: dos como anclas a mitad de
+            página y el tercero adentro de un subpaso del checklist. El cierre no se hace de
+            arriba hacia abajo una sola vez — se va y se vuelve a los mismos tres lugares
+            diez veces, y cada vuelta era scrollear a buscar dónde estaba.
+
+            Los de ancla van como <a> y no <Link>: con <Link> a la misma ruta, Next hace una
+            navegación suave y el hash no se aplica nunca. Es el mismo motivo que está
+            explicado en ChecklistCierre. */}
+        <div style={{ display: 'flex', gap: '7px', flexWrap: 'wrap', margin: '0 0 14px' }}>
+          {[
+            { href: '#previsiones', txt: 'Previsiones', ancla: true },
+            { href: '#cuentas', txt: 'Libro mayor', ancla: true },
+            { href: `/eerr/carga-rapida?anio=${anio}&mes=${mes}#transferencias`, txt: 'Movimientos entre cuentas', ancla: false },
+          ].map((b) => (
+            b.ancla
+              ? <a key={b.txt} href={b.href} className="btn secondary" style={{ fontSize: '12px' }}>{b.txt} ↓</a>
+              : <Link key={b.txt} href={b.href} className="btn secondary" style={{ fontSize: '12px' }}>{b.txt} →</Link>
+          ))}
+        </div>
+
         {/* ── Los cuatro puntos ──────────────────────────────────────────────────────
             Lo primero de la pantalla. El resto de la página sigue estando y no cambió: esto
             es la respuesta corta, para no tener que leerla entera para saber si el mes está
