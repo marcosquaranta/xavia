@@ -82,6 +82,41 @@ function PreciosSucursal({ idControl, nombreCliente, sucursalObs, precioActual, 
   const [ok, setOk] = useState(false);
   const [err, setErr] = useState<string|null>(null);
 
+  // ── De cuánto sería el aumento que estás escribiendo ──────────────────────────────
+  //
+  // Lo pidió Marcos el 8-dic-2026. Debajo de cada casilla estaba el ÚLTIMO cambio
+  // registrado, que es otra cosa: dice de dónde venís, no a dónde vas. Para saber si 2.150
+  // sobre 2.000 es mucho o poco había que hacer la cuenta de cabeza en cada casilla, y con
+  // ocho productos eso son ocho cuentas antes de apretar Guardar.
+  //
+  // Es el mismo porcentaje que después va a salir en el reporte quincenal, así que verlo
+  // antes de guardar es poder decidir el aumento en vez de enterarse de cuánto fue.
+  //
+  // Se compara contra el precio GUARDADO, no contra el último cambio del historial: si
+  // alguien corrigió la planilla a mano, lo que el cliente paga hoy es lo que está guardado.
+  function cambioEscrito(key: string) {
+    const base = Number((precioActual as any)?.[key]) || 0;
+    const txt = String(vals[key] ?? '').trim();
+    if (txt === '') return null;
+    const nuevo = Number(txt);
+    if (!Number.isFinite(nuevo) || nuevo < 0) return null;
+    if (Math.round(nuevo) === Math.round(base)) return null;
+    // Sin precio anterior no hay porcentaje posible, pero igual hay algo que decir: que esa
+    // casilla estaba vacía. Un precio que aparece de la nada no es un aumento del infinito.
+    if (base <= 0) return { base: 0, nuevo, dif: nuevo, pct: null as number | null };
+    return { base, nuevo, dif: nuevo - base, pct: Math.round(((nuevo - base) / base) * 1000) / 10 };
+  }
+
+  // El resumen de la tanda, al lado del botón. Un aumento se decide de a lista, no de a
+  // casilla: lo que se quiere saber antes de guardar es "cuántos toqué y de cuánto fue".
+  //
+  // Se dice el rango y no un promedio: promediar sin saber cuánto lleva el cliente de cada
+  // producto daría un número distinto del que después muestra el reporte quincenal --que sí
+  // pondera por volumen-- y dos porcentajes distintos para el mismo aumento es peor que uno
+  // solo bien acotado.
+  const escritos = campos.map((p2) => cambioEscrito(p2.key)).filter(Boolean) as { base: number; nuevo: number; dif: number; pct: number | null }[];
+  const pcts = escritos.map((x) => x.pct).filter((x): x is number => x !== null);
+
   async function guardar() {
     setSaving(true); setOk(false); setErr(null);
     try {
@@ -122,13 +157,41 @@ function PreciosSucursal({ idControl, nombreCliente, sucursalObs, precioActual, 
         {g.campos.map(p => {
           const ult = cambios[`${idControl}||${sucursalObs}||${p.key}`];
           const subio = ult ? ult.diferencia > 0 : false;
+          const yendo = cambioEscrito(p.key);
           return (
           <div key={p.key}>
             <label style={{ fontSize: '10px' }}>{p.label}</label>
             <input type="number" value={vals[p.key]} onChange={e => setVals(v => ({ ...v, [p.key]: e.target.value }))}
-              min="0" style={{ padding: '4px 6px', fontSize: '12px' }} disabled={saving} />
-            {/* Último movimiento de ESTE precio, para no tener que acordarse de cuándo fue. */}
-            {ult ? (
+              min="0" style={{
+                padding: '4px 6px', fontSize: '12px',
+                // La casilla tocada se marca: con ocho productos en pantalla, saber cuáles
+                // cambiaste es la mitad de la pregunta.
+                border: yendo ? `1px solid ${yendo.dif > 0 ? '#16a34a' : '#b45309'}` : undefined,
+                background: yendo ? (yendo.dif > 0 ? '#f0fdf4' : '#fffbeb') : undefined,
+              }} disabled={saving} />
+            {/* ── Lo que estás por hacer, mientras escribís ────────────────────────────
+                Pisa al último cambio a propósito: son dos cosas distintas --de dónde venís
+                y a dónde vas-- y la que importa mientras tipeás es la segunda. El último
+                cambio vuelve solo cuando la casilla queda como estaba. */}
+            {yendo ? (
+              <p style={{ margin: '2px 0 0', fontSize: '9.5px', lineHeight: 1.35, fontWeight: 700, color: yendo.dif > 0 ? '#166534' : '#b45309' }}
+                title={yendo.base > 0 ? `De ${fmtPesos(yendo.base)} a ${fmtPesos(yendo.nuevo)} — sin guardar` : 'No había precio cargado'}>
+                {yendo.base > 0 ? (
+                  <>
+                    {yendo.dif > 0 ? '▲' : '▼'} {fmtPesos(Math.abs(yendo.dif))}
+                    {yendo.pct !== null ? ` (${yendo.pct > 0 ? '+' : ''}${yendo.pct}%)` : ''}
+                    <br />
+                    <span style={{ fontWeight: 400, color: '#6b7280' }}>desde {fmtPesos(yendo.base)} · sin guardar</span>
+                  </>
+                ) : (
+                  <>
+                    precio nuevo
+                    <br />
+                    <span style={{ fontWeight: 400, color: '#6b7280' }}>no había uno cargado · sin guardar</span>
+                  </>
+                )}
+              </p>
+            ) : ult ? (
               <p style={{ margin: '2px 0 0', fontSize: '9.5px', lineHeight: 1.35, color: subio ? '#166534' : '#b45309' }}
                 title={`De ${fmtPesos(ult.anterior)} a ${fmtPesos(ult.nuevo)} el ${fmtDia(ult.fecha)}`}>
                 {subio ? '▲' : '▼'} {fmtPesos(ult.diferencia)}
@@ -145,9 +208,30 @@ function PreciosSucursal({ idControl, nombreCliente, sucursalObs, precioActual, 
       </div>
       </div>
       ))}
+      {/* ── El resumen de la tanda ───────────────────────────────────────────────────
+          Un aumento se decide de a lista y no de a casilla: antes de guardar lo que se
+          quiere saber es cuántos tocaste y de cuánto fue. Va el RANGO y no un promedio
+          porque acá no se sabe cuánto lleva el cliente de cada producto, y un promedio
+          simple daría un número distinto del que después muestra el reporte quincenal
+          —que sí pondera por volumen—. Dos porcentajes distintos para el mismo aumento
+          es peor que uno solo bien acotado. */}
+      {escritos.length > 0 && (
+        <p style={{ margin: '0 0 8px', fontSize: '11px', color: '#166534', background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '5px', padding: '5px 9px' }}>
+          <strong>{escritos.length} {escritos.length === 1 ? 'precio tocado' : 'precios tocados'}</strong>
+          {pcts.length > 0 && (() => {
+            const min = Math.min(...pcts), max = Math.max(...pcts);
+            const txt = (x: number) => `${x > 0 ? '+' : ''}${x}%`;
+            return ` · ${min === max ? txt(min) : `de ${txt(min)} a ${txt(max)}`}`;
+          })()}
+          {escritos.length > pcts.length && (
+            <span style={{ color: '#6b7280' }}> · {escritos.length - pcts.length} sin precio anterior</span>
+          )}
+          <span style={{ color: '#6b7280' }}> — todavía sin guardar</span>
+        </p>
+      )}
       <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
         <button className="btn" style={{ fontSize: '11px', padding: '4px 10px' }} onClick={guardar} disabled={saving}>
-          {saving ? 'Guardando…' : 'Guardar precios'}
+          {saving ? 'Guardando…' : escritos.length ? `Guardar ${escritos.length} ${escritos.length === 1 ? 'precio' : 'precios'}` : 'Guardar precios'}
         </button>
         {/* ── Copiar la lista de otro cliente ────────────────────────────────────────
             Dos clientes del mismo grupo suelen tener la misma lista, y cargarla a mano
