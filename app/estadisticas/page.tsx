@@ -213,7 +213,7 @@ export default async function EstadisticasPage({ searchParams }: { searchParams:
   const NMESES_DESCARTE = 12;
   const mesesDescarte = descartePorFaseMes(lotes, movimientos, registrosCamara, NMESES_DESCARTE);
   const resumenDescarte = resumenDescartePorCultivo(mesesDescarte);
-  const COLOR_FASE = { plantinF1: '#fbbf24', f1F2: '#f97316', f2Cosecha: '#dc2626', camara: '#7c3aed' };
+  const COLOR_FASE = { plantinF1: '#fbbf24', f1F2: '#f97316', f2Cosecha: '#dc2626', camara: '#7c3aed', bajas: '#6b7280' };
   const labelsDescarteMeses = mesesDescarte.map(m => m.label);
   function serieDescarte(cultivo: CultivoDescarte) {
     return [
@@ -221,6 +221,16 @@ export default async function EstadisticasPage({ searchParams }: { searchParams:
       { nombre: 'F1→F2', color: COLOR_FASE.f1F2, valores: mesesDescarte.map(m => m[cultivo].f1F2) },
       { nombre: 'F2→Cosecha', color: COLOR_FASE.f2Cosecha, valores: mesesDescarte.map(m => m[cultivo].f2Cosecha) },
       { nombre: 'Cámara', color: COLOR_FASE.camara, valores: mesesDescarte.map(m => m[cultivo].camara) },
+      // ── Lotes dados de baja ────────────────────────────────────────────────────
+      //
+      // Serie propia, y gris: no es descarte de una fase, es un lote que se perdió entero.
+      // Hasta el 9-dic-2026 venía sumado dentro de F2→Cosecha porque la baja se registra
+      // como un movimiento de cosecha con cero unidades, y eso hacía que el indicador de
+      // cosecha subiera por algo que no tenía nada que ver con cosechar.
+      //
+      // Tiene que seguir viéndose —son plantas perdidas— pero como lo que es. El gris lo
+      // dice sin que haya que leer la leyenda: no es una fase, es otra cosa.
+      { nombre: 'Lotes de baja', color: COLOR_FASE.bajas, valores: mesesDescarte.map(m => m[cultivo].bajas) },
     ];
   }
   // Celda de descarte por fase: cantidad + % sobre la base que pasó por esa fase. Si la

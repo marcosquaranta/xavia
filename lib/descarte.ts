@@ -24,8 +24,10 @@ export function clasificarCultivoDescarte(variedad: string): CultivoDescarte | n
 export interface DescarteFases {
   plantinF1: number; f1F2: number; f2Cosecha: number; camara: number;
   basePlantinF1: number; baseF1F2: number; baseF2Cosecha: number;
+  // Plantas de lotes dados de baja enteros (ver abajo). Aparte de las fases, nunca dentro.
+  bajas: number;
 }
-function cero(): DescarteFases { return { plantinF1: 0, f1F2: 0, f2Cosecha: 0, camara: 0, basePlantinF1: 0, baseF1F2: 0, baseF2Cosecha: 0 }; }
+function cero(): DescarteFases { return { plantinF1: 0, f1F2: 0, f2Cosecha: 0, camara: 0, basePlantinF1: 0, baseF1F2: 0, baseF2Cosecha: 0, bajas: 0 }; }
 
 export interface DescarteFasesMes {
   mes: string;   // YYYY-MM
@@ -77,6 +79,21 @@ export function descartePorFaseMes(lotes: Lote[], movimientos: Movimiento[], reg
       // plantasUsadas = unidades + descarte), así que es la base directamente.
       const base = plantas > 0 ? plantas : descarte;
       if (base <= 0) continue;
+      // ── Un lote dado de baja no es descarte de cosecha ───────────────────────────
+      //
+      // Dar de baja un lote (/api/lotes/descartar) escribe un movimiento de tipo 'cosecha'
+      // con CERO unidades y todas las plantas como descarte. Está bien que quede
+      // registrado —la pérdida es real— pero no es descarte de cosecha: de ese lote no
+      // salió ni una unidad, y lo más común es que ni siquiera hubiera llegado a F2.
+      //
+      // Contarlo acá descompone el indicador por los dos lados: suma al descarte Y a la
+      // base, y como la baja es 100% pérdida empuja el porcentaje hacia 100. En el reporte
+      // semanal del 4-dic-2026 eso dio "43,1% de descarte en rúcula" cuando eran tres
+      // lotes de plantinera dados de baja. Marcelo dijo que no era real y tenía razón.
+      if ((Number(m.unidades_cosechadas) || 0) <= 0 && descarte > 0) {
+        meses[idx][cultivo].bajas += descarte;
+        continue;
+      }
       meses[idx][cultivo].f2Cosecha += descarte; meses[idx][cultivo].baseF2Cosecha += base;
     }
   }

@@ -134,11 +134,37 @@ export interface DescarteFaseReporte {
   detallePlantinF1: { id_lote: string; descarte: number }[];
   detalleF1F2: { id_lote: string; descarte: number }[];
   detalleF2Cosecha: { id_lote: string; descarte: number }[];
+  // ── Lotes dados de baja ────────────────────────────────────────────────────────
+  //
+  // Un lote que se pierde entero (se pasó de ciclo, se enfermó) se da de baja desde
+  // /api/lotes/descartar, y eso escribe un movimiento de tipo 'cosecha' con CERO unidades
+  // y todas las plantas como descarte. Es la forma correcta de registrarlo —la pérdida
+  // tiene que quedar— pero NO es descarte de cosecha: de ese lote nadie cosechó nada, y
+  // en tres de cada cuatro casos el lote ni siquiera había llegado a F2.
+  //
+  // Mezclarlos con F2→Cosecha rompe el indicador por los dos lados: suman al descarte y
+  // suman a la base, y como la baja es 100% pérdida empujan el porcentaje hacia 100.
+  // El 4-dic-2026 el reporte dijo "43,1% de descarte en rúcula" y eran tres lotes de
+  // plantinera dados de baja (N1-144, N1-136, N1-142). Marcelo dijo que esos niveles no
+  // eran reales y tenía razón: no hubo descarte de cosecha, hubo lotes perdidos.
+  //
+  // Van aparte y en plantas, sin porcentaje. Un porcentaje necesita una base —"de lo que
+  // pasó por acá, esto se perdió"— y una baja no tiene base: no pasó por ninguna fase,
+  // se terminó. Un número absoluto con los lotes nombrados dice todo lo que hay que saber.
+  bajas: number;
+  bajasLotes: { id_lote: string; plantas: number; fase: string }[];
 }
 // Descarte (plantas) de las últimas N semanas, por cultivo (rúcula vs. lechuga
 // combinada, mismo criterio esRuculaV que el resto de este reporte) Y por la etapa donde
 // se pierde — Plantín→F1, F1→F2 (Movimientos tipo "trasplante") y F2→Cosecha (Movimientos
 // tipo "cosecha") — para poder ver DÓNDE se concentra la pérdida, no solo cuánta hay.
+// Cómo se llama cada fase en castellano, para poder decir DÓNDE estaba el lote que se dio
+// de baja. "N1-144 (plantinera)" y "N2L-090 (F2)" son dos problemas distintos: uno es
+// semilla que no prendió, el otro es un lote hecho que se perdió a punto de cosechar.
+const FASE_LEGIBLE: Record<string, string> = {
+  plantin: 'plantinera', fase_1: 'F1', fase_2: 'F2',
+};
+
 function descartePorFaseUltimasSemanas(
   lotes: Lote[], movimientos: Movimiento[], registrosCamara: StockCamara[], nSemanas = 4,
   // Rango explícito, para poder pedir una semana puntual o un mes en vez de "las últimas N
@@ -154,6 +180,7 @@ function descartePorFaseUltimasSemanas(
   const cero = () => ({
     plantinF1: 0, f1F2: 0, f2Cosecha: 0, camara: 0, basePlantinF1: 0, baseF1F2: 0, baseF2Cosecha: 0,
     lotesPlantinF1: new Map<string, number>(), lotesF1F2: new Map<string, number>(), lotesF2Cosecha: new Map<string, number>(),
+    bajas: 0, bajasLotes: [] as { id_lote: string; plantas: number; fase: string }[],
   });
   const acc = { rucula: cero(), lechuga: cero() };
   const sumarLote = (mapa: Map<string, number>, id_lote: string, descarte: number) => {
@@ -183,6 +210,16 @@ function descartePorFaseUltimasSemanas(
       // En cosecha plantas_estimadas YA incluye el descarte -> es la base directamente.
       const base = plantas > 0 ? plantas : descarte;
       if (base <= 0) continue;
+      // Una baja de lote: no salió ni una unidad. Va a su propio renglón y no toca el
+      // indicador de cosecha — ver el comentario de `bajas` arriba.
+      if ((Number(m.unidades_cosechadas) || 0) <= 0 && descarte > 0) {
+        acc[key].bajas += descarte;
+        acc[key].bajasLotes.push({
+          id_lote: lote.id_lote, plantas: Math.round(descarte),
+          fase: FASE_LEGIBLE[String(m.fase_origen || '')] || String(m.fase_origen || '') || 'sin fase',
+        });
+        continue;
+      }
       acc[key].f2Cosecha += descarte; acc[key].baseF2Cosecha += base;
       sumarLote(acc[key].lotesF2Cosecha, lote.id_lote, descarte);
     }
@@ -219,7 +256,11 @@ function descartePorFaseUltimasSemanas(
     camara: Math.round(acc[k].camara), camaraPlantas,
     // Lo que pasó por la cámara es lo que salió vivo de la cosecha en la misma ventana.
     baseCamara: Math.max(0, Math.round(acc[k].baseF2Cosecha - acc[k].f2Cosecha)),
-    total: Math.round(acc[k].plantinF1 + acc[k].f1F2 + acc[k].f2Cosecha) + camaraPlantas,
+    // Las bajas suman al total: son pérdida real, y el total es "cuántas plantas se
+    // perdieron", no "cuántas se descartaron en alguna fase".
+    total: Math.round(acc[k].plantinF1 + acc[k].f1F2 + acc[k].f2Cosecha + acc[k].bajas) + camaraPlantas,
+    bajas: Math.round(acc[k].bajas),
+    bajasLotes: acc[k].bajasLotes.slice().sort((a, b) => b.plantas - a.plantas),
     basePlantinF1: Math.round(acc[k].basePlantinF1), baseF1F2: Math.round(acc[k].baseF1F2), baseF2Cosecha: Math.round(acc[k].baseF2Cosecha),
     lotesPlantinF1: topLotes(acc[k].lotesPlantinF1), lotesF1F2: topLotes(acc[k].lotesF1F2), lotesF2Cosecha: topLotes(acc[k].lotesF2Cosecha),
     detallePlantinF1: detalle(acc[k].lotesPlantinF1), detalleF1F2: detalle(acc[k].lotesF1F2), detalleF2Cosecha: detalle(acc[k].lotesF2Cosecha),
@@ -523,6 +564,31 @@ function destacadosDeLaSemana(d: Omit<ReporteSemanalData, 'destacados'>): Destac
     });
   }
 
+  // ── Lotes dados de baja esta semana ───────────────────────────────────────────────
+  //
+  // Va antes del descarte y separado de él porque son cosas distintas, y hasta el
+  // 9-dic-2026 estaban juntas: la baja se registra como un movimiento de cosecha con cero
+  // unidades, y el cálculo de descarte contaba TODA cosecha como F2→Cosecha. Tres lotes de
+  // plantinera dados de baja aparecían como "43,1% de descarte en rúcula", que es un
+  // número que no se puede accionar porque describe algo que no pasó.
+  //
+  // Un lote perdido es grave y tiene que salir en el reporte — pero como lo que es: tantas
+  // plantas, en estos lotes, en esta fase. Sin porcentaje: no hay base contra la cual
+  // medirlo, porque el lote no pasó por una fase, se terminó.
+  for (const f of d.descarteSemana) {
+    if (!(f.bajas > 0) || f.bajasLotes.length === 0) continue;
+    const n = f.bajasLotes.length;
+    push({
+      tono: 'malo',
+      id: `bajas-${f.cultivo}`,
+      titulo: `${n} ${n === 1 ? 'lote dado de baja' : 'lotes dados de baja'} en ${f.cultivo} — ${fmtN(f.bajas)} plantas`,
+      detalle: `${f.bajasLotes.slice(0, 8).map((x) => `${x.id_lote} (${fmtN(x.plantas)} en ${x.fase})`).join(' · ')}`
+        + `${f.bajasLotes.length > 8 ? ` y ${f.bajasLotes.length - 8} más` : ''}. `
+        + 'Son lotes que se perdieron enteros, no descarte de cosecha: de estos no salió ni una unidad. '
+        + 'El motivo quedó escrito al darlos de baja, en las notas del lote.',
+    });
+  }
+
   // ── Descarte alto, de ESTA SEMANA ─────────────────────────────────────────────────
   //
   // Antes el título era el acumulado de cuatro semanas y abajo aparecían tres ventanas
@@ -573,6 +639,9 @@ function destacadosDeLaSemana(d: Omit<ReporteSemanalData, 'destacados'>): Destac
         tono: 'malo',
         id: `descarte-${f.cultivo}-${campo}`,
         titulo: `Descarte alto en ${f.cultivo} — ${fase}: ${p}% esta semana`,
+        // "de lo que se cosechó" y no "de lo que pasó por esa fase": los lotes dados de
+        // baja salen de esta cuenta (van en su propio renglón), así que la base es lo que
+        // de verdad se levantó.
         detalle: `${fmtN(desc)} plantas descartadas de ${fmtN(base)} que pasaron por esa fase esta semana.${lotesTxt}`
           + (contexto ? ` Para comparar: ${contexto}.` : ''),
       });
