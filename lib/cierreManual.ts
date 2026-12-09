@@ -60,3 +60,34 @@ export async function marcarPaso(args: {
     });
   }
 }
+
+// ── En qué mes tiene que abrir un informe ────────────────────────────────────────────
+//
+// Nunca en el mes en curso. Un informe del mes actual siempre está mal y de la peor
+// manera: muestra los ingresos de los días que van contra gastos fijos que ya se pagaron
+// enteros, y la mitad de las ventas todavía no se facturaron. El resultado da cualquier
+// cosa, y el que entra a mirar "cómo venimos" se encuentra con un número que no significa
+// nada — o peor, que parece una alarma.
+//
+// La regla es el mes anterior, salvo que ya se haya dado un mes MÁS RECIENTE por cerrado:
+// el que cierra diciembre el 31 de diciembre quiere ver diciembre, no noviembre. Al revés
+// no: si hace tres meses que nadie tilda el cierre, igual abre en el mes anterior y no en
+// el último tildado, porque un informe clavado tres meses atrás se lee como que la app
+// dejó de actualizarse.
+//
+// El mes en curso se sigue pudiendo ver: está a un click del botón de siguiente.
+export function mesDelInforme(filas: PasoManual[], hoy: Date = new Date()): { anio: number; mes: number } {
+  const previo = new Date(hoy.getFullYear(), hoy.getMonth() - 1, 1);
+  let anio = previo.getFullYear(), mes = previo.getMonth() + 1;
+
+  for (const f of filas || []) {
+    if (String(f?.paso || '').trim() !== 'cierre_validado') continue;
+    if (String(f?.hecho || '').toUpperCase() !== 'SI') continue;
+    const a = Number(f?.anio), m = Number(f?.mes);
+    if (!a || !m || m < 1 || m > 12) continue;
+    // Un mes futuro tildado por error no puede arrastrar el informe adelante.
+    if (a * 12 + m > hoy.getFullYear() * 12 + (hoy.getMonth() + 1)) continue;
+    if (a * 12 + m > anio * 12 + mes) { anio = a; mes = m; }
+  }
+  return { anio, mes };
+}

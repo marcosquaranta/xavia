@@ -18,7 +18,7 @@ import { pasosDelCierre, resumenChecklist } from '@/lib/cierreChecklist';
 import { puntosDelCierre, type TonoPunto } from '@/lib/cierreResumen';
 import ChecklistCierre from './ChecklistCierre';
 import InstruccionesCierre from './InstruccionesCierre';
-import { leerPasosManuales, marcadosDelMes } from '@/lib/cierreManual';
+import { leerPasosManuales, marcadosDelMes, mesDelInforme } from '@/lib/cierreManual';
 import OrigenAplicacionCard from '@/components/OrigenAplicacion';
 import { fondosDelMes } from '@/lib/fondosDelMes';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
@@ -85,17 +85,13 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
   // pantalla saltaba de mes tres horas antes de tiempo.
   const [anioHoy, mesHoy] = fechaArgentinaHoy().split('-').map(Number);
   const hoy = new Date(anioHoy, mesHoy - 1, 15);
-  // Por defecto, el ÚLTIMO MES CERRADO y no el actual.
-  //
-  // Un EERR del mes en curso siempre está mal y de la peor manera: muestra ingresos de
-  // media docena de días contra gastos fijos que ya se pagaron enteros, así que el
-  // resultado da negativo y parece una alarma. Cada vez que alguien entra a mirar "cómo
-  // venimos" lo primero que ve es un número que no significa nada.
-  //
-  // El mes en curso se sigue pudiendo ver: está a un click del botón de siguiente.
-  const cerrado = new Date(hoy.getFullYear(), hoy.getMonth() - 1, 1);
-  const anio = Number(searchParams.anio) || cerrado.getFullYear();
-  const mes = Number(searchParams.mes) || (cerrado.getMonth() + 1);
+  // Por defecto, el ÚLTIMO MES CERRADO y no el actual — la regla está en mesDelInforme
+  // (lib/cierreManual.ts), compartida con el informe de ventas y el de operaciones para
+  // que los tres abran siempre en el mismo mes.
+  const pasosManuales = await leerPasosManuales();
+  const porDefecto = mesDelInforme(pasosManuales, hoy);
+  const anio = Number(searchParams.anio) || porDefecto.anio;
+  const mes = Number(searchParams.mes) || porDefecto.mes;
   let mesPrev = mes - 1, anioPrev = anio;
   if (mesPrev === 0) { mesPrev = 12; anioPrev--; }
 
@@ -151,7 +147,7 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
     articulos, stocks, gastos, cobranzas, saldosGuardados, cobranzasXubio, saldadas,
   });
   const { fondos, saldos, saldosCaja, desdeMes, hastaMes, cobranzasMes } = F;
-  const marcados = marcadosDelMes(await leerPasosManuales(), anio, mes);
+  const marcados = marcadosDelMes(pasosManuales, anio, mes);
   const pasos = pasosDelCierre({
     eerr: act, gastos, stocks, articulos, saldos, hayPrevision: !!guardada, anio, mes,
     // El mes anterior, para poder decir que rubro de stock se movio y armarle el mensaje

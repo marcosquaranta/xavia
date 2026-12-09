@@ -29,6 +29,7 @@ import { descartePorFaseMes } from '@/lib/descarte';
 import { PROD_KEYS } from '@/lib/articulos';
 // En rúcula un paquete son 3 posiciones/plantas; en lechuga y albahaca, una.
 import { POSPAQ } from '@/lib/planificacion';
+import { leerPasosManuales, mesDelInforme, type PasoManual } from '@/lib/cierreManual';
 export const dynamic = 'force-dynamic';
 
 const esRuculaV = (v: string) => { const x = String(v || '').toLowerCase(); return x.includes('rucula') || x.includes('rúcula'); };
@@ -220,6 +221,7 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
   let articulos: Articulo[] = [], stocks: StockMes[] = [], registrosCamara: StockCamara[] = [];
   let ocupHistRows: OcupacionHistorialRow[] = [];
   let productividadCache: ProductividadDiaria[] = [];
+  let pasosManuales: PasoManual[] = [];
   let err: string | null = null;
   try {
     [lotes, movimientos, ubicaciones, ventas, clientes, precios, historicas, articulos, stocks, registrosCamara, productividadCache] = await Promise.all([
@@ -231,6 +233,9 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
       readSheet<ProductividadDiaria>('ProductividadDiaria').catch(() => []),
     ]);
     ocupHistRows = await readSheet<OcupacionHistorialRow>('OcupacionHistorial').catch(() => []);
+    // Para saber en qué mes abrir. Si la hoja no se puede leer, mesDelInforme cae igual en
+    // el mes anterior: lo único que se pierde es adelantarse a un cierre recién tildado.
+    pasosManuales = await leerPasosManuales();
   } catch (e: any) { err = e?.message || 'Error cargando datos'; }
 
   if (err) return (
@@ -240,12 +245,16 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
     </>
   );
 
-  // ── Mes seleccionado — por defecto el actual. Si se elige un mes pasado, todo el
-  // análisis (ventanas de 30/180 días, ventas, stocks) se calcula "hasta el cierre de
-  // ese mes", sin mostrar nada de meses posteriores. ──
+  // ── Mes seleccionado. Si se elige un mes pasado, todo el análisis (ventanas de 30/180
+  // días, ventas, stocks) se calcula "hasta el cierre de ese mes", sin mostrar nada de
+  // meses posteriores. ──
   const hoy = new Date();
-  const anioSel = Number(searchParams.anio) || hoy.getFullYear();
-  const mesSel = Number(searchParams.mes) || (hoy.getMonth() + 1);
+  // Abre en el mes CERRADO, no en el actual — misma regla y mismo código que el EERR, en
+  // lib/cierreManual.ts. Que los tres informes abran en meses distintos obligaría a mirar
+  // el título antes de leer cualquier número.
+  const porDefecto = mesDelInforme(pasosManuales, hoy);
+  const anioSel = Number(searchParams.anio) || porDefecto.anio;
+  const mesSel = Number(searchParams.mes) || porDefecto.mes;
   const esMesActual = anioSel === hoy.getFullYear() && mesSel === (hoy.getMonth() + 1);
   const finMesSel = new Date(anioSel, mesSel, 0, 23, 59, 59);
   const refDate = esMesActual ? hoy : finMesSel;
