@@ -6,6 +6,10 @@ import {
 } from 'recharts';
 import type { PuntoArticulo, EvolucionClientes, PuntoPrecio, ResumenMesActual, ClientePrecioVolumen } from '@/lib/estadisticasVentas';
 import { GR_PAQ_RUCULA, GR_PAQ_LECHUGA } from '@/lib/estadisticasVentas';
+// Los kilos del cajon: es el dato que convierte cajones en paquetes, y el que nadie se
+// acuerda de memoria. Sale de la misma constante que usa el calculo, no de un numero
+// escrito a mano en el texto.
+import { KG_POR_CAJON } from '@/lib/articulos';
 import GraficoValorComercial from './GraficoValorComercial';
 import EnsaladasMes from '@/components/EnsaladasMes';
 import type { PuntoEnsaladas, TipoEnsalada } from '@/lib/ensaladas';
@@ -155,88 +159,150 @@ const labelCajones = (alturas: number[]) => ({ x, y, width, height, value, index
 
 export function GraficoVentaPorArticulo({ datos }: { datos: PuntoArticulo[] }) {
   const ultimo = datos[datos.length - 1];
+
+  // ── Un gráfico por unidad de medida, no uno con tres unidades adentro ──────────────
+  //
+  // Hasta el 9-dic-2026 los tres cultivos iban apilados en una sola barra por mes, y el
+  // total de esa barra no significaba nada: en rúcula la unidad es el PAQUETE (3 plantas)
+  // y en lechuga y albahaca es la PLANTA. Separarlos en tres columnas lado a lado arregló
+  // la suma, pero no la escala: las tres compartían un eje Y, y la albahaca —que vende dos
+  // órdenes de magnitud menos— quedaba como una raya pegada al piso, ilegible.
+  //
+  // Ahora cada cultivo tiene su propio panel con su propio eje. Rúcula y lechuga van lado
+  // a lado porque tienen volúmenes comparables y es útil verlas juntas; la albahaca va en
+  // una franja aparte, con los números al costado en vez de un gráfico, porque un gráfico
+  // de dos valores no dice nada que los dos valores no digan mejor.
+  //
+  // Lo que SÍ se sigue apilando dentro de cada panel es paquete + cajón: ahí las dos
+  // partes son la misma unidad, y el apilado contesta por dónde creció el volumen.
+  const panelesPrincipales = [
+    {
+      key: 'rucula' as const, titulo: 'Rúcula', unidad: 'en paquetes · 1 paq = 3 pl',
+      color: CATEGORICOS[0], colorCajon: CAJON_RUCULA, labelPaq: 'Paquetes', labelCaj: 'En cajón (eq. paq)',
+      dkPaq: 'ruculaPaq', dkCaj: 'ruculaCaj', dkCajones: 'ruculaCajones', dkProy: 'proyRucula',
+      total: (d: PuntoArticulo) => d.rucula, proy: (d: PuntoArticulo) => d.proyRucula,
+      caj: (d: PuntoArticulo) => d.ruculaCaj,
+    },
+    {
+      key: 'lechuga' as const, titulo: 'Lechuga', unidad: 'en plantas',
+      color: CATEGORICOS[1], colorCajon: CAJON_LECHUGA, labelPaq: 'Plantas', labelCaj: 'En cajón (eq. pl)',
+      dkPaq: 'lechugaPaq', dkCaj: 'lechugaCaj', dkCajones: 'lechugaCajones', dkProy: 'proyLechuga',
+      total: (d: PuntoArticulo) => d.lechuga, proy: (d: PuntoArticulo) => d.proyLechuga,
+      caj: (d: PuntoArticulo) => d.lechugaCaj,
+    },
+  ];
+
+  // Mismo tope de eje en los dos paneles. Son unidades distintas y no se suman, pero sí se
+  // comparan de un vistazo, y con ejes independientes una columna de 3.000 y otra de 8.000
+  // se dibujan igual de altas — que es exactamente la lectura equivocada.
+  const techo = Math.max(
+    ...datos.flatMap((d) => [d.rucula + d.proyRucula, d.lechuga + d.proyLechuga]),
+    1,
+  );
+  const maxEje = Math.ceil(techo / 2000) * 2000;
+
+  const albahacaConDatos = datos.filter((d) => (d.albahaca + d.proyAlbahaca) > 0).slice(-4);
+
   return (
     <div style={cardStyle}>
       <p style={titleStyle}>Evolución de venta por artículo <span style={{ fontWeight: 400, color: '#9ca3af' }}>· el contorno punteado del mes en curso es la proyección a fin de mes</span></p>
-      {/* ── Una columna por cultivo, no una barra apilada ─────────────────────────────
-          Hasta el 9-dic-2026 los tres cultivos iban apilados en una sola barra por mes, y
-          el total de esa barra no significaba nada: en rúcula la unidad es el PAQUETE (3
-          plantas) y en lechuga y albahaca es la PLANTA. La leyenda lo decía —"Rúcula
-          (paq.)", "Lechuga (pl.)"— pero apilarlas invita a sumarlas, y sumadas no son ni
-          plantas ni paquetes. Lo propuso Marcos: "si pasamos rúcula a una columna y lechuga
-          a otra".
-
-          Separadas, cada columna tiene su unidad y su total, y además se comparan mes a mes
-          que es como se las mira. Lo que SÍ se sigue apilando es paquete y cajón dentro de
-          cada cultivo: ahí las dos partes son la misma unidad, y el apilado contesta la
-          pregunta de por dónde creció el volumen. */}
       <p style={{ margin: '-6px 0 10px', fontSize: '11px', color: INK_SECUNDARIA, lineHeight: 1.5 }}>
-        Una columna por cultivo, cada una en su unidad: la rúcula en <strong>paquetes</strong> y la lechuga y la
-        albahaca en <strong>plantas</strong> (en rúcula un paquete son 3 plantas, así que las columnas no se suman
-        entre sí). El tramo claro es lo que salió <strong>en cajón</strong>, rotulado con los bultos y con su altura:
-        la barra mide el <strong>equivalente en paquetes por peso</strong>, no la cantidad de cajones.
-        {ultimo && ultimo.cajones > 0 && (
-          <> Este mes: <strong>{fmtEntero(ultimo.cajones)} cajones</strong>, {ultimo.pctCajones}% del volumen.</>
-        )}
-        {ultimo && (
-          <>
-            <br />
-            <span style={{ color: INK_MUTED }}>
-              Hoy <strong style={{ color: INK_SECUNDARIA }}>1 cajón de rúcula ≈ {ultimo.paqPorCajon.rucula} paquetes</strong> (5 kg ÷ {ultimo.paqPorCajon.gramosRucula} g)
-              {' '}y <strong style={{ color: INK_SECUNDARIA }}>1 de lechuga ≈ {ultimo.paqPorCajon.lechuga}</strong> (4 kg ÷ {ultimo.paqPorCajon.gramosLechuga} g).
-              {' '}La equivalencia cambia mes a mes con el peso de la planta{ultimo.gramajeReal ? '' : ' — este mes no hay cosechas pesadas cargadas, así que va con el peso de referencia'}.
-            </span>
-          </>
-        )}
+        Un gráfico por unidad de medida para evitar distorsiones de escala: barras anchas con volumen total arriba y cajones físicos adentro.
       </p>
-      <ResponsiveContainer width="100%" height={260}>
-        <BarChart data={datos} margin={{ top: 22, right: 8, left: 0, bottom: 0 }} barCategoryGap="28%" barGap={2}>
-          <CartesianGrid stroke={GRID} vertical={false} />
-          <XAxis dataKey="label" tick={{ fontSize: 11, fill: INK_MUTED }} axisLine={{ stroke: '#c3c2b7' }} tickLine={false} />
-          <YAxis tick={{ fontSize: 11, fill: INK_MUTED }} axisLine={false} tickLine={false} tickFormatter={fmtMiles} width={36} />
-          <Tooltip content={<TooltipArticulo />} />
-          {/* payload explícito: legendType="none" en las barras de proyección solo saca el
-              ícono, la entrada de todos modos aparece (con el dataKey como texto) — hay que
-              decirle a la leyenda cuáles 3 entradas mostrar en vez de dejar que arme una por
-              cada <Bar>. */}
-          <Legend wrapperStyle={{ fontSize: '12px', color: INK_SECUNDARIA }} payload={[
-            { value: 'Rúcula (paquetes)', type: 'circle', color: CATEGORICOS[0] },
-            { value: 'Rúcula en cajón', type: 'circle', color: CAJON_RUCULA },
-            { value: 'Lechuga (plantas)', type: 'circle', color: CATEGORICOS[1] },
-            { value: 'Lechuga en cajón', type: 'circle', color: CAJON_LECHUGA },
-            { value: 'Albahaca (plantas)', type: 'circle', color: CATEGORICOS[2] },
-          ]} />
 
-          {/* Un stackId por cultivo = tres columnas lado a lado, cada una apilada por
-              dentro en paquete + cajón + lo que falta del mes en curso. */}
-          <Bar dataKey="ruculaPaq" name="Rúcula (paquetes)" stackId="rucula" fill={CATEGORICOS[0]} stroke="#fff" strokeWidth={2}>
-            <LabelList dataKey="ruculaPaq" position="inside" fill="#fff" fontSize={10} fontWeight={700} formatter={(v: number) => v > 0 ? fmtEntero(v) : ''} />
-          </Bar>
-          <Bar dataKey="ruculaCaj" name="Rúcula en cajón" stackId="rucula" fill={CAJON_RUCULA} stroke="#fff" strokeWidth={2}>
-            <LabelList dataKey="ruculaCajones" content={labelCajones(datos.map((d) => d.ruculaCaj))} />
-          </Bar>
-          <Bar dataKey="proyRucula" stackId="rucula" fill={CATEGORICOS[0]} fillOpacity={0.12} stroke={CATEGORICOS[0]} strokeWidth={1.5} strokeDasharray="3 3" legendType="none" radius={[4, 4, 0, 0]}>
-            <LabelList content={labelTotalColumna(datos.map((d) => d.rucula + d.proyRucula), datos.map((d) => d.proyRucula))} />
-          </Bar>
+      {/* ── Las dos conversiones, arriba y a la vista ─────────────────────────────────
+          Sin esto, los números de adentro de las barras ("52 cj (1.717)") son un jeroglífico:
+          hay que saber de memoria que un cajón de rúcula son 5 kg para entender de dónde
+          sale el equivalente en paquetes. Los kilos van explícitos porque es el dato que
+          convierte una cosa en la otra, y es el que nadie se acuerda. */}
+      {ultimo && (
+        <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', margin: '0 0 14px' }}>
+          <div style={{ flex: '1 1 320px', display: 'flex', alignItems: 'center', gap: '8px', background: '#fafafa', border: '1px solid #f0f0f0', borderRadius: '9px', padding: '9px 13px', fontSize: '12px', color: INK_SECUNDARIA }}>
+            <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#9ca3af', flexShrink: 0 }} />
+            <span>
+              <strong style={{ color: '#374151' }}>Conversión actual:</strong>{' '}
+              1 cj rúcula ({KG_POR_CAJON.rucula_kg} kg) ≈ {ultimo.paqPorCajon.rucula} paq ({ultimo.paqPorCajon.gramosRucula} g/u)
+              {' · '}1 cj lechuga ({KG_POR_CAJON.lechuga_kg_crespa} kg) ≈ {ultimo.paqPorCajon.lechuga} pl ({ultimo.paqPorCajon.gramosLechuga} g/u)
+            </span>
+          </div>
+          <div style={{ flex: '1 1 260px', display: 'flex', alignItems: 'center', gap: '8px', background: '#f5f8ff', border: '1px solid #e3ebfd', borderRadius: '9px', padding: '9px 13px', fontSize: '12px', color: INK_SECUNDARIA }}>
+            <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: CATEGORICOS[0], flexShrink: 0 }} />
+            <span>
+              <strong style={{ color: '#374151' }}>Volumen {ultimo.label} en cajón:</strong>{' '}
+              {ultimo.cajones > 0 ? <>{fmtEntero(ultimo.cajones)} cajones ({ultimo.pctCajones}% del volumen)</> : 'sin ventas por kilo'}
+            </span>
+          </div>
+        </div>
+      )}
 
-          <Bar dataKey="lechugaPaq" name="Lechuga (plantas)" stackId="lechuga" fill={CATEGORICOS[1]} stroke="#fff" strokeWidth={2}>
-            <LabelList dataKey="lechugaPaq" position="inside" fill="#fff" fontSize={10} fontWeight={700} formatter={(v: number) => v > 0 ? fmtEntero(v) : ''} />
-          </Bar>
-          <Bar dataKey="lechugaCaj" name="Lechuga en cajón" stackId="lechuga" fill={CAJON_LECHUGA} stroke="#fff" strokeWidth={2}>
-            <LabelList dataKey="lechugaCajones" content={labelCajones(datos.map((d) => d.lechugaCaj))} />
-          </Bar>
-          <Bar dataKey="proyLechuga" stackId="lechuga" fill={CATEGORICOS[1]} fillOpacity={0.12} stroke={CATEGORICOS[1]} strokeWidth={1.5} strokeDasharray="3 3" legendType="none" radius={[4, 4, 0, 0]}>
-            <LabelList content={labelTotalColumna(datos.map((d) => d.lechuga + d.proyLechuga), datos.map((d) => d.proyLechuga))} />
-          </Bar>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(330px,1fr))', gap: '12px' }}>
+        {panelesPrincipales.map((pnl) => (
+          <div key={pnl.key} style={{ border: '1px solid #f0f0f0', borderRadius: '11px', padding: '13px 12px 6px' }}>
+            <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap', marginBottom: '6px' }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+                <span style={{ width: '9px', height: '9px', borderRadius: '50%', background: pnl.color }} />
+                <strong style={{ fontSize: '15px', color: '#111827' }}>{pnl.titulo}</strong>
+                <span style={{ fontSize: '11.5px', color: INK_MUTED }}>({pnl.unidad})</span>
+              </span>
+              <span style={{ display: 'flex', gap: '10px', fontSize: '10.5px', color: INK_SECUNDARIA }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  <span style={{ width: '8px', height: '8px', borderRadius: '2px', background: pnl.color }} />{pnl.labelPaq}
+                </span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                  <span style={{ width: '8px', height: '8px', borderRadius: '2px', background: pnl.colorCajon }} />{pnl.labelCaj}
+                </span>
+              </span>
+            </div>
+            <ResponsiveContainer width="100%" height={250}>
+              <BarChart data={datos} margin={{ top: 22, right: 6, left: 0, bottom: 0 }} barCategoryGap="22%">
+                <CartesianGrid stroke={GRID} vertical={false} />
+                <XAxis dataKey="label" tick={{ fontSize: 10.5, fill: INK_MUTED }} axisLine={{ stroke: '#c3c2b7' }} tickLine={false} />
+                <YAxis domain={[0, maxEje]} tick={{ fontSize: 10.5, fill: INK_MUTED }} axisLine={false} tickLine={false} tickFormatter={fmtMiles} width={34} />
+                <Tooltip content={<TooltipArticulo />} />
+                <Bar dataKey={pnl.dkPaq} name={pnl.labelPaq} stackId={pnl.key} fill={pnl.color} stroke="#fff" strokeWidth={2}>
+                  <LabelList dataKey={pnl.dkPaq} position="inside" fill="#fff" fontSize={10} fontWeight={700} formatter={(v: number) => v > 0 ? fmtEntero(v) : ''} />
+                </Bar>
+                <Bar dataKey={pnl.dkCaj} name={pnl.labelCaj} stackId={pnl.key} fill={pnl.colorCajon} stroke="#fff" strokeWidth={2}>
+                  <LabelList dataKey={pnl.dkCajones} content={labelCajones(datos.map(pnl.caj))} />
+                </Bar>
+                <Bar dataKey={pnl.dkProy} stackId={pnl.key} fill={pnl.color} fillOpacity={0.12} stroke={pnl.color} strokeWidth={1.5} strokeDasharray="3 3" legendType="none" radius={[4, 4, 0, 0]}>
+                  <LabelList content={labelTotalColumna(datos.map((d) => pnl.total(d) + pnl.proy(d)), datos.map(pnl.proy))} />
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        ))}
+      </div>
 
-          <Bar dataKey="albahaca" name="Albahaca (plantas)" stackId="albahaca" fill={CATEGORICOS[2]} stroke="#fff" strokeWidth={2}>
-            <LabelList dataKey="albahaca" position="inside" fill="#111827" fontSize={10} fontWeight={700} formatter={(v: number) => v > 0 ? fmtEntero(v) : ''} />
-          </Bar>
-          <Bar dataKey="proyAlbahaca" stackId="albahaca" fill={CATEGORICOS[2]} fillOpacity={0.12} stroke={CATEGORICOS[2]} strokeWidth={1.5} strokeDasharray="3 3" legendType="none" radius={[4, 4, 0, 0]}>
-            <LabelList content={labelTotalColumna(datos.map((d) => d.albahaca + d.proyAlbahaca), datos.map((d) => d.proyAlbahaca))} />
-          </Bar>
-        </BarChart>
-      </ResponsiveContainer>
+      {/* ── Albahaca, afuera de la escala ─────────────────────────────────────────────
+          Vende dos órdenes de magnitud menos que las otras dos. En el eje compartido era
+          una raya contra el piso: estaba dibujada y no se podía leer, que es lo mismo que
+          no estar. Acá va el número, que es todo lo que hay para decir de dos meses. */}
+      {albahacaConDatos.length > 0 && (
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap', marginTop: '12px', background: '#fffdf5', border: '1px solid #fdf0cf', borderRadius: '11px', padding: '12px 14px' }}>
+          <div>
+            <span style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+              <span style={{ width: '9px', height: '9px', borderRadius: '50%', background: CATEGORICOS[2] }} />
+              <strong style={{ fontSize: '14px', color: '#111827' }}>Albahaca</strong>
+              <span style={{ fontSize: '11.5px', color: INK_MUTED }}>(en plantas)</span>
+              <span style={{ fontSize: '10px', fontWeight: 700, color: '#92400e', background: '#fef3c7', borderRadius: '9px', padding: '2px 8px' }}>
+                Separada del eje 0–{fmtMiles(maxEje)}
+              </span>
+            </span>
+            <p style={{ margin: '4px 0 0', fontSize: '11.5px', color: INK_SECUNDARIA }}>
+              Se muestra en bloque propio para que los volúmenes menores no queden aplastados en la escala principal.
+            </p>
+          </div>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {albahacaConDatos.map((d) => (
+              <div key={d.mes} style={{ background: 'white', border: '1px solid #f0e6cf', borderRadius: '9px', padding: '7px 13px', fontSize: '12px', color: INK_SECUNDARIA }}>
+                {d.label}: <strong style={{ fontSize: '14px', color: '#111827' }}>{fmtEntero(d.albahaca + d.proyAlbahaca)}</strong> pl
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       <TablaToggle>
         {() => (
           <table style={{ fontSize: '12px', width: '100%' }}>
@@ -258,6 +324,7 @@ export function GraficoVentaPorArticulo({ datos }: { datos: PuntoArticulo[] }) {
                 <td style={{ textAlign: 'right', fontWeight: 600 }}>{d.cajones > 0 ? `${fmtEntero(d.cajones)} cj` : '—'}</td>
               </tr>
             ))}</tbody>
+
           </table>
         )}
       </TablaToggle>
