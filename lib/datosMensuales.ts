@@ -8,10 +8,12 @@ import { cicloMesPromedio } from './estadisticas';
 import { evolucionVentaPorArticulo, evolucionVentaPorCliente, resumenMesActual } from './estadisticasVentas';
 import { leerArticulosExtra } from './articulosVenta';
 import { POSPAQ } from './planificacion';
+import { calcularCamara } from './camara';
+import { calcularDriversMes, calcularUsoTeorico } from './usoTeorico';
 import type { OcupacionHistorialRow } from './ocupacion';
 import type {
   Lote, Movimiento, Ubicacion, VentaDia, ClienteVenta, PrecioVenta,
-  VentaHistorica, StockCamara, ProductividadDiaria,
+  VentaHistorica, StockCamara, ProductividadDiaria, Articulo, StockMes,
 } from './types';
 
 // ══ Los números del mes, sin pantalla ═════════════════════════════════════════════════
@@ -44,6 +46,17 @@ export interface DatosMes {
     cajones: number; pctCajones: number;
     facturado: number; varFacturado: number | null;
     topClientes: { nombre: string; unidades: number; varPct: number | null }[];
+  };
+  // Stocks y usos salieron del informe de operaciones: son de Franco, no de Marcelo. Un
+  // informe que mezcla dos responsables se lee a medias — cada uno saltea la mitad que no
+  // es suya y termina sin mirar ninguna.
+  stocks: {
+    camara: { label: string; paquetes: number }[];
+    // Solo los insumos que se despegan de la teoría más de UMBRAL_USO_PCT. Un artículo que
+    // usa lo que tiene que usar no necesita revisión, y listarlos todos hace que las tres
+    // diferencias que importan se pierdan entre veinte filas correctas.
+    desvios: { articulo: string; unidad: string; real: number; teorico: number; pct: number }[];
+    revisados: number;
   };
   operaciones: {
     ocupacionPct: number | null; ocupacionObjetivo: number | null;
@@ -88,6 +101,9 @@ export async function datosDelMes(anio: number, mes: number): Promise<DatosMes> 
     const f = new Date(String(v.fecha || '').split(/[T ]/)[0] + 'T12:00:00');
     return isNaN(f.getTime()) || f <= refDate;
   });
+
+  const articulos = await readSheet<Articulo>('Articulos').catch(() => [] as Articulo[]);
+  const stocksRows = await readSheet<StockMes>('Stocks').catch(() => [] as StockMes[]);
 
   // ── Ventas ────────────────────────────────────────────────────────────────────────
   const evolArt = evolucionVentaPorArticulo(ventasRep, 14, historicas, refDate, lotes);
@@ -172,6 +188,32 @@ export async function datosDelMes(anio: number, mes: number): Promise<DatosMes> 
       }).map((s) => s.nombre)
     : [];
 
+  // ── Stocks y usos ─────────────────────────────────────────────────────────────────
+  const camaraStock = ([
+    ['Rúcula', 'rucula'], ['Lechuga Crespa', 'lechuga_crespa'],
+    ['Lechuga Roble', 'lechuga_roble'], ['Albahaca', 'albahaca'],
+  ] as const).map(([label, k]) => {
+    let paquetes = 0;
+    try { paquetes = Math.round(Number(calcularCamara(k as any, registrosCamara, lotes, ventas)?.stockActual) || 0); } catch {}
+    return { label, paquetes };
+  });
+
+  const UMBRAL_USO_PCT = 10;
+  const driversMes = calcularDriversMes(lotes, ventas, precios, clientes, anio, mes);
+  const catOk = (cat: any) => ['packaging', 'semilla', 'espuma'].some((kw) => String(cat || '').toLowerCase().includes(kw));
+  const filasUso = articulos.filter((a) => a.activo === 'SI' && catOk(a.categoria)).map((art) => {
+    const row = stocksRows.find((s) => s.id_articulo === art.id_articulo && String(s.anio) === String(anio) && String(s.mes) === String(mes));
+    const real = row ? Number(row.uso_calculado) || 0 : null;
+    const teorico = art.formula_uso ? calcularUsoTeorico(art.formula_uso, Number(art.factor_uso) || 0, driversMes) : null;
+    const pct = real !== null && teorico ? Math.round(((real - teorico) / teorico) * 1000) / 10 : null;
+    return { articulo: String(art.articulo), unidad: String(art.unidad_medida || ''), real, teorico, pct };
+  }).filter((f) => f.real !== null || f.teorico !== null);
+
+  const desvios = filasUso
+    .filter((f) => f.pct !== null && Math.abs(f.pct) >= UMBRAL_USO_PCT)
+    .map((f) => ({ articulo: f.articulo, unidad: f.unidad, real: f.real as number, teorico: f.teorico as number, pct: f.pct as number }))
+    .sort((a, b) => Math.abs(b.pct) - Math.abs(a.pct));
+
   return {
     anio, mes,
     label: `${MESES[mes - 1]} ${anio}`.replace(/^./, (c) => c.toUpperCase()),
@@ -199,6 +241,7 @@ export async function datosDelMes(anio: number, mes: number): Promise<DatosMes> 
       varFacturado: pctVar(facturado, facturadoAnt),
       topClientes,
     },
+    stocks: { camara: camaraStock, desvios, revisados: filasUso.length },
     operaciones: {
       ocupacionPct: ocup?.total.pct ?? null,
       ocupacionObjetivo: OBJETIVOS_MARCE.ocupacion.objetivo ?? null,

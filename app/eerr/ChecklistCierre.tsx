@@ -119,10 +119,11 @@ export default function ChecklistCierre({ pasos, listos, pendientes, total, anio
     // Confirmar antes de cerrar el mes, porque cerrar el mes manda el informe por mail.
     if (paso === 'cierre_validado' && nuevo) {
       const ok = window.confirm(
-        'Dar el mes por cerrado y mandar los tres informes del mes por mail:\n\n'
+        'Dar el mes por cerrado y mandar los informes del mes por mail:\n\n'
         + '  · EERR (el cierre)\n'
         + '  · Ventas\n'
-        + '  · Operaciones\n\n'
+        + '  · Operaciones\n'
+        + '  · Stocks y usos\n\n'
         + 'Cada uno va a quien esté cargado en Admin → Avisos por mail.\n'
         + 'Los mails no se pueden dar de baja después. ¿Los mando?',
       );

@@ -13,7 +13,7 @@ import { ocupacionPromedioPorNave, type OcupacionHistorialRow } from '@/lib/ocup
 import { productividadDeMes, productividadPlantasDeMes } from '@/lib/productividad';
 import { ocupacionMensualPorCultivo, eficienciaSiembraCosechaPorMes, plantasPerdidasPorSubocupacion } from '@/lib/kpisOperativos';
 import { cicloMesPromedio } from '@/lib/estadisticas';
-import { evolucionVentaPorArticulo, evolucionVentaPorCliente, evolucionPrecioPromedio, clientesPrecioVsVolumen } from '@/lib/estadisticasVentas';
+import { evolucionVentaPorArticulo, evolucionVentaPorCliente, evolucionPrecioPromedio, clientesPrecioVsVolumen, resumenMesActual } from '@/lib/estadisticasVentas';
 import { nombreClienteVisible } from '@/lib/clientes';
 import type { Lote, Movimiento, Ubicacion, VentaDia, ClienteVenta, PrecioVenta, VentaHistorica, Articulo, StockMes, StockCamara, ProductividadDiaria } from '@/lib/types';
 import ProductividadTabla from '@/components/ProductividadTabla';
@@ -30,6 +30,12 @@ import { PROD_KEYS } from '@/lib/articulos';
 // En rúcula un paquete son 3 posiciones/plantas; en lechuga y albahaca, una.
 import { POSPAQ } from '@/lib/planificacion';
 import { leerPasosManuales, mesDelInforme, type PasoManual } from '@/lib/cierreManual';
+import { saldoPorCliente } from '@/lib/cajones';
+import { leerArticulosExtra } from '@/lib/articulosVenta';
+import { clientesSinPedir, DIAS_AVISO, DIAS_DESCARTE, type ClienteSinPedir } from '@/lib/clientesSinPedir';
+import { evolucionEnsaladas, tiposDeEnsalada } from '@/lib/ensaladas';
+import EnsaladasMes from '@/components/EnsaladasMes';
+import type { CajonMovimiento } from '@/lib/types';
 export const dynamic = 'force-dynamic';
 
 const esRuculaV = (v: string) => { const x = String(v || '').toLowerCase(); return x.includes('rucula') || x.includes('rúcula'); };
@@ -209,7 +215,7 @@ const fmtMoneda = (n: number) => '$' + Math.round(n).toLocaleString('es-AR');
 // no, los dos informes dirían cosas distintas del mismo mes y no habría forma de saber a
 // cuál creerle. Es el mismo motivo por el que el reporte semanal y la pantalla comparten
 // las funciones de lib/.
-type Vista = 'operaciones' | 'ventas';
+type Vista = 'operaciones' | 'ventas' | 'stocks';
 
 export default async function AnalisisMensualPage({ searchParams }: { searchParams: { anio?: string; mes?: string; vista?: string } }) {
   const user = await getCurrentUser();
@@ -222,6 +228,7 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
   let ocupHistRows: OcupacionHistorialRow[] = [];
   let productividadCache: ProductividadDiaria[] = [];
   let pasosManuales: PasoManual[] = [];
+  let cajonesMovs: CajonMovimiento[] = [];
   let err: string | null = null;
   try {
     [lotes, movimientos, ubicaciones, ventas, clientes, precios, historicas, articulos, stocks, registrosCamara, productividadCache] = await Promise.all([
@@ -236,6 +243,7 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
     // Para saber en qué mes abrir. Si la hoja no se puede leer, mesDelInforme cae igual en
     // el mes anterior: lo único que se pierde es adelantarse a un cierre recién tildado.
     pasosManuales = await leerPasosManuales();
+    cajonesMovs = await readSheet<CajonMovimiento>('CajonesMovimientos').catch(() => []);
   } catch (e: any) { err = e?.message || 'Error cargando datos'; }
 
   if (err) return (
@@ -265,10 +273,15 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
   if (mesSiguienteNav === 13) { mesSiguienteNav = 1; anioSiguienteNav++; }
   const haySiguiente = anioSiguienteNav < hoy.getFullYear() || (anioSiguienteNav === hoy.getFullYear() && mesSiguienteNav <= hoy.getMonth() + 1);
   // Operaciones por defecto: es la vista que tiene los KPIs y la que se mira más seguido.
-  const vista: Vista = searchParams.vista === 'ventas' ? 'ventas' : 'operaciones';
+  const vista: Vista = searchParams.vista === 'ventas' ? 'ventas'
+    : searchParams.vista === 'stocks' ? 'stocks' : 'operaciones';
   // Qué alerta va en qué informe lo decide lib/alertasInforme.ts, no esta pantalla: el
   // mail tiene que filtrar igual que acá y con el mismo criterio.
   const esVentas = vista === 'ventas';
+  // Stocks y usos salieron de operaciones: son de Franco, no de Marcelo. Un informe que
+  // mezcla dos responsables se lee a medias — cada uno saltea la mitad que no es suya y
+  // termina sin mirar ninguna.
+  const esStocks = vista === 'stocks';
   const hrefMes = (a: number, m: number) => `/estadisticas/mensual?anio=${a}&mes=${m}&vista=${vista}`;
   const hrefVista = (v: Vista) => `/estadisticas/mensual?anio=${anioSel}&mes=${mesSel}&vista=${v}`;
 
@@ -298,6 +311,37 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
   const MESES_VENTANA_VENTAS = 4;
   const evolClienteMensual = evolucionVentaPorCliente(ventasRep, clientes, MESES_VENTANA_VENTAS, 6, lotes);
   const evolPrecio = evolucionPrecioPromedio(ventasRep, precios, clientes, MESES_VENTANA_VENTAS, lotes);
+  const clavesExtraVenta = (await leerArticulosExtra().catch(() => [])).map((a) => a.key);
+  const evolEnsaladas = evolucionEnsaladas(ventasRep, 12, refDate);
+  const tiposEnsalada = tiposDeEnsalada();
+
+  // ── Cajones que salieron y no volvieron ──────────────────────────────────────────
+  //
+  // Es plata parada en la calle: el cajón se compra una vez y se usa cien, pero solo si
+  // vuelve. Va en el informe de ventas y no en el de operaciones porque el saldo es por
+  // CLIENTE — quien puede hacer algo es el que habla con el cliente, no el que los apila.
+  //
+  // El saldo se lee siempre a hoy, no al cierre del mes: un cajón que sigue afuera sigue
+  // afuera, y mostrarlo "como estaba el 30 de noviembre" sería decir que falta algo que a
+  // lo mejor ya volvió.
+  const saldosCajones = saldoPorCliente(cajonesMovs, clientes, hoy)
+    .filter((s) => s.saldo > 0)
+    .sort((a, b) => b.saldo - a.saldo);
+  const cajonesEnLaCalle = saldosCajones.reduce((a, s) => a + s.saldo, 0);
+  // Los que hace más de dos semanas que no mueven un cajón: el que entrega y devuelve
+  // todas las semanas tiene saldo porque está trabajando, y no es el mismo problema.
+  const cajonesQuietos = saldosCajones.filter((s) => (s.diasSinMovimiento ?? 0) >= 14);
+  const cajonesPerdidos = saldoPorCliente(cajonesMovs, clientes, hoy)
+    .reduce((a, s) => a + (Number(s.perdidaAcumulada) || 0), 0);
+
+  // ── Clientes que dejaron de pedir ────────────────────────────────────────────────
+  //
+  // Mismo cálculo que el mail diario (lib/clientesSinPedir.ts), para que no puedan decir
+  // cosas distintas. Más de DIAS_DESCARTE días ya no entra: a los 20 días sin pedir no es
+  // un cliente que se atrasó, es un cliente que se fue, y mezclarlos hace que la lista
+  // crezca sola hasta que nadie la mira.
+  const sinPedir: ClienteSinPedir[] = clientesSinPedir(ventasRep, clientes, hoy.toISOString().slice(0, 10))
+    .sort((a, b) => b.unidadesUltimas8Semanas - a.unidadesUltimas8Semanas);
   // Mismo gráfico que en Ventas: ventana móvil de 30 días, pero terminando en el MES DEL
   // INFORME (refDate) y no en hoy — mirando el informe de un mes ya cerrado tiene que
   // mostrar los clientes de ese momento, no los de ahora.
@@ -454,8 +498,23 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
       ? (['rucula', 'lechuga_crespa', 'lechuga_roble', 'albahaca'] as const)
           .reduce((a, c) => a + (Number(descarteMesRep[c]?.camara) || 0), 0)
       : 0;
+    // El facturado del mes y el del anterior, con el mismo `resumenMesActual` que usa la
+    // pantalla de Ventas y el mail. Antes iban en null y por eso el bloque "Qué mirar" del
+    // informe de ventas salía siempre vacío: no es que no hubiera nada para avisar, es que
+    // no se le pasaba con qué.
+    const facturadoDe = (a: number, m: number) => {
+      try {
+        const ult = new Date(a, m, 0).getDate();
+        const r = resumenMesActual(ventasRep, precios, clientes, new Date(a, m - 1, ult, 12), ult, lotes, clavesExtraVenta);
+        return Number(r.montoMes) || 0;
+      } catch { return 0; }
+    };
+    const factAct = facturadoDe(anioSel, mesSel);
+    const factAnt = facturadoDe(anioAnteriorNav, mesAnteriorNav);
+
     return alertasDelInforme({
-      ventasMes: null, ventasMesAnterior: null,
+      ventasMes: factAct > 0 ? factAct : null,
+      ventasMesAnterior: factAnt > 0 ? factAnt : null,
       // Primer y último punto de la serie de plantas/paquete: es la tendencia del semestre,
       // que es donde el cambio se nota. Mes contra mes se pierde en el ruido.
       plantasPaqPrimero: pp.length > 1 ? pp[0][1] : null,
@@ -466,7 +525,9 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
       ocupacionPct: ocupacionUltimoMesRep?.total.pct ?? null,
       ocupacionObjetivo: OBJETIVOS_MARCE.ocupacion.objetivo ?? null,
       difNaves,
-      clientesEnCaida: [],
+      // Los que dejaron de pedir, ordenados por lo que compraban: perder al que lleva todas
+      // las semanas no es lo mismo que perder al que lleva una vez por mes.
+      clientesEnCaida: sinPedir.slice(0, 6).map((c) => `${c.nombre} (${c.dias} días)`),
     });
   })();
 
@@ -535,20 +596,24 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
       <div className="container">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '8px' }}>
           <div>
-            <h1 className="page-title">{esVentas ? 'Informe de ventas' : 'Informe de operaciones'}</h1>
+            <h1 className="page-title">
+              {esVentas ? 'Informe de ventas' : esStocks ? 'Informe de stocks y usos' : 'Informe de operaciones'}
+            </h1>
             <p className="page-subtitle">
               {esVentas
                 ? 'qué se vendió, a quién y a qué precio — pensado para ver acá y copiar/pegar en un mail'
-                : 'nave, cosecha y stocks — pensado para ver acá y copiar/pegar en un mail'}
+                : esStocks
+                  ? 'qué hay en cámara y si el consumo de insumos da contra la teoría — pensado para ver acá y copiar/pegar en un mail'
+                  : 'nave, cosecha y descarte — pensado para ver acá y copiar/pegar en un mail'}
             </p>
           </div>
           <Link href="/estadisticas" style={{ fontSize: '12px', color: '#6b7280', textDecoration: 'none' }}>← Volver a Estadísticas</Link>
         </div>
 
-        {/* Las dos solapas. El informe que no estás mirando tiene que estar a un click y a
+        {/* Las tres solapas. El informe que no estás mirando tiene que estar a un click y a
             la vista: si hay que saber que existe para encontrarlo, no existe. */}
         <div style={{ display: 'flex', gap: '2px', margin: '12px 0 0', borderBottom: '1px solid #e5e7eb' }}>
-          {([['operaciones', 'Operaciones'], ['ventas', 'Ventas']] as const).map(([v, txt]) => (
+          {([['operaciones', 'Operaciones'], ['ventas', 'Ventas'], ['stocks', 'Stocks y usos']] as const).map(([v, txt]) => (
             <Link key={v} href={hrefVista(v)} style={{
               fontSize: '13px', fontWeight: vista === v ? 800 : 500, padding: '7px 16px', textDecoration: 'none',
               color: vista === v ? '#111827' : '#6b7280',
@@ -614,7 +679,7 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
             Se oculta entero en la vista de ventas en vez de vivir en otro archivo: ver el
             comentario de `Vista` arriba — los dos informes salen de los mismos cálculos a
             propósito, para que no puedan decir cosas distintas del mismo mes. */}
-        {!esVentas && (<>
+        {vista === 'operaciones' && (<>
         {/* ══ INDICADORES OPERATIVOS MARCE — mismos 3 KPIs que en Estadísticas, acá
             recalculados hasta el cierre del mes elegido ══ */}
         {/* Fondo blanco y sin degradados: este bloque se copia y se pega en un mail, y los
@@ -789,12 +854,16 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
               <Link href="/estadisticas#descarte-por-fase" style={{ fontSize: '11px', color: '#2563eb', textDecoration: 'none', fontWeight: 600, display: 'inline-block', marginTop: '8px' }}>Ver la evolución mes a mes →</Link>
             </div>
 
-            <div style={{ ...cardStyle, margin: 0, border: '1px solid #f3f4f6' }}>
+            {/* Productividad ocupa la fila entera. En una columna de 280px la tabla tiene
+                cuatro columnas de números y dos avisos de texto: cada celda se parte en dos
+                renglones, el bloque se estira a lo alto y la fila de al lado queda vacía.
+                Es la misma tabla, acostada en vez de parada. */}
+            <div style={{ ...cardStyle, margin: 0, border: '1px solid #f3f4f6', gridColumn: '1 / -1' }}>
               <p style={{ margin: '0 0 2px', fontSize: '12.5px', fontWeight: 700 }}>3. Productividad de empleados</p>
               <p style={{ margin: '0 0 8px', fontSize: '11px', color: '#9ca3af' }}>Cosecha y trasplante contra horas-hombre · últimos 3 meses.</p>
               <CumplimientoObjetivo valor={tablaProdRep[tablaProdRep.length - 1]?.plantasPorHora ?? null} kpi={OBJETIVOS_MARCE.productividad} />
               <div style={{ marginTop: '8px' }}>
-                <ProductividadTabla meses={tablaProdRep} compacto />
+                <ProductividadTabla meses={tablaProdRep} />
               </div>
               <a href="#productividad-paq" style={{ fontSize: '11px', color: '#2563eb', textDecoration: 'none', fontWeight: 600, display: 'inline-block', marginTop: '8px' }}>Ver evolución en paquetes/hora ↓</a>
             </div>
@@ -973,6 +1042,14 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
         </div>
 
 
+        </>)}
+
+        {/* ── Lo de acá abajo es el informe de STOCKS Y USOS ────────────────────────
+            Salió de operaciones porque es de Franco, no de Marcelo. Un informe que
+            mezcla dos responsables se lee a medias: cada uno saltea la mitad que no es
+            suya y termina sin mirar ninguna. Los números no se recalculan — son los
+            mismos de antes, solo cambió en qué solapa se muestran. */}
+        {esStocks && (<>
         {/* ══ 3. STOCKS ══ */}
         <h2 style={tituloSeccion}>2. Stocks</h2>
         <div style={cardStyle}>
@@ -1163,6 +1240,136 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
                 return `${top.nombre} concentra el ${top.pctTotal}% del mes. De los principales, ${suben} ${suben === 1 ? 'creció' : 'crecieron'} y ${bajan} ${bajan === 1 ? 'bajó' : 'bajaron'} contra el mes anterior.`;
               })()}
             </Conclusion>
+          </div>
+        </div>
+
+
+        {/* ══ ENSALADAS ══
+            Tiene su propia sección y no entra en el gráfico de artículos porque se vende en
+            otra unidad y a otro precio: sumarla al resto daría un total que no es de nada. */}
+        <h2 style={tituloSeccion}>Ensaladas</h2>
+        <div style={cardStyle}>
+          <EnsaladasMes datos={evolEnsaladas} tipos={tiposEnsalada} compacto />
+          <Conclusion>
+            {(() => {
+              const conDatos = evolEnsaladas.filter((m) => m.total > 0);
+              if (!conDatos.length) return 'Todavía no hay ensaladas vendidas en la ventana.';
+              const act = evolEnsaladas[evolEnsaladas.length - 1];
+              const ant = evolEnsaladas[evolEnsaladas.length - 2];
+              const varPct = ant && ant.total > 0 ? Math.round(((act.total - ant.total) / ant.total) * 100) : null;
+              const mejor = Object.entries(act.porTipo).sort((a, b) => b[1] - a[1])[0];
+              const nombreTipo = tiposEnsalada.find((t) => t.key === mejor?.[0])?.label || mejor?.[0];
+              return `${fmt(act.total)} ensaladas en el mes`
+                + (varPct !== null ? `, ${varPct >= 0 ? '+' : ''}${varPct}% contra el anterior` : '')
+                + `, a ${act.clientes} ${act.clientes === 1 ? 'cliente' : 'clientes'} distintos`
+                + (mejor && mejor[1] > 0 ? `. La más vendida: ${nombreTipo} (${fmt(mejor[1])}).` : '.');
+            })()}
+          </Conclusion>
+        </div>
+
+        {/* ══ CAJONES Y CLIENTES QUE SE ESTÁN YENDO ══
+            Las dos cosas que el resto del informe no muestra porque no son una venta: plata
+            parada en la calle, y plata que dejó de entrar. Un mes puede cerrar bien y tener
+            las dos mal. */}
+        <h2 style={tituloSeccion}>Cajones y clientes</h2>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: '14px', marginBottom: '14px' }}>
+          <div style={cardStyle}>
+            <p className="card-title" style={{ margin: '0 0 2px' }}>Cajones entregados y no recuperados</p>
+            <p className="card-sub" style={{ margin: '0 0 10px' }}>
+              Saldo a hoy, no al cierre del mes: un cajón que sigue afuera sigue afuera.
+            </p>
+            {!cajonesEnLaCalle ? (
+              <p style={{ margin: 0, fontSize: '13px', color: '#6b7280' }}>No hay cajones en la calle.</p>
+            ) : (
+              <>
+                <p style={{ margin: '0 0 2px', fontSize: '30px', fontWeight: 800, color: cajonesQuietos.length ? '#b45309' : '#111827' }}>
+                  {fmt(cajonesEnLaCalle)} <span style={{ fontSize: '14px', fontWeight: 600, color: '#6b7280' }}>cajones en la calle</span>
+                </p>
+                <p style={{ margin: '0 0 10px', fontSize: '12px', color: '#6b7280' }}>
+                  En {saldosCajones.length} {saldosCajones.length === 1 ? 'cliente' : 'clientes'}
+                  {cajonesPerdidos > 0 && <> · {fmt(cajonesPerdidos)} dados por perdidos en conteos anteriores</>}
+                </p>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid #e5e7eb' }}>
+                      <th style={{ textAlign: 'left', padding: '5px 4px', fontSize: '10.5px', color: '#6b7280', textTransform: 'uppercase' }}>Cliente</th>
+                      <th style={{ textAlign: 'right', padding: '5px 4px', fontSize: '10.5px', color: '#6b7280', textTransform: 'uppercase' }}>En la calle</th>
+                      <th style={{ textAlign: 'right', padding: '5px 4px', fontSize: '10.5px', color: '#6b7280', textTransform: 'uppercase' }}>Sin mover</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {saldosCajones.slice(0, 10).map((c) => {
+                      const quieto = (c.diasSinMovimiento ?? 0) >= 14;
+                      return (
+                        <tr key={c.id_control} style={{ borderBottom: '1px solid #f3f4f6' }}>
+                          <td style={{ padding: '5px 4px' }}>{c.nombre}</td>
+                          <td style={{ padding: '5px 4px', textAlign: 'right', fontWeight: 700 }}>{fmt(c.saldo)}</td>
+                          <td style={{ padding: '5px 4px', textAlign: 'right', color: quieto ? '#b45309' : '#9ca3af', fontWeight: quieto ? 700 : 400 }}>
+                            {c.diasSinMovimiento === null ? '—' : `${c.diasSinMovimiento} d`}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+                <Conclusion>
+                  {cajonesQuietos.length
+                    ? `${cajonesQuietos.length} ${cajonesQuietos.length === 1 ? 'cliente tiene' : 'clientes tienen'} cajones hace más de dos semanas sin mover `
+                      + `(${fmt(cajonesQuietos.reduce((a, c) => a + c.saldo, 0))} cajones). `
+                      + 'El que entrega y devuelve todas las semanas tiene saldo porque está trabajando; estos no.'
+                    : 'Ningún cliente tiene cajones parados hace más de dos semanas.'}
+                </Conclusion>
+              </>
+            )}
+            <Link href="/cajones" style={{ fontSize: '11px', color: '#2563eb', textDecoration: 'none', fontWeight: 600, display: 'inline-block', marginTop: '8px' }}>Ver el detalle de cajones →</Link>
+          </div>
+
+          <div style={cardStyle}>
+            <p className="card-title" style={{ margin: '0 0 2px' }}>Clientes que dejaron de pedir</p>
+            <p className="card-sub" style={{ margin: '0 0 10px' }}>
+              Entre {DIAS_AVISO} y {DIAS_DESCARTE} días sin pedir. Pasados los {DIAS_DESCARTE} ya no es
+              un cliente que se atrasó, y deja de contarse acá.
+            </p>
+            {!sinPedir.length ? (
+              <p style={{ margin: 0, fontSize: '13px', color: '#166534' }}>✓ Ninguno. Todos pidieron en los últimos {DIAS_AVISO} días.</p>
+            ) : (
+              <>
+                <p style={{ margin: '0 0 10px', fontSize: '30px', fontWeight: 800, color: '#b91c1c' }}>
+                  {sinPedir.length} <span style={{ fontSize: '14px', fontWeight: 600, color: '#6b7280' }}>sin pedir</span>
+                </p>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12.5px' }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid #e5e7eb' }}>
+                      <th style={{ textAlign: 'left', padding: '5px 4px', fontSize: '10.5px', color: '#6b7280', textTransform: 'uppercase' }}>Cliente</th>
+                      <th style={{ textAlign: 'right', padding: '5px 4px', fontSize: '10.5px', color: '#6b7280', textTransform: 'uppercase' }}>Hace</th>
+                      <th style={{ textAlign: 'right', padding: '5px 4px', fontSize: '10.5px', color: '#6b7280', textTransform: 'uppercase' }}>Compraba</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {sinPedir.slice(0, 10).map((c) => (
+                      <tr key={c.id_control} style={{ borderBottom: '1px solid #f3f4f6' }}>
+                        <td style={{ padding: '5px 4px' }}>{c.nombre}</td>
+                        <td style={{ padding: '5px 4px', textAlign: 'right', fontWeight: 700, color: '#b91c1c' }}>{c.dias} d</td>
+                        {/* Lo que compraba en las últimas 8 semanas: es lo que decide a quién
+                            llamar primero. Ordenar por días pondría arriba al que menos importa. */}
+                        <td style={{ padding: '5px 4px', textAlign: 'right', color: '#6b7280' }}>
+                          {c.unidadesUltimas8Semanas > 0 ? `${fmt(c.unidadesUltimas8Semanas)} u · ${c.vecesUltimas8Semanas}×` : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <Conclusion>
+                  {(() => {
+                    const top = sinPedir[0];
+                    const u = sinPedir.reduce((a, c) => a + c.unidadesUltimas8Semanas, 0);
+                    return `Entre todos compraban ${fmt(u)} unidades en las últimas 8 semanas. `
+                      + `El más grande es ${top.nombre}, ${top.dias} días sin pedir.`;
+                  })()}
+                </Conclusion>
+              </>
+            )}
+            <Link href="/ventas" style={{ fontSize: '11px', color: '#2563eb', textDecoration: 'none', fontWeight: 600, display: 'inline-block', marginTop: '8px' }}>Ir a Ventas →</Link>
           </div>
         </div>
 

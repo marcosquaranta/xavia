@@ -38,6 +38,7 @@ const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', '
 
 export const CLAVE_VENTAS = 'email_informe_ventas';
 export const CLAVE_OPERACIONES = 'email_informe_operaciones';
+export const CLAVE_STOCKS = 'email_informe_stocks';
 
 const N = (n: number) => Math.round(n).toLocaleString('es-AR');
 const esc = (s: string) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -203,6 +204,43 @@ export function htmlVentas(d: DatosMes, alertas: AlertaInforme[], url: string): 
   return envoltorio(`Ventas — ${d.label}`, 'Informe de ventas', cuerpo, url);
 }
 
+// Stocks y usos, que salió del informe de operaciones porque es de Franco. Lleva dos
+// cosas: qué quedó en cámara, y en qué insumos el consumo real no da contra la teoría.
+export function htmlStocks(d: DatosMes, alertas: AlertaInforme[], url: string): string {
+  const { stocks: st } = d;
+  const cuerpo = htmlAlertas(alertas)
+    + barras('Stock en cámara al cierre', st.camara.map((c) => ({
+      label: c.label, valor: c.paquetes, texto: `${N(c.paquetes)} paq`, color: '#0f766e',
+    })), '#0f766e')
+    // Solo los que se despegan. Un artículo que usa lo que tiene que usar no necesita
+    // revisión, y listar los veinte hacía que las tres diferencias que importan se
+    // perdieran entre filas correctas.
+    + (st.desvios.length
+      ? `<p style="margin:20px 0 8px;font-size:12px;font-weight:800;color:#6b7280;letter-spacing:.5px">INSUMOS QUE NO DAN CONTRA LA TEORÍA</p>
+         <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;font-size:13px">
+           <tr>
+             <th align="left" style="padding:5px 4px;border-bottom:1px solid #e5e7eb;font-size:11px;color:#6b7280;font-weight:700">ARTÍCULO</th>
+             <th align="right" style="padding:5px 4px;border-bottom:1px solid #e5e7eb;font-size:11px;color:#6b7280;font-weight:700">REAL</th>
+             <th align="right" style="padding:5px 4px;border-bottom:1px solid #e5e7eb;font-size:11px;color:#6b7280;font-weight:700">TEÓRICO</th>
+             <th align="right" style="padding:5px 4px;border-bottom:1px solid #e5e7eb;font-size:11px;color:#6b7280;font-weight:700">DIF.</th>
+           </tr>
+           ${st.desvios.slice(0, 12).map((f) => `<tr>
+             <td style="padding:5px 4px;border-bottom:1px solid #f3f4f6">${esc(f.articulo)}</td>
+             <td align="right" style="padding:5px 4px;border-bottom:1px solid #f3f4f6">${N(f.real)} ${esc(f.unidad)}</td>
+             <td align="right" style="padding:5px 4px;border-bottom:1px solid #f3f4f6;color:#6b7280">${N(f.teorico)} ${esc(f.unidad)}</td>
+             <td align="right" style="padding:5px 4px;border-bottom:1px solid #f3f4f6;font-weight:700;color:${f.pct > 0 ? ROJO : VERDE}">${f.pct > 0 ? '+' : ''}${f.pct}%</td>
+           </tr>`).join('')}
+         </table>
+         <p style="margin:8px 0 0;font-size:11.5px;color:#9ca3af">
+           De ${st.revisados} artículo${st.revisados === 1 ? '' : 's'} revisado${st.revisados === 1 ? '' : 's'}.
+           Se listan solo los que se despegan más de 10%: por debajo de eso es merma normal y error de conteo.
+         </p>`
+      : `<p style="margin:20px 0 0;font-size:13px;color:#166534">
+           ✓ Ningún insumo se despega más de 10% de la teoría${st.revisados ? ` (${st.revisados} revisados)` : ''}.
+         </p>`);
+  return envoltorio(`Stocks y usos — ${d.label}`, 'Informe de stocks y usos', cuerpo, url);
+}
+
 export function htmlOperaciones(d: DatosMes, alertas: AlertaInforme[], url: string): string {
   const { operaciones: o } = d;
   const cuerpo = htmlAlertas(alertas)
@@ -301,10 +339,18 @@ export async function enviarInformesDelMes(anio: number, mes: number): Promise<R
       htmlOperaciones(datos, de('operaciones'), url('operaciones')),
     ).catch((e) => ({ ok: false, error: e?.message || 'error' }));
     resultados.push({ nombre: 'Operaciones', ok: !!rOps.ok, error: (rOps as any).error });
+
+    const rStocks = await mandar(
+      destinatariosDe(CLAVE_STOCKS, config as any),
+      `Stocks y usos ${label} — Xavia`,
+      htmlStocks(datos, de('stocks'), url('stocks')),
+    ).catch((e) => ({ ok: false, error: e?.message || 'error' }));
+    resultados.push({ nombre: 'Stocks', ok: !!rStocks.ok, error: (rStocks as any).error });
   } catch (e: any) {
     const err = e?.message || 'No se pudieron armar los informes';
     resultados.push({ nombre: 'Ventas', ok: false, error: err });
     resultados.push({ nombre: 'Operaciones', ok: false, error: err });
+    resultados.push({ nombre: 'Stocks', ok: false, error: err });
   }
 
   return { resultados };

@@ -162,6 +162,12 @@ export const AVISOS: AvisoConfigurable[] = [
     porDefecto: ['administracion@xavia.com.ar'],
   },
   {
+    clave: 'email_informe_stocks',
+    titulo: 'Informe de stocks y usos del mes',
+    descripcion: 'Al cerrar el mes. Qué quedó en cámara y en qué insumos el consumo real no da contra la teoría. Es el de Franco.',
+    porDefecto: ['marcos.quaranta@gmail.com'],
+  },
+  {
     clave: 'email_informe_ventas',
     titulo: 'Informe de ventas del mes',
     descripcion: 'Al cerrar el mes. Qué se vendió por cultivo, cuánto se facturó, los que más compraron y los clientes que vienen cayendo.',

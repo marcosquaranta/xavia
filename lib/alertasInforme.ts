@@ -22,7 +22,7 @@ export type NivelAlerta = 'alta' | 'media' | 'info';
 // un cliente se está cayendo, o a Juan Pablo que la nave 2 tarda dos días más, es ruido
 // para los dos. El que recibe ruido deja de leer el bloque entero, incluidas las veces
 // que trae algo suyo.
-export type AreaAlerta = 'ventas' | 'operaciones';
+export type AreaAlerta = 'ventas' | 'operaciones' | 'stocks';
 
 export interface AlertaInforme {
   nivel: NivelAlerta;

@@ -488,7 +488,7 @@ export function pasosDelCierre(args: {
     estado: 'recordatorio',
     manual: true,
     detalle: 'Cuando los pasos de arriba estén y el resultado tenga sentido, marcá acá: el mes queda como revisado y '
-      + 'salen los tres informes por mail — EERR, ventas y operaciones—, cada uno a quien esté cargado en Admin → Avisos. '
+      + 'salen los informes por mail —EERR, ventas, operaciones y stocks—, cada uno a quien esté cargado en Admin → Avisos. '
       + 'Pregunta antes de mandarlos: un mail no se puede dar de baja.',
   });
 
