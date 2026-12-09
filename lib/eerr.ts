@@ -116,6 +116,15 @@ export interface Aviso {
   accion?: string;
 }
 
+// -- Que compras tienen que pasar por Stocks ----------------------------------------
+//
+// Se exporta porque la pantalla de Stocks arma su lista de pendientes con la MISMA
+// pregunta. Hasta el 9-dic-2026 cada una tenia su propia lista escrita a mano: el EERR
+// contaba tambien `cultivos_reventa` y Stocks solo `insumos`, asi que una compra de
+// plantas para reventa salia en el aviso del cierre y no aparecia nunca en la pantalla
+// que la resuelve. El aviso decia la verdad y la pantalla parecia vacia.
+export const CATS_POR_STOCK: CategoriaGasto[] = ['insumos', 'cultivos_reventa'];
+
 export interface LineaVenta { label: string; unidades: number; monto: number }
 
 export interface EERR {
@@ -187,6 +196,13 @@ export function calcularEERR(d: DatosEERR, anio: number, mes: number): EERR {
   const consumoPorCat = new Map<string, number>();
   const comprasPorCat = new Map<string, number>();
   const stockPorCat = new Map<string, number>();
+  // Los NOMBRES y no solo cuántos. Marcos, 9-dic-2026: "cuando quiero entrar a la sección
+  // a ver cuáles son los artículos que no se cargaron en las compras, no aparece ninguno".
+  // El aviso sabía exactamente qué artículos eran y mandaba a buscarlos a una pantalla que
+  // no los marca: decir "3 artículos" y no cuáles es mandar a alguien a revisar la lista
+  // entera a mano.
+  const sinPrecioNombres: string[] = [];
+  const sinStockFinalNombres: string[] = [];
   let sinPrecio = 0, sinStockFinal = 0;
 
   for (const art of activos) {
@@ -196,10 +212,10 @@ export function calcularEERR(d: DatosEERR, anio: number, mes: number): EERR {
     const ini = num(s.stock_inicial), comp = num(s.compras), fin = num(s.stock_final);
     if (!ini && !comp && !fin) continue;
     // Vacío no es cero: sin recuento final el consumo daría igual a todo el stock inicial.
-    if (String(s.stock_final ?? '').trim() === '') { sinStockFinal++; continue; }
+    if (String(s.stock_final ?? '').trim() === '') { sinStockFinal++; sinStockFinalNombres.push(String(art.articulo || art.id_articulo)); continue; }
     const consumo = ini + comp - fin;
     const precio = precioUltimoConocido(d.stocks, art.id_articulo, anio, mes);
-    if (precio === null) { if (consumo !== 0) sinPrecio++; continue; }
+    if (precio === null) { if (consumo !== 0) { sinPrecio++; sinPrecioNombres.push(String(art.articulo || art.id_articulo)); } continue; }
     const linea = lineaDeCategoria(art.categoria);
     consumoPorCat.set(linea, (consumoPorCat.get(linea) || 0) + consumo * precio);
     comprasPorCat.set(linea, (comprasPorCat.get(linea) || 0) + comp * precio);
@@ -263,13 +279,15 @@ export function calcularEERR(d: DatosEERR, anio: number, mes: number): EERR {
   const masaSalarial = sumaCats(['sueldos', 'adelanto_sueldo']);
 
   // ── Avisos: lo que hace que el número no cierre ──
-  const CATS_POR_STOCK: CategoriaGasto[] = ['insumos', 'cultivos_reventa'];
   const insumosSinAplicar = gastosMes.filter((g) => CATS_POR_STOCK.includes(g.categoria) && g.aplicado_stock !== 'SI');
   if (insumosSinAplicar.length) {
     const monto = insumosSinAplicar.reduce((a, g) => a + num(g.monto), 0);
     avisos.push({
       texto: `${insumosSinAplicar.length} compra(s) de insumos por $${Math.round(monto).toLocaleString('es-AR')} sin aplicar a Stocks: esa compra no está en el costo de ningún lado.`,
-      href: '/stocks', accion: 'Aplicar a stock',
+      // Con el mes puesto. Sin el, el link abria Stocks en el mes en curso y la lista de
+      // pendientes salia vacia: las compras sin aplicar son las del mes del cierre, no las
+      // de hoy. (Marcos, 9-dic-2026: "no aparece ninguno, figura como todo ok".)
+      href: `/stocks?anio=${anio}&mes=${mes}`, accion: 'Aplicar a stock',
     });
   }
   // Una línea de costo mayor que las ventas del mes no puede ser real: significaría que cada
@@ -281,12 +299,20 @@ export function calcularEERR(d: DatosEERR, anio: number, mes: number): EERR {
     // encuentra abriendo esa línea del EERR, que está acá mismo.
     avisos.push({ texto: `"${l.label}" da $${Math.round(l.monto).toLocaleString('es-AR')}, más que todas las ventas del mes. Revisá si hay un gasto cargado con ceros de más.` });
   }
+  // Cuales son, hasta cuatro. Con mas, la linea se vuelve ilegible y el numero alcanza:
+  // el que la mira ya sabe que tiene que abrir la pantalla igual.
+  const listar = (nombres: string[]) => {
+    const u = [...new Set(nombres)];
+    return u.length <= 4 ? u.join(', ') : `${u.slice(0, 4).join(', ')} y ${u.length - 4} más`;
+  };
   if (sinStockFinal) avisos.push({
-    texto: `${sinStockFinal} artículo(s) con movimiento pero sin stock final cargado: su consumo no se puede calcular y falta en el costo variable.`,
-    href: '/stocks', accion: 'Cargar stock final',
+    texto: `${sinStockFinal} artículo(s) con movimiento pero sin stock final cargado: su consumo no se puede calcular y falta en el costo variable.`
+      + (sinStockFinalNombres.length ? ` Son: ${listar(sinStockFinalNombres)}.` : ''),
+    href: `/stocks?anio=${anio}&mes=${mes}`, accion: 'Cargar stock final',
   });
   if (sinPrecio) avisos.push({
-    texto: `${sinPrecio} artículo(s) consumidos sin precio de compra conocido: su consumo no se puede valorizar.`,
+    texto: `${sinPrecio} artículo(s) consumidos sin precio de compra conocido: su consumo no se puede valorizar.`
+      + (sinPrecioNombres.length ? ` Son: ${listar(sinPrecioNombres)}.` : ''),
     // El precio sale de una compra: se carga el gasto de ese insumo con artículo y
     // cantidad, y el precio queda. Por eso va a Gastos y no a Artículos.
     href: '/gastos', accion: 'Cargar una compra',

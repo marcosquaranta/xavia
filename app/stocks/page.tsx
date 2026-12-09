@@ -4,6 +4,7 @@ import { readSheet } from '@/lib/sheets';
 import type { Articulo, StockMes, Lote, VentaDia, PrecioVenta, ClienteVenta, Gasto, Variedad } from '@/lib/types';
 import Header from '@/components/Header';
 import StocksManager from './StocksManager';
+import { CATS_POR_STOCK } from '@/lib/eerr';
 import CargarDescarteCamara from '@/components/CargarDescarteCamara';
 import { CULTIVOS_DESCARTE } from '@/lib/cultivosCamara';
 import { calcularValorizacionMes } from '@/lib/valorizacionStock';
@@ -40,7 +41,8 @@ export default async function StocksPage({ searchParams }: { searchParams?: { an
     ]);
   } catch (e: any) { err = e?.message || 'Error'; }
 
-  const hoy = new Date();
+  const hoy = new Date();
+
 
   const anioPedido = Number(searchParams?.anio) || hoy.getFullYear();
 
@@ -65,9 +67,15 @@ export default async function StocksPage({ searchParams }: { searchParams?: { an
     </>
   );
 
-  // Gastos de categoría "insumos" aún no aplicados a Stocks — se ofrecen como sugerencia
-  // de compra en el panel de carga (el usuario confirma la cantidad real o descarta).
-  const gastosSugeridos = gastos.filter((g) => g.categoria === 'insumos' && g.aplicado_stock !== 'SI');
+  // Gastos que tendrían que haber pasado por Stocks y no pasaron — se ofrecen como
+  // sugerencia de compra en el panel de carga (el usuario confirma la cantidad real o
+  // descarta).
+  //
+  // La lista de categorías viene de lib/eerr.ts y no está escrita acá. Antes esta pantalla
+  // miraba sólo `insumos` y el cierre contaba también `cultivos_reventa`: una compra de
+  // plantas para reventa aparecía en el aviso del cierre y acá no estaba, así que el aviso
+  // mandaba a una pantalla donde no había nada que resolver.
+  const gastosSugeridos = gastos.filter((g) => CATS_POR_STOCK.includes(g.categoria) && g.aplicado_stock !== 'SI');
 
   // Las compras del mes: los gastos que tienen un artículo asociado. No se filtra por
   // categoría —una compra de insumos puede estar cargada como "gastos generales" si quien
