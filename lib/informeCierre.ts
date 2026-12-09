@@ -3,7 +3,7 @@ import type { OrigenAplicacion } from './origenAplicacion';
 import { LINEAS_VARIABLE, FIJOS } from './eerr';
 import { readSheet } from './sheets';
 import { destinatariosDe } from './avisosConfig';
-import type { ConfigItem } from './types';
+import type { ConfigItem, Gasto } from './types';
 
 // Los cierres van a los cuatro, no a una casilla sola. Se carga en la hoja
 // Configuracion desde Admin -> Avisos por mail: una direccion personal de otra
@@ -25,6 +25,15 @@ export const CLAVE_INFORME_CIERRE = 'email_informe_cierre';
 // son dos mangos, y un 5% de sueldos es mucha plata.
 
 const $ = (n: number) => (n < 0 ? '−$' : '$') + Math.abs(Math.round(n)).toLocaleString('es-AR');
+
+// ── A partir de cuánta plata una diferencia se pinta ───────────────────────────────
+//
+// Marcos, 9-dic-2026: "usá ROJO para diferencias mayores a $200.000". Antes se pintaba
+// todo: una línea que empeoró $3.000 salía del mismo rojo que una que empeoró $800.000, y
+// con veinte renglones en rojo el color dejaba de señalar nada. Debajo del umbral la
+// diferencia se muestra igual —es plata que se movió— pero en gris: pasó, y no es el
+// titular del mes.
+export const UMBRAL_COLOR_DIF = 200000;
 
 interface FilaInforme {
   label: string;
@@ -86,7 +95,10 @@ function filaHtml(f: FilaInforme, ventas: number, ventasAnt: number): string {
   // Sin mes anterior la plata SÍ se puede decir —es plata que salió— pero el % no: una línea
   // nueva daría siempre "+100%", que no significa nada.
   const bueno = dif === 0 ? null : f.subirEsBueno ? dif > 0 : dif < 0;
-  const color = bueno === null ? '#9ca3af' : bueno ? '#059669' : '#dc2626';
+  // Solo las diferencias grandes se pintan. Ver UMBRAL_COLOR_DIF.
+  const pesa = Math.abs(dif) >= UMBRAL_COLOR_DIF;
+  const color = bueno === null || !pesa ? '#6b7280' : bueno ? '#059669' : '#dc2626';
+  const fuerte = pesa ? 800 : 500;
   const esTotal = f.nivel === 'total', esRes = f.nivel === 'resultado';
   const peso = esTotal || esRes ? 800 : 400;
   const bd = 'border-bottom:1px solid #eee';
@@ -106,8 +118,8 @@ function filaHtml(f: FilaInforme, ventas: number, ventasAnt: number): string {
     <td style="padding:6px 10px;${bd};${fondo}font-weight:${peso};${sangria}">${f.label}</td>
     <td style="padding:6px 10px;${bd};${fondo}text-align:right;font-weight:${esTotal || esRes ? 800 : 600};${esRes && f.monto < 0 ? 'color:#dc2626' : ''}">${$(f.monto)}</td>
     <td style="padding:6px 10px;${bd};${fondo}text-align:right;color:#9ca3af">${$(f.anterior)}</td>
-    <td style="padding:6px 10px;${bd};${fondo}text-align:right;color:${color};font-weight:700">${dif === 0 ? '·' : `${dif > 0 ? '+' : '−'}${$(Math.abs(dif))}`}</td>
-    <td style="padding:6px 10px;${bd};${fondo}text-align:right;color:${color};font-weight:700">${pct === null ? '—' : pct === 0 ? '·' : `${pct > 0 ? '↑' : '↓'} ${Math.abs(pct)}%`}</td>
+    <td style="padding:6px 10px;${bd};${fondo}text-align:right;color:${color};font-weight:${fuerte}">${dif === 0 ? '·' : `${dif > 0 ? '+' : '−'}${$(Math.abs(dif))}`}</td>
+    <td style="padding:6px 10px;${bd};${fondo}text-align:right;color:${color};font-weight:${fuerte}">${pct === null ? '—' : pct === 0 ? '·' : `${pct > 0 ? '↑' : '↓'} ${Math.abs(pct)}%`}</td>
     <td style="padding:6px 10px;${bd};${fondo}text-align:right;color:#6b7280">${pA === null ? '—' : `${pA.toString().replace('.', ',')}%`}</td>
     <td style="padding:6px 10px;${bd};${fondo}text-align:right;color:${colorPp};font-weight:700">${pp === null || pp === 0 ? '·' : `${pp > 0 ? '↑' : '↓'} ${Math.abs(pp).toString().replace('.', ',')} p.p.`}</td>
   </tr>`;
@@ -164,7 +176,113 @@ function flujoHtml(f: OrigenAplicacion | null): string {
   </table>`;
 }
 
-export function construirHtmlCierre(act: MesEERR, ant: MesEERR, fondos: OrigenAplicacion | null = null): string {
+// ── Las cuatro tarjetas de arriba ──────────────────────────────────────────────────
+//
+// El diseño lo pidió Marcos (9-dic-2026) con una maqueta. Los CONCEPTOS son los nuestros y
+// no los de la maqueta: ahí decía "Margen de Contribución" y "EBITDA", que no son las
+// líneas que calculamos. Mostrar un nombre contable que el EERR no calcula sería inventar
+// un número; lo que cambia es cómo se presenta, no qué se presenta.
+//
+// Va en tabla y no en flex: Outlook ignora flex y apila las cuatro tarjetas en una columna.
+function tarjetasHtml(act: MesEERR, ant: MesEERR): string {
+  const e = act.eerr, a = ant.eerr;
+  const ventas = e.ventas.total;
+  const tarjeta = (titulo: string, monto: number, anterior: number, subirEsBueno: boolean, mostrarPeso: boolean) => {
+    const dif = Math.round(monto) - Math.round(anterior);
+    const pct = Math.round(anterior) ? Math.round((dif / Math.abs(Math.round(anterior))) * 1000) / 10 : null;
+    const bueno = dif === 0 ? null : subirEsBueno ? dif > 0 : dif < 0;
+    const pesa = Math.abs(dif) >= UMBRAL_COLOR_DIF;
+    const color = bueno === null || !pesa ? '#6b7280' : bueno ? '#059669' : '#dc2626';
+    const fondo = bueno === null || !pesa ? '#f3f4f6' : bueno ? '#ecfdf5' : '#fef2f2';
+    const peso = mostrarPeso && ventas > 0 ? Math.round((monto / ventas) * 1000) / 10 : null;
+    return `<td width="25%" valign="top" style="padding:0 5px">
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse">
+        <tr><td style="border:1px solid #e5e7eb;border-radius:8px;padding:10px 12px">
+          <p style="margin:0;font-size:11px;color:#6b7280;font-weight:600">${titulo}</p>
+          <p style="margin:3px 0 0;font-size:17px;font-weight:800;color:${monto < 0 ? '#dc2626' : '#111827'}">${$(monto)}</p>
+          <p style="margin:5px 0 0;font-size:11px">
+            <span style="background:${fondo};color:${color};font-weight:700;padding:2px 6px;border-radius:999px">
+              ${pct === null ? '—' : `${pct > 0 ? '+' : ''}${String(pct).replace('.', ',')}%`}
+            </span>
+            <span style="color:#9ca3af"> vs ${ant.label}</span>
+          </p>
+          ${peso === null ? '' : `<p style="margin:3px 0 0;font-size:11px;color:#9ca3af">${String(peso).replace('.', ',')}% s/ventas</p>`}
+        </td></tr>
+      </table>
+    </td>`;
+  };
+  return `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;margin:0 0 16px">
+    <tr>
+      ${tarjeta('Ventas', ventas, a.ventas.total, true, false)}
+      ${tarjeta('Costo variable', e.costoVariable.total, a.costoVariable.total, false, true)}
+      ${tarjeta('Costos fijos', e.costosFijos.total, a.costosFijos.total, false, true)}
+      ${tarjeta('Resultado final', e.resultado, a.resultado, true, true)}
+    </tr>
+  </table>`;
+}
+
+// ── La segunda parte: qué hay adentro de los rubros bolsa ──────────────────────────
+//
+// Pedido de Marcos (9-dic-2026). Mantenimiento, Inversión y Otros son los tres renglones
+// donde entra cualquier cosa: ver "$1.450.000 de Otros" y no saber de qué es hace que la
+// línea no se pueda discutir, y es justo donde se esconde un gasto que no tendría que
+// estar. Los otros rubros no hacen falta — un sueldo es un sueldo y un alquiler es un
+// alquiler.
+//
+// Sale de los gastos del mes, filtrados por las MISMAS categorías que arma cada línea del
+// EERR (se importan de lib/eerr): si acá se eligieran a mano, el detalle podría no sumar
+// el total de la línea que dice explicar.
+const RUBROS_A_DETALLAR = ['Mantenimiento', 'Inversión en equipamiento', 'Otros (abonos, seguros, trámites)'];
+
+function detalleGastosHtml(gastos: Gasto[], anio: number, mes: number): string {
+  const mm = String(mes).padStart(2, '0');
+  const desde = `${anio}-${mm}-01`;
+  const hasta = `${anio}-${mm}-${String(new Date(anio, mes, 0).getDate()).padStart(2, '0')}`;
+  const delMes = (gastos || []).filter((g) => {
+    const f = String(g.fecha || '').split(/[T ]/)[0];
+    return f >= desde && f <= hasta;
+  });
+
+  const bloques = RUBROS_A_DETALLAR.map((label) => {
+    const def = FIJOS.find((l) => l.label === label);
+    if (!def) return '';
+    const filas = delMes
+      .filter((g) => def.cats.includes(g.categoria))
+      .map((g) => ({
+        fecha: String(g.fecha || '').split(/[T ]/)[0].slice(5).split('-').reverse().join('/'),
+        que: String(g.descripcion || g.proveedor || '(sin descripción)'),
+        proveedor: String(g.proveedor || ''),
+        monto: Number(g.monto) || 0,
+      }))
+      .sort((a, b) => b.monto - a.monto);
+    if (!filas.length) return '';
+    const total = filas.reduce((a, f) => a + f.monto, 0);
+    return `<p style="margin:16px 0 6px;font-size:13px;font-weight:800;color:#374151">
+        ${label} <span style="color:#9ca3af;font-weight:600">— ${$(total)} en ${filas.length} gasto${filas.length === 1 ? '' : 's'}</span>
+      </p>
+      <table style="border-collapse:collapse;width:100%;font-size:12.5px">
+        ${filas.map((f) => `<tr>
+          <td style="padding:4px 8px;border-bottom:1px solid #f3f4f6;color:#9ca3af;width:46px">${f.fecha}</td>
+          <td style="padding:4px 8px;border-bottom:1px solid #f3f4f6">
+            ${f.que}${f.proveedor && f.proveedor !== f.que ? `<span style="color:#9ca3af"> · ${f.proveedor}</span>` : ''}
+          </td>
+          <td style="padding:4px 8px;border-bottom:1px solid #f3f4f6;text-align:right;font-weight:700;white-space:nowrap">${$(f.monto)}</td>
+        </tr>`).join('')}
+      </table>`;
+  }).filter(Boolean);
+
+  if (!bloques.length) return '';
+  return `<div style="margin-top:22px;padding-top:14px;border-top:2px solid #e5e7eb">
+    <h3 style="margin:0 0 2px;font-size:15px">Qué hay adentro de los rubros bolsa</h3>
+    <p style="margin:0 0 4px;font-size:11.5px;color:#9ca3af">
+      Mantenimiento, inversión y otros, gasto por gasto. Son los tres renglones donde entra
+      cualquier cosa, y los únicos que no se pueden discutir mirando solo el total.
+    </p>
+    ${bloques.join('')}
+  </div>`;
+}
+
+export function construirHtmlCierre(act: MesEERR, ant: MesEERR, fondos: OrigenAplicacion | null = null, gastos: Gasto[] = []): string {
   const filas = filasDelInforme(act, ant);
   const e = act.eerr;
   const margen = e.ventas.total > 0 ? Math.round((e.resultado / e.ventas.total) * 1000) / 10 : null;
@@ -181,7 +299,11 @@ export function construirHtmlCierre(act: MesEERR, ant: MesEERR, fondos: OrigenAp
 
   return `<div style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;max-width:720px;color:#111">
     <h2 style="margin:0 0 2px;font-size:20px">Cierre de ${MESES_CORTO_EERR[act.mes - 1]} ${act.anio}</h2>
-    <p style="margin:0 0 16px;font-size:13px;color:#6b7280">Comparado contra ${ant.label}.</p>
+    <p style="margin:0 0 16px;font-size:12.5px;color:#6b7280">
+      Estado de resultados · comparado contra ${ant.label} · valores en pesos
+    </p>
+
+    ${tarjetasHtml(act, ant)}
 
     <table style="border-collapse:collapse;width:100%;font-size:13px;margin-bottom:10px">
       <thead><tr style="background:#f5f5f5">
@@ -203,7 +325,8 @@ export function construirHtmlCierre(act: MesEERR, ant: MesEERR, fondos: OrigenAp
     </p>
 
     <p style="margin:0 0 16px;font-size:11px;color:#9ca3af">
-      En rojo lo que empeoró: un costo que subió o un resultado que bajó. Van el % y la plata porque no dicen lo mismo —
+      En rojo lo que empeoró por más de ${$(UMBRAL_COLOR_DIF)}: un costo que subió o un resultado que bajó.
+      Las diferencias más chicas se muestran en gris — pasaron, pero no son el titular del mes. Van el % y la plata porque no dicen lo mismo —
       una línea chica que se duplica da +100% y son dos mangos, y un 5% de sueldos es mucha plata. Una línea que no existía
       el mes anterior muestra la plata y deja el % vacío, porque ahí el porcentaje no está definido.
       <br />La columna <strong>% s/ventas</strong> es cuánto pesa cada rubro sobre lo vendido, y <strong>Δ p.p.</strong>
@@ -219,6 +342,8 @@ export function construirHtmlCierre(act: MesEERR, ant: MesEERR, fondos: OrigenAp
       <strong>Para revisar antes de dar el mes por cerrado:</strong>
       <ul style="margin:6px 0 0;padding-left:18px">${avisos.map((a) => `<li style="margin:2px 0">${a}</li>`).join('')}</ul>
     </div>`}
+
+    ${detalleGastosHtml(gastos, act.anio, act.mes)}
   </div>`;
 }
 
@@ -261,7 +386,7 @@ export async function enviarInformeCierre(anio: number, mes: number, destino?: s
         from: 'Xavia App <ventas@xavia.com.ar>',
         to: destinatarios,
         subject: `Cierre ${act.label} — Xavia`,
-        html: construirHtmlCierre(act, ant),
+        html: construirHtmlCierre(act, ant, null, d.datos.gastos),
         text: construirTextoCierre(act, ant),
       }),
     });

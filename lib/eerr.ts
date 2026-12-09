@@ -87,7 +87,11 @@ export const FIJOS: { label: string; cats: CategoriaGasto[]; esInversion?: boole
 
 const normalizar = (s: string) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 
-function lineaDeCategoria(categoria: string): string {
+// Exportada: lib/datosMensuales la usa para saber a qué rubro del costo variable
+// pertenece cada insumo, y así ordenar los desvíos de uso por lo que ese rubro pesa en
+// el mes. Preguntarlo acá y no copiar el mapeo es lo que evita que el informe de stocks
+// agrupe distinto que el EERR.
+export function lineaDeCategoria(categoria: string): string {
   const c = normalizar(categoria);
   for (const l of LINEAS_VARIABLE) {
     if (l.claves && l.claves.length && l.claves.some((k) => c.includes(k))) return l.label;

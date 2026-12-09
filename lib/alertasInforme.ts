@@ -50,6 +50,13 @@ export interface EntradaAlertas {
   difNaves: { cultivo: string; dias: number }[];
   // Clientes que vienen cayendo dos meses seguidos.
   clientesEnCaida: string[];
+  // ── Insumos cuyo uso real no da contra la teoría ──────────────────────────────────
+  //
+  // Opcional porque la pantalla de operaciones no los mira: son del informe de stocks.
+  // Existe porque el mail de stocks decía "nada se movió fuera de lo normal" arriba de una
+  // tabla con doce artículos despegados hasta 300%. El bloque de alertas no los miraba, así
+  // que el informe se contradecía a sí mismo en la misma pantalla. (Marcos, 9-dic-2026.)
+  desviosUso?: { articulo: string; pct: number; rubro: string; costoRubro: number }[];
 }
 
 const pct = (a: number, b: number) => (b === 0 ? null : Math.round(((a - b) / Math.abs(b)) * 1000) / 10);
@@ -64,6 +71,26 @@ export const UMBRAL_DIAS_ENTRE_NAVES = 2;
 
 export function alertasDelInforme(e: EntradaAlertas): AlertaInforme[] {
   const out: AlertaInforme[] = [];
+
+  // ── Stocks: insumos que no dan contra la teoría ──
+  //
+  // Se nombran los del rubro más caro, no los del porcentaje más alto: un +300% sobre
+  // etiquetas son unos pocos miles de pesos, y un −35% sobre packaging es el rubro más
+  // caro del mes. El que mira tiene que empezar por donde está la plata.
+  const dv = e.desviosUso || [];
+  if (dv.length) {
+    const porPlata = [...dv].sort((a, b) => b.costoRubro - a.costoRubro || Math.abs(b.pct) - Math.abs(a.pct));
+    const nombrar = porPlata.slice(0, 3)
+      .map((d) => `${d.articulo} (${d.pct > 0 ? '+' : ''}${d.pct}%)`)
+      .join(', ');
+    out.push({
+      nivel: porPlata[0].costoRubro >= 500000 ? 'alta' : 'media',
+      area: 'stocks',
+      titulo: `${dv.length} insumo${dv.length === 1 ? '' : 's'} no da${dv.length === 1 ? '' : 'n'} contra la teoría`,
+      detalle: `Empezando por los rubros más caros del mes: ${nombrar}.`
+        + ' Más uso del teórico es consumo que no está explicado; menos, puede ser un conteo mal cargado.',
+    });
+  }
 
   // ── Ventas ──
   if (e.ventasMes !== null && e.ventasMesAnterior !== null && e.ventasMesAnterior > 0) {

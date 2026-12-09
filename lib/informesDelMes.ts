@@ -146,16 +146,31 @@ function tabla(titulo: string, filas: [string, string][]): string {
   </table>`;
 }
 
+// Una tabla de N columnas. Las barras sirven para comparar magnitudes; esto, para lo que
+// se lee fila por fila: tres meses de productividad, el descarte abierto por cultivo, el
+// ciclo por nave. Inline y sin flex: Outlook ignora todo lo demás.
+function tablaCols(titulo: string, cabeceras: string[], filas: (string | number)[][], subtitulo = ''): string {
+  if (!filas.length) return '';
+  const th = (t: string, i: number) => `<th align="${i === 0 ? 'left' : 'right'}" style="padding:5px 4px;border-bottom:1px solid #e5e7eb;font-size:11px;color:#6b7280;font-weight:700">${esc(t)}</th>`;
+  return `<p style="margin:20px 0 ${subtitulo ? '2px' : '8px'};font-size:12px;font-weight:800;color:#6b7280;letter-spacing:.5px">${esc(titulo).toUpperCase()}</p>
+  ${subtitulo ? `<p style="margin:0 0 8px;font-size:11.5px;color:#9ca3af">${subtitulo}</p>` : ''}
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;font-size:13px">
+    <tr>${cabeceras.map(th).join('')}</tr>
+    ${filas.map((f) => `<tr>${f.map((c, i) => `<td align="${i === 0 ? 'left' : 'right'}" style="padding:5px 4px;border-bottom:1px solid #f3f4f6;${i === 0 ? '' : 'font-weight:600;'}">${c}</td>`).join('')}</tr>`).join('')}
+  </table>`;
+}
+
 function envoltorio(titulo: string, label: string, cuerpo: string, url: string): string {
   return `<div style="font-family:-apple-system,Segoe UI,Roboto,Arial,sans-serif;max-width:680px;margin:0 auto;padding:18px;color:#111827">
     <p style="margin:0;font-size:11px;font-weight:700;color:#9ca3af;letter-spacing:.6px">XAVIA · ${esc(label).toUpperCase()}</p>
     <h1 style="margin:2px 0 14px;font-size:21px;font-weight:800">${esc(titulo)}</h1>
     ${cuerpo}
     <p style="margin:22px 0 0;padding-top:12px;border-top:1px solid #e5e7eb;font-size:13px">
-      <a href="${url}" style="color:#1d4ed8;font-weight:700;text-decoration:none">Ver el informe completo con los gráficos →</a>
+      <a href="${url}" style="color:#1d4ed8;font-weight:700;text-decoration:none">Abrir en la app →</a>
     </p>
     <p style="margin:6px 0 0;font-size:11px;color:#9ca3af;line-height:1.5">
-      En la pantalla están los mismos números con la evolución mes a mes y el detalle por cliente.
+      El informe va completo en este mail. En la app están además los gráficos de evolución
+      mes a mes, que son los mismos números a lo largo del tiempo.
     </p>
   </div>`;
 }
@@ -200,6 +215,59 @@ export function htmlVentas(d: DatosMes, alertas: AlertaInforme[], url: string): 
           // yendo queda arriba de todo y pasa desapercibido justo por ser grande.
           color: c.varPct !== null && c.varPct < -15 ? ROJO : AZUL,
         })))
+      : '')
+    // ── Precio promedio ─────────────────────────────────────────────────────────────
+    // Final, con IVA, ponderado por unidades: es el precio que de verdad se cobró, no el
+    // de la lista. Lo que se mira es contra el mes anterior y contra la inflación.
+    + ((v.precioRucula > 0 || v.precioLechuga > 0)
+      ? tabla('Precio promedio cobrado', ([
+          ['Rúcula', v.precioRucula, v.precioRuculaAnt],
+          ['Lechuga', v.precioLechuga, v.precioLechugaAnt],
+        ] as [string, number, number][])
+          .filter(([, act]) => act > 0)
+          .map(([nom, act, ant]) => {
+            const varPct = ant > 0 ? Math.round(((act - ant) / ant) * 100) : null;
+            return [nom, `$${N(act)}${varPct === null ? '' : ` <span style="font-weight:400;color:#9ca3af">(${varPct > 0 ? '+' : ''}${varPct}% vs. mes anterior)</span>`}`] as [string, string];
+          }))
+      : '')
+    // ── Ensaladas ───────────────────────────────────────────────────────────────────
+    // Sección propia: otra unidad y otro precio que el resto. Sumarlas al volumen de
+    // cultivos daría un total que no es de nada.
+    + (v.ensaladas.total > 0
+      ? tabla(`Ensaladas vendidas — ${N(v.ensaladas.total)} en el mes${v.ensaladas.varPct === null ? '' : ` (${v.ensaladas.varPct > 0 ? '+' : ''}${v.ensaladas.varPct}%)`}`,
+          [
+            ...v.ensaladas.porTipo.map((t) => [t.label, `${N(t.cantidad)}`] as [string, string]),
+            ...(v.ensaladas.clientes > 0 ? [['Clientes distintos', String(v.ensaladas.clientes)] as [string, string]] : []),
+          ])
+      : '')
+    // ── Cajones en la calle ─────────────────────────────────────────────────────────
+    // A hoy y no al cierre del mes: un cajón que sigue afuera sigue afuera. Ordenados por
+    // tiempo sin moverse, no por cantidad: el que tiene cuarenta y los mueve todas las
+    // semanas está trabajando; el que tiene ocho hace dos meses es el que se pierde.
+    + (v.cajonesEnLaCalle > 0
+      ? tablaCols('Cajones entregados y no recuperados',
+          ['Cliente', 'En la calle', 'Sin mover'],
+          v.cajonesPorCliente.map((c) => {
+            const grave = (c.dias ?? 0) >= 30, quieto = (c.dias ?? 0) >= 14;
+            const color = grave ? ROJO : quieto ? NARANJA : '#9ca3af';
+            return [
+              grave ? `<strong style="color:${ROJO}">${esc(c.nombre)}</strong>` : esc(c.nombre),
+              N(c.saldo),
+              `<span style="color:${color}">${c.dias === null ? '—' : `${c.dias} d`}</span>`,
+            ];
+          }),
+          `${N(v.cajonesEnLaCalle)} cajones afuera, a hoy. En rojo, más de un mes parados.`)
+      : '')
+    // ── Clientes que dejaron de pedir ───────────────────────────────────────────────
+    + (v.sinPedir.length
+      ? tablaCols('Clientes que dejaron de pedir',
+          ['Cliente', 'Hace', 'Compraba'],
+          v.sinPedir.map((c) => [
+            esc(c.nombre),
+            `<span style="color:${c.dias >= 14 ? ROJO : NARANJA}">${c.dias} d</span>`,
+            c.unidades > 0 ? `${N(c.unidades)} u` : '—',
+          ]),
+          'A hoy. Ordenados por tiempo sin pedir; lo que compraban es en las últimas 8 semanas.')
       : '');
   return envoltorio(`Ventas — ${d.label}`, 'Informe de ventas', cuerpo, url);
 }
@@ -215,17 +283,33 @@ export function htmlStocks(d: DatosMes, alertas: AlertaInforme[], url: string): 
     // Solo los que se despegan. Un artículo que usa lo que tiene que usar no necesita
     // revisión, y listar los veinte hacía que las tres diferencias que importan se
     // perdieran entre filas correctas.
+    // Cuánto pesa cada rubro de insumos en el costo del mes. Va ANTES de la tabla de
+    // desvíos porque es lo que dice en qué orden leerla: un artículo que se despegó 300%
+    // sobre un rubro de $90.000 no es el problema del mes.
+    + (st.costoPorRubro.length
+      ? barras('Lo que costó cada rubro este mes', st.costoPorRubro.slice(0, 8).map((r) => ({
+          label: r.label, valor: r.monto, texto: `$${N(r.monto)}`, color: '#1d4ed8',
+        })))
+      : '')
     + (st.desvios.length
-      ? `<p style="margin:20px 0 8px;font-size:12px;font-weight:800;color:#6b7280;letter-spacing:.5px">INSUMOS QUE NO DAN CONTRA LA TEORÍA</p>
+      ? `<p style="margin:20px 0 2px;font-size:12px;font-weight:800;color:#6b7280;letter-spacing:.5px">INSUMOS QUE NO DAN CONTRA LA TEORÍA</p>
+         <p style="margin:0 0 8px;font-size:11.5px;color:#9ca3af">
+           Ordenados por lo que pesa el rubro en el costo variable del mes, no por el porcentaje:
+           un desvío grande sobre un rubro chico mueve menos plata que uno chico sobre packaging.
+         </p>
          <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;font-size:13px">
            <tr>
              <th align="left" style="padding:5px 4px;border-bottom:1px solid #e5e7eb;font-size:11px;color:#6b7280;font-weight:700">ARTÍCULO</th>
+             <th align="left" style="padding:5px 4px;border-bottom:1px solid #e5e7eb;font-size:11px;color:#6b7280;font-weight:700">RUBRO</th>
              <th align="right" style="padding:5px 4px;border-bottom:1px solid #e5e7eb;font-size:11px;color:#6b7280;font-weight:700">REAL</th>
              <th align="right" style="padding:5px 4px;border-bottom:1px solid #e5e7eb;font-size:11px;color:#6b7280;font-weight:700">TEÓRICO</th>
              <th align="right" style="padding:5px 4px;border-bottom:1px solid #e5e7eb;font-size:11px;color:#6b7280;font-weight:700">DIF.</th>
            </tr>
-           ${st.desvios.slice(0, 12).map((f) => `<tr>
+           ${st.desvios.slice(0, 14).map((f) => `<tr>
              <td style="padding:5px 4px;border-bottom:1px solid #f3f4f6">${esc(f.articulo)}</td>
+             <td style="padding:5px 4px;border-bottom:1px solid #f3f4f6;font-size:11.5px;color:#6b7280">
+               ${esc(f.rubro)}${f.costoRubro > 0 ? `<span style="display:block;color:#9ca3af">$${N(f.costoRubro)} en el mes</span>` : ''}
+             </td>
              <td align="right" style="padding:5px 4px;border-bottom:1px solid #f3f4f6">${N(f.real)} ${esc(f.unidad)}</td>
              <td align="right" style="padding:5px 4px;border-bottom:1px solid #f3f4f6;color:#6b7280">${N(f.teorico)} ${esc(f.unidad)}</td>
              <td align="right" style="padding:5px 4px;border-bottom:1px solid #f3f4f6;font-weight:700;color:${f.pct > 0 ? ROJO : VERDE}">${f.pct > 0 ? '+' : ''}${f.pct}%</td>
@@ -254,11 +338,28 @@ export function htmlOperaciones(d: DatosMes, alertas: AlertaInforme[], url: stri
            ${kpi('Eficiencia siembra → cosecha', o.eficienciaPct, o.eficienciaObjetivo)}
          </tr>
        </table>`
-    + (o.plantasPorHora !== null
+    // La ocupación abierta por cultivo: el total dice que algo anda mal, no cuál.
+    + ((o.ocupacionRucula !== null || o.ocupacionLechuga !== null)
       ? `<p style="margin:9px 0 0;font-size:12.5px;color:#6b7280">
-           Productividad: <strong style="color:#111827">${N(o.plantasPorHora)} plantas por hora-persona</strong>.
+           Ocupación por cultivo:
+           ${o.ocupacionRucula !== null ? `<strong style="color:#111827">rúcula ${o.ocupacionRucula}%</strong>` : ''}
+           ${o.ocupacionRucula !== null && o.ocupacionLechuga !== null ? ' · ' : ''}
+           ${o.ocupacionLechuga !== null ? `<strong style="color:#111827">lechuga ${o.ocupacionLechuga}%</strong>` : ''}
          </p>`
       : '')
+    // ── Productividad, los tres meses ───────────────────────────────────────────────
+    // Los tres cortados en el mismo día para que se puedan comparar. "Plantas movidas" es
+    // cosechadas más trasplantadas: un mes de mucho trasplante no es un mes flojo.
+    + tablaCols('Productividad — plantas movidas por hora',
+        ['Mes', 'Cosechadas', 'Trasplantadas', 'Horas', 'Pl/hora'],
+        o.productividad.map((m, i) => [
+          i === o.productividad.length - 1 ? `<strong>${esc(m.label)}</strong>` : esc(m.label),
+          N(m.cosechadas), N(m.trasplantadas), N(m.horas),
+          m.plantasPorHora === null
+            ? '—'
+            : `<strong style="font-size:14px">${m.plantasPorHora.toLocaleString('es-AR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</strong>`,
+        ]),
+        'Cosechadas + trasplantadas contra cada hora fichada. Los tres meses van cortados en el mismo día.')
     // Todo en plantas, cámara incluida: en rúcula un paquete son 3 plantas, y dejarla en
     // paquetes hacía que el descarte más caro —producto terminado, que ya pagó semilla,
     // agua, cosecha y empaque— pareciera el más chico de la tabla. Acá además se ve: la
@@ -279,10 +380,32 @@ export function htmlOperaciones(d: DatosMes, alertas: AlertaInforme[], url: stri
            Total perdido en el mes: <strong style="color:#111827">${N(o.descarte.total)} plantas</strong>.
          </p>`
       : '')
+    // ── El descarte abierto por cultivo ─────────────────────────────────────────────
+    // Las barras de arriba dicen en qué etapa se perdió; esto, en qué cultivo. Todo en
+    // plantas, cámara incluida: en rúcula un paquete son 3 plantas.
+    + tablaCols('Descarte por cultivo — todo en plantas',
+        ['Cultivo', 'Plantín→F1', 'F1→F2', 'F2→Cosecha', 'Cámara', 'De baja', 'Total'],
+        o.descartePorCultivo.map((f) => [
+          esc(f.cultivo),
+          f.plantinF1 ? N(f.plantinF1) : '—',
+          f.f1F2 ? N(f.f1F2) : '—',
+          f.f2Cosecha ? N(f.f2Cosecha) : '—',
+          f.camara ? `<span style="color:#7c3aed">${N(f.camara)}</span>` : '—',
+          f.bajas ? `<span style="color:#9ca3af">${N(f.bajas)}</span>` : '—',
+          `<strong>${N(f.total)}</strong>`,
+        ]),
+        'Cámara es producto terminado que se tiró, pasado a plantas. "De baja" son lotes que se perdieron enteros, sin cosechar nada.')
     + tabla('Ciclo F2 promedio', [
       ['Rúcula', o.cicloRucula > 0 ? `${o.cicloRucula} días` : '—'],
       ['Lechuga', o.cicloLechuga > 0 ? `${o.cicloLechuga} días` : '—'],
-    ]);
+    ])
+    // ── Ciclo por nave ──────────────────────────────────────────────────────────────
+    // Lo único de esta tabla sobre lo que se puede hacer algo: si una nave tarda más con
+    // el mismo cultivo, hay un motivo físico que se puede ir a buscar.
+    + tablaCols('Ciclo de fase 2 por nave',
+        ['Cultivo', 'Nave', 'Días F2', 'Cosechas'],
+        o.ciclosPorNave.map((c) => [esc(c.cultivo), `N${c.nave}`, `${c.f2} d`, String(c.n)]),
+        'Con el mismo cultivo, una diferencia de dos días o más entre naves es física: luz, temperatura o solución.');
   return envoltorio(`Operaciones — ${d.label}`, 'Informe de operaciones', cuerpo, url);
 }
 
