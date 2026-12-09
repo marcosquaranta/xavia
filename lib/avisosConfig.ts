@@ -146,6 +146,29 @@ export const AVISOS: AvisoConfigurable[] = [
     descripcion: 'En el momento en que pasa. Cuando llega un aviso de pago y las facturas que nombra suman exactamente lo que declara, la app registra la cobranza en Xubio sola y avisa al instante, con el detalle y el link para anularla.',
     porDefecto: ['marcos.quaranta@gmail.com'],
   },
+  // ── Los informes de fin de mes ────────────────────────────────────────────────
+  //
+  // No salen por cron: los dispara Marcos al tildar "Dar el mes por cerrado" en el
+  // cierre. Un cron los mandaría siempre antes de que esté todo cargado, y un informe
+  // que miente la mitad de las veces deja de leerse incluso las veces que está bien.
+  //
+  // Van separados del EERR y entre sí porque los lee gente distinta: la plata es solo de
+  // Marcos, las ventas las mira quien decide precios y clientes, y operaciones quien
+  // está en la nave. Juntos, cada uno recibe dos tercios que no le tocan.
+  {
+    clave: 'email_informe_ventas',
+    titulo: 'Informe de ventas del mes',
+    descripcion: 'Al cerrar el mes. Qué se vendió por cultivo, cuánto se facturó, los que más compraron y los clientes que vienen cayendo.',
+    porDefecto: ['marcos.quaranta@gmail.com'],
+  },
+  {
+    clave: 'email_informe_operaciones',
+    titulo: 'Informe de operaciones del mes',
+    descripcion: 'Al cerrar el mes. Ocupación, eficiencia siembra→cosecha, productividad, ciclos y el descarte del mes en plantas.',
+    // El mail de Marcelo se carga en Admin → Avisos por mail: una dirección personal de
+    // otra persona no tiene por qué quedar versionada en el repositorio.
+    porDefecto: ['marcos.quaranta@gmail.com'],
+  },
 ];
 
 // Los mails de un aviso: lo que esté cargado en la planilla, y si no, el default.

@@ -171,7 +171,13 @@ export default async function VentasPage({ searchParams }: { searchParams: { fec
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '8px' }}>
           <div>
             <h1 className="page-title">Ventas</h1>
-            <p className="page-subtitle">Carga diaria · Exportación Xubio</p>
+            <p className="page-subtitle">
+              Carga diaria · Exportación Xubio ·{' '}
+              {/* El informe de ventas del mes vive en Estadísticas, pero se busca desde acá:
+                  el que carga ventas todo el día es el que quiere ver cómo viene el mes, y
+                  hasta ahora tenía que saber que esa pantalla existía para encontrarla. */}
+              <a href="/estadisticas/mensual?vista=ventas" style={{ color: '#1d4ed8' }}>informe de ventas del mes →</a>
+            </p>
           </div>
           {/* Cobranzas no entra al menú de arriba a propósito — lo acabamos de achicar. Se
               entra desde acá, que es donde se está cuando uno piensa en facturas. */}

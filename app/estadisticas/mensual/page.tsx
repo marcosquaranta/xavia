@@ -194,7 +194,23 @@ const tituloSeccion: React.CSSProperties = { fontSize: '16px', fontWeight: 800, 
 const fmt = (n: number) => Math.round(n).toLocaleString('es-AR');
 const fmtMoneda = (n: number) => '$' + Math.round(n).toLocaleString('es-AR');
 
-export default async function AnalisisMensualPage({ searchParams }: { searchParams: { anio?: string; mes?: string } }) {
+// ── Dos informes, una pantalla ───────────────────────────────────────────────────────
+//
+// Marcos, 9-dic-2026: "el informe /estadisticas/mensual es operaciones y ventas. ¿Lo
+// separamos en 2?". Sí: los lee gente distinta. El de ventas lo mira quien decide precios
+// y clientes; el de operaciones, quien está en la nave. Mandados juntos, cada uno recibe
+// la mitad que no le toca, y el que recibe ruido deja de abrir el mail — incluidas las
+// veces que trae algo suyo.
+//
+// Son dos URLs, dos títulos, dos botones de copiar y dos mails. Lo que NO son es dos
+// archivos: la carga de planillas y los cálculos son los mismos, y duplicarlos haría que
+// el mismo número se calculara dos veces. El día que uno de los dos se corrija y el otro
+// no, los dos informes dirían cosas distintas del mismo mes y no habría forma de saber a
+// cuál creerle. Es el mismo motivo por el que el reporte semanal y la pantalla comparten
+// las funciones de lib/.
+type Vista = 'operaciones' | 'ventas';
+
+export default async function AnalisisMensualPage({ searchParams }: { searchParams: { anio?: string; mes?: string; vista?: string } }) {
   const user = await getCurrentUser();
   if (!user) redirect('/login');
   if (user.rol !== 'admin') redirect('/panel');
@@ -239,7 +255,13 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
   let mesSiguienteNav = mesSel + 1, anioSiguienteNav = anioSel;
   if (mesSiguienteNav === 13) { mesSiguienteNav = 1; anioSiguienteNav++; }
   const haySiguiente = anioSiguienteNav < hoy.getFullYear() || (anioSiguienteNav === hoy.getFullYear() && mesSiguienteNav <= hoy.getMonth() + 1);
-  const hrefMes = (a: number, m: number) => `/estadisticas/mensual?anio=${a}&mes=${m}`;
+  // Operaciones por defecto: es la vista que tiene los KPIs y la que se mira más seguido.
+  const vista: Vista = searchParams.vista === 'ventas' ? 'ventas' : 'operaciones';
+  // Qué alerta va en qué informe lo decide lib/alertasInforme.ts, no esta pantalla: el
+  // mail tiene que filtrar igual que acá y con el mismo criterio.
+  const esVentas = vista === 'ventas';
+  const hrefMes = (a: number, m: number) => `/estadisticas/mensual?anio=${a}&mes=${m}&vista=${vista}`;
+  const hrefVista = (v: Vista) => `/estadisticas/mensual?anio=${anioSel}&mes=${mesSel}&vista=${v}`;
 
   const nombre = `${MESES_LARGO[mesSel - 1]} ${anioSel}`.replace(/^./, c => c.toUpperCase());
 
@@ -439,6 +461,12 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
     });
   })();
 
+  // Solo las alertas del informe que se está mirando. Avisarle a Marcelo que un cliente se
+  // está cayendo, o a Juan Pablo que la nave 2 tarda dos días más, es ruido para los dos —
+  // y el que recibe ruido deja de leer el bloque entero, incluidas las veces que trae algo
+  // suyo. El área la decide lib/alertasInforme.ts, para que el mail filtre igual que acá.
+  const alertasVista = alertasInf.filter((a) => a.area === vista);
+
 
   // Ocupación promedio 30 días por nave — sobre el historial diario (siempre relativo a
   // hoy: es un snapshot físico, no tiene sentido "rebobinarlo" a un mes viejo)
@@ -498,10 +526,26 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
       <div className="container">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '8px' }}>
           <div>
-            <h1 className="page-title">Análisis mensual</h1>
-            <p className="page-subtitle">pensado para ver acá y copiar/pegar en un mail</p>
+            <h1 className="page-title">{esVentas ? 'Informe de ventas' : 'Informe de operaciones'}</h1>
+            <p className="page-subtitle">
+              {esVentas
+                ? 'qué se vendió, a quién y a qué precio — pensado para ver acá y copiar/pegar en un mail'
+                : 'nave, cosecha y stocks — pensado para ver acá y copiar/pegar en un mail'}
+            </p>
           </div>
           <Link href="/estadisticas" style={{ fontSize: '12px', color: '#6b7280', textDecoration: 'none' }}>← Volver a Estadísticas</Link>
+        </div>
+
+        {/* Las dos solapas. El informe que no estás mirando tiene que estar a un click y a
+            la vista: si hay que saber que existe para encontrarlo, no existe. */}
+        <div style={{ display: 'flex', gap: '2px', margin: '12px 0 0', borderBottom: '1px solid #e5e7eb' }}>
+          {([['operaciones', 'Operaciones'], ['ventas', 'Ventas']] as const).map(([v, txt]) => (
+            <Link key={v} href={hrefVista(v)} style={{
+              fontSize: '13px', fontWeight: vista === v ? 800 : 500, padding: '7px 16px', textDecoration: 'none',
+              color: vista === v ? '#111827' : '#6b7280',
+              borderBottom: `2px solid ${vista === v ? '#111827' : 'transparent'}`, marginBottom: '-1px',
+            }}>{txt}</Link>
+          ))}
         </div>
 
         {/* Selector de mes */}
@@ -531,19 +575,19 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
 
             No agrega información: lee los mismos números de abajo. Por eso puede ir
             primero sin que falte contexto. */}
-        <div style={{ border: `2px solid ${alertasInf.some(a => a.nivel === 'alta') ? '#fecaca' : '#e5e7eb'}`,
-          background: alertasInf.some(a => a.nivel === 'alta') ? '#fef2f2' : '#fafafa',
+        <div style={{ border: `2px solid ${alertasVista.some(a => a.nivel === 'alta') ? '#fecaca' : '#e5e7eb'}`,
+          background: alertasVista.some(a => a.nivel === 'alta') ? '#fef2f2' : '#fafafa',
           borderRadius: '10px', padding: '13px 15px', marginBottom: '16px' }}>
           <p style={{ margin: '0 0 7px', fontSize: '13px', fontWeight: 800, color: '#374151', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
             Qué mirar de este mes
           </p>
-          {alertasInf.length === 0 ? (
+          {alertasVista.length === 0 ? (
             <p style={{ margin: 0, fontSize: '13px', color: '#166534' }}>
               ✓ Nada se movió fuera de lo normal. El mes se puede leer tranquilo.
             </p>
           ) : (
             <ul style={{ margin: 0, paddingLeft: '18px' }}>
-              {alertasInf.map((a, i) => (
+              {alertasVista.map((a, i) => (
                 <li key={i} style={{ marginBottom: '5px', fontSize: '13px', lineHeight: 1.5 }}>
                   <strong style={{ color: a.nivel === 'alta' ? '#991b1b' : a.nivel === 'media' ? '#92400e' : '#1d4ed8' }}>
                     {a.titulo}
@@ -556,6 +600,12 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
         </div>
 
 
+
+        {/* ── Lo de acá abajo es el informe de OPERACIONES ──────────────────────────
+            Se oculta entero en la vista de ventas en vez de vivir en otro archivo: ver el
+            comentario de `Vista` arriba — los dos informes salen de los mismos cálculos a
+            propósito, para que no puedan decir cosas distintas del mismo mes. */}
+        {!esVentas && (<>
         {/* ══ INDICADORES OPERATIVOS MARCE — mismos 3 KPIs que en Estadísticas, acá
             recalculados hasta el cierre del mes elegido ══ */}
         {/* Fondo blanco y sin degradados: este bloque se copia y se pega en un mail, y los
@@ -742,123 +792,9 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
           </div>
         </div>
 
-        {/* ══ 1. VENTAS ══ */}
-        <h2 id="ventas" style={tituloSeccion}>1. Ventas</h2>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: '14px', marginBottom: '14px' }}>
-          <div>
-            <GraficoVentaPorArticulo datos={evolArticulo} />
-            <Conclusion>
-              {(() => {
-                const conDatos = evolArticulo.filter(m => (m.rucula + m.lechuga + m.albahaca) > 0);
-                if (conDatos.length < 2) return '';
-                const ult = conDatos[conDatos.length - 1], ant = conDatos[conDatos.length - 2];
-                // Un renglón por cultivo y ningún total: en rúcula la unidad es el paquete
-                // (3 plantas) y en lechuga y albahaca es la planta, así que sumarlas da un
-                // número que no es ni una cosa ni la otra. Es el mismo motivo por el que el
-                // gráfico pasó a una columna por cultivo.
-                const partes = ([
-                  ['Rúcula', 'rucula', 'paq'],
-                  ['Lechuga', 'lechuga', 'pl'],
-                  ['Albahaca', 'albahaca', 'pl'],
-                ] as const).map(([nom, k, u]) => {
-                  const a = Number(ult[k]) || 0, b = Number(ant[k]) || 0;
-                  if (a <= 0 && b <= 0) return null;
-                  const d = a - b;
-                  const pct = b > 0 ? Math.round((d / b) * 100) : null;
-                  return `${nom} ${fmt(a)} ${u} (${d >= 0 ? '+' : '−'}${fmt(Math.abs(d))}${pct !== null ? `, ${pct >= 0 ? '+' : ''}${pct}%` : ''})`;
-                }).filter(Boolean);
-                if (!partes.length) return '';
-                return `${ult.label} contra ${ant.label} — ${partes.join(' · ')}.`;
-              })()}
-            </Conclusion>
-          </div>
-          <div>
-            <GraficoVentaPorCliente mensual={evolClienteMensual} ocultarToggle />
-            <Conclusion>
-              Cada línea es un cliente: lo que importa acá no es el nivel sino el quiebre — un cliente que cae dos meses seguidos se está yendo, aunque el total no se mueva.
-            </Conclusion>
-          </div>
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: '14px', marginBottom: '14px' }}>
-          <div>
-            <GraficoValorComercial datos={clientesPrecioVolumen} subtitulo={`30 días hasta ${nombre}`} ultimaSuba={ultimaSuba} />
-          </div>
-          <div>
-            <GraficoPrecioPromedio datos={evolPrecio} />
-            <Conclusion>
-              {(() => {
-                const conDatos = evolPrecio.filter(m => m.precioRucula > 0 || m.precioLechuga > 0);
-                if (conDatos.length < 2) return '';
-                const ult = conDatos[conDatos.length - 1], pri = conDatos[0];
-                const parte = (nom: string, a: number, b: number) =>
-                  a > 0 && b > 0 ? `${nom} ${fmtMoneda(a)} → ${fmtMoneda(b)} (${Math.round(((b - a) / a) * 100)}%)` : '';
-                const partes = [parte('Rúcula', pri.precioRucula, ult.precioRucula), parte('Lechuga', pri.precioLechuga, ult.precioLechuga)].filter(Boolean);
-                return partes.length ? `${partes.join(' · ')} entre ${pri.label} y ${ult.label}. Comparalo contra la inflación del mismo período: si quedó abajo, el precio bajó en términos reales.` : '';
-              })()}
-            </Conclusion>
-          </div>
-          <div style={cardStyle}>
-            <p className="card-title" style={{ margin: '0 0 2px' }}>Venta por cliente — {nombre}</p>
-            <p className="card-sub" style={{ margin: '0 0 10px' }}>Principales clientes · unidades del mes · variación vs. mes anterior · % del total</p>
-            {clientesMes.filas.length === 0 ? (
-              <p style={{ color: '#9ca3af', fontSize: '13px', textAlign: 'center', padding: '20px' }}>Sin ventas cargadas este mes.</p>
-            ) : (
-              <table style={{ fontSize: '12px', width: '100%' }}>
-                <thead><tr>
-                  <th style={{ textAlign: 'left' }}>Cliente</th>
-                  <th style={{ textAlign: 'right' }}>Unidades</th>
-                  <th style={{ textAlign: 'right' }}>% vs. mes ant.</th>
-                  <th style={{ textAlign: 'right' }}>% del total</th>
-                </tr></thead>
-                <tbody>
-                  {clientesMes.filas.map(c => (
-                    <tr key={c.id_control} style={{ borderBottom: '1px solid #f3f4f6' }}>
-                      <td>{c.nombre}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 700 }}>{fmt(c.total)}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 600, color: c.variacionPct === null ? '#9ca3af' : c.variacionPct >= 0 ? '#059669' : '#dc2626' }}>
-                        {c.variacionPct !== null ? `${c.variacionPct >= 0 ? '↑' : '↓'} ${Math.abs(c.variacionPct)}%` : '—'}
-                      </td>
-                      <td style={{ textAlign: 'right', color: '#6b7280' }}>{c.pctTotal}%</td>
-                    </tr>
-                  ))}
-                  {(() => {
-                    // Lo que queda afuera del top no se esconde: se muestra junto, para que
-                    // el total siga cerrando y se vea cuánto pesa la cola de clientes chicos.
-                    const listado = clientesMes.filas.reduce((a: number, c: any) => a + c.total, 0);
-                    const resto = clientesMes.totalMes - listado;
-                    if (resto <= 0) return null;
-                    const pctResto = clientesMes.totalMes > 0 ? Math.round((resto / clientesMes.totalMes) * 100) : 0;
-                    return (
-                      <tr style={{ borderBottom: '1px solid #f3f4f6', color: '#6b7280' }}>
-                        <td>Resto de clientes</td>
-                        <td style={{ textAlign: 'right', fontWeight: 600 }}>{fmt(resto)}</td>
-                        <td></td>
-                        <td style={{ textAlign: 'right' }}>{pctResto}%</td>
-                      </tr>
-                    );
-                  })()}
-                  <tr style={{ fontWeight: 700, background: '#f8fafc' }}>
-                    <td>Total</td>
-                    <td style={{ textAlign: 'right' }}>{fmt(clientesMes.totalMes)}</td>
-                    <td></td><td style={{ textAlign: 'right' }}>100%</td>
-                  </tr>
-                </tbody>
-              </table>
-            )}
-            <Conclusion>
-              {(() => {
-                if (!clientesMes.filas.length) return '';
-                const top = clientesMes.filas[0];
-                const suben = clientesMes.filas.filter((c: any) => c.variacionPct !== null && c.variacionPct > 0).length;
-                const bajan = clientesMes.filas.filter((c: any) => c.variacionPct !== null && c.variacionPct < 0).length;
-                return `${top.nombre} concentra el ${top.pctTotal}% del mes. De los principales, ${suben} ${suben === 1 ? 'creció' : 'crecieron'} y ${bajan} ${bajan === 1 ? 'bajó' : 'bajaron'} contra el mes anterior.`;
-              })()}
-            </Conclusion>
-          </div>
-        </div>
 
         {/* ══ 2. PRODUCCIÓN ══ */}
-        <h2 id="produccion" style={tituloSeccion}>2. Producción</h2>
+        <h2 id="produccion" style={tituloSeccion}>1. Producción</h2>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: '14px', marginBottom: '14px' }}>
           <div style={cardStyle}>
             <p className="card-title" style={{ margin: '0 0 2px' }}>Evolución de ciclo</p>
@@ -1027,8 +963,9 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
           )}
         </div>
 
+
         {/* ══ 3. STOCKS ══ */}
-        <h2 style={tituloSeccion}>3. Stocks</h2>
+        <h2 style={tituloSeccion}>2. Stocks</h2>
         <div style={cardStyle}>
           <p className="card-title" style={{ margin: '0 0 10px' }}>Faltante de stock de plantas por cultivo — {nombre}</p>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px' }}>
@@ -1101,6 +1038,126 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
           ))}
         </div>
 
+        </>)}
+
+        {/* ── Lo de acá abajo es el informe de VENTAS ──────────────────────────────── */}
+        {esVentas && (<>
+        {/* ══ 1. VENTAS ══ */}
+        <h2 id="ventas" style={tituloSeccion}>Ventas del mes</h2>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: '14px', marginBottom: '14px' }}>
+          <div>
+            <GraficoVentaPorArticulo datos={evolArticulo} />
+            <Conclusion>
+              {(() => {
+                const conDatos = evolArticulo.filter(m => (m.rucula + m.lechuga + m.albahaca) > 0);
+                if (conDatos.length < 2) return '';
+                const ult = conDatos[conDatos.length - 1], ant = conDatos[conDatos.length - 2];
+                // Un renglón por cultivo y ningún total: en rúcula la unidad es el paquete
+                // (3 plantas) y en lechuga y albahaca es la planta, así que sumarlas da un
+                // número que no es ni una cosa ni la otra. Es el mismo motivo por el que el
+                // gráfico pasó a una columna por cultivo.
+                const partes = ([
+                  ['Rúcula', 'rucula', 'paq'],
+                  ['Lechuga', 'lechuga', 'pl'],
+                  ['Albahaca', 'albahaca', 'pl'],
+                ] as const).map(([nom, k, u]) => {
+                  const a = Number(ult[k]) || 0, b = Number(ant[k]) || 0;
+                  if (a <= 0 && b <= 0) return null;
+                  const d = a - b;
+                  const pct = b > 0 ? Math.round((d / b) * 100) : null;
+                  return `${nom} ${fmt(a)} ${u} (${d >= 0 ? '+' : '−'}${fmt(Math.abs(d))}${pct !== null ? `, ${pct >= 0 ? '+' : ''}${pct}%` : ''})`;
+                }).filter(Boolean);
+                if (!partes.length) return '';
+                return `${ult.label} contra ${ant.label} — ${partes.join(' · ')}.`;
+              })()}
+            </Conclusion>
+          </div>
+          <div>
+            <GraficoVentaPorCliente mensual={evolClienteMensual} ocultarToggle />
+            <Conclusion>
+              Cada línea es un cliente: lo que importa acá no es el nivel sino el quiebre — un cliente que cae dos meses seguidos se está yendo, aunque el total no se mueva.
+            </Conclusion>
+          </div>
+        </div>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: '14px', marginBottom: '14px' }}>
+          <div>
+            <GraficoValorComercial datos={clientesPrecioVolumen} subtitulo={`30 días hasta ${nombre}`} ultimaSuba={ultimaSuba} />
+          </div>
+          <div>
+            <GraficoPrecioPromedio datos={evolPrecio} />
+            <Conclusion>
+              {(() => {
+                const conDatos = evolPrecio.filter(m => m.precioRucula > 0 || m.precioLechuga > 0);
+                if (conDatos.length < 2) return '';
+                const ult = conDatos[conDatos.length - 1], pri = conDatos[0];
+                const parte = (nom: string, a: number, b: number) =>
+                  a > 0 && b > 0 ? `${nom} ${fmtMoneda(a)} → ${fmtMoneda(b)} (${Math.round(((b - a) / a) * 100)}%)` : '';
+                const partes = [parte('Rúcula', pri.precioRucula, ult.precioRucula), parte('Lechuga', pri.precioLechuga, ult.precioLechuga)].filter(Boolean);
+                return partes.length ? `${partes.join(' · ')} entre ${pri.label} y ${ult.label}. Comparalo contra la inflación del mismo período: si quedó abajo, el precio bajó en términos reales.` : '';
+              })()}
+            </Conclusion>
+          </div>
+          <div style={cardStyle}>
+            <p className="card-title" style={{ margin: '0 0 2px' }}>Venta por cliente — {nombre}</p>
+            <p className="card-sub" style={{ margin: '0 0 10px' }}>Principales clientes · unidades del mes · variación vs. mes anterior · % del total</p>
+            {clientesMes.filas.length === 0 ? (
+              <p style={{ color: '#9ca3af', fontSize: '13px', textAlign: 'center', padding: '20px' }}>Sin ventas cargadas este mes.</p>
+            ) : (
+              <table style={{ fontSize: '12px', width: '100%' }}>
+                <thead><tr>
+                  <th style={{ textAlign: 'left' }}>Cliente</th>
+                  <th style={{ textAlign: 'right' }}>Unidades</th>
+                  <th style={{ textAlign: 'right' }}>% vs. mes ant.</th>
+                  <th style={{ textAlign: 'right' }}>% del total</th>
+                </tr></thead>
+                <tbody>
+                  {clientesMes.filas.map(c => (
+                    <tr key={c.id_control} style={{ borderBottom: '1px solid #f3f4f6' }}>
+                      <td>{c.nombre}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 700 }}>{fmt(c.total)}</td>
+                      <td style={{ textAlign: 'right', fontWeight: 600, color: c.variacionPct === null ? '#9ca3af' : c.variacionPct >= 0 ? '#059669' : '#dc2626' }}>
+                        {c.variacionPct !== null ? `${c.variacionPct >= 0 ? '↑' : '↓'} ${Math.abs(c.variacionPct)}%` : '—'}
+                      </td>
+                      <td style={{ textAlign: 'right', color: '#6b7280' }}>{c.pctTotal}%</td>
+                    </tr>
+                  ))}
+                  {(() => {
+                    // Lo que queda afuera del top no se esconde: se muestra junto, para que
+                    // el total siga cerrando y se vea cuánto pesa la cola de clientes chicos.
+                    const listado = clientesMes.filas.reduce((a: number, c: any) => a + c.total, 0);
+                    const resto = clientesMes.totalMes - listado;
+                    if (resto <= 0) return null;
+                    const pctResto = clientesMes.totalMes > 0 ? Math.round((resto / clientesMes.totalMes) * 100) : 0;
+                    return (
+                      <tr style={{ borderBottom: '1px solid #f3f4f6', color: '#6b7280' }}>
+                        <td>Resto de clientes</td>
+                        <td style={{ textAlign: 'right', fontWeight: 600 }}>{fmt(resto)}</td>
+                        <td></td>
+                        <td style={{ textAlign: 'right' }}>{pctResto}%</td>
+                      </tr>
+                    );
+                  })()}
+                  <tr style={{ fontWeight: 700, background: '#f8fafc' }}>
+                    <td>Total</td>
+                    <td style={{ textAlign: 'right' }}>{fmt(clientesMes.totalMes)}</td>
+                    <td></td><td style={{ textAlign: 'right' }}>100%</td>
+                  </tr>
+                </tbody>
+              </table>
+            )}
+            <Conclusion>
+              {(() => {
+                if (!clientesMes.filas.length) return '';
+                const top = clientesMes.filas[0];
+                const suben = clientesMes.filas.filter((c: any) => c.variacionPct !== null && c.variacionPct > 0).length;
+                const bajan = clientesMes.filas.filter((c: any) => c.variacionPct !== null && c.variacionPct < 0).length;
+                return `${top.nombre} concentra el ${top.pctTotal}% del mes. De los principales, ${suben} ${suben === 1 ? 'creció' : 'crecieron'} y ${bajan} ${bajan === 1 ? 'bajó' : 'bajaron'} contra el mes anterior.`;
+              })()}
+            </Conclusion>
+          </div>
+        </div>
+
+        </>)}
         </div>{/* /#informe-contenido */}
       </div>
     </>

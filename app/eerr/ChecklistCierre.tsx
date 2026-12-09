@@ -81,20 +81,36 @@ export default function ChecklistCierre({ pasos, listos, pendientes, total, anio
   // El envio va despues de guardar el paso y no antes. Si el guardado falla, el mes no
   // quedo cerrado y mandar el informe de un cierre que no se guardo seria peor que no
   // mandar nada.
+  // Los tres informes: EERR, ventas y operaciones. Tres y no uno porque los lee gente
+  // distinta — ver lib/informesDelMes.ts. Cada uno sale por su lado y se reporta por su
+  // lado: si uno falla, los otros dos salieron igual, y hay que poder decir cuál faltó
+  // para volver a mandar ese y no los tres.
   async function mandarInformes() {
-    setEnvio({ ok: true, texto: 'Mandando el informe del cierre…' });
+    setEnvio({ ok: true, texto: 'Mandando los informes del mes…' });
     try {
-      const r = await fetch('/api/eerr/informe', {
+      const r = await fetch('/api/eerr/informes', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ anio, mes }),
       });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j?.error || `HTTP ${r.status}`);
-      setEnvio({ ok: true, texto: '✓ Informe del cierre enviado a administración.' });
+      if (!r.ok && !j?.resultados) throw new Error(j?.error || `HTTP ${r.status}`);
+      const res: { nombre: string; ok: boolean; error?: string }[] = j?.resultados || [];
+      const fallados = res.filter((x) => !x.ok);
+      if (fallados.length === 0) {
+        setEnvio({ ok: true, texto: `✓ Enviados los ${res.length} informes del mes: ${res.map((x) => x.nombre).join(', ')}.` });
+      } else {
+        const salieron = res.filter((x) => x.ok).map((x) => x.nombre);
+        setEnvio({
+          ok: false,
+          texto: `${salieron.length ? `Salieron: ${salieron.join(', ')}. ` : ''}`
+            + `No salió ${fallados.map((x) => `${x.nombre} (${x.error || 'error'})`).join(' ni ')}. `
+            + 'El mes quedó cerrado igual.',
+        });
+      }
     } catch (e: any) {
       // El mes queda cerrado igual: el cierre es el dato, el mail es el aviso. Perder el
       // cierre porque fallo un mail seria confundir las dos cosas.
-      setEnvio({ ok: false, texto: `El mes quedó cerrado, pero el informe no salió: ${e?.message || 'error'}. Mandalo con el botón de abajo.` });
+      setEnvio({ ok: false, texto: `El mes quedó cerrado, pero los informes no salieron: ${e?.message || 'error'}. El del cierre lo podés mandar con el botón de abajo.` });
     }
   }
 
@@ -103,8 +119,12 @@ export default function ChecklistCierre({ pasos, listos, pendientes, total, anio
     // Confirmar antes de cerrar el mes, porque cerrar el mes manda el informe por mail.
     if (paso === 'cierre_validado' && nuevo) {
       const ok = window.confirm(
-        'Dar el mes por cerrado y mandar el informe del cierre por mail a administración.\n\n'
-        + 'El mail no se puede dar de baja después. ¿Lo mando?',
+        'Dar el mes por cerrado y mandar los tres informes del mes por mail:\n\n'
+        + '  · EERR (el cierre)\n'
+        + '  · Ventas\n'
+        + '  · Operaciones\n\n'
+        + 'Cada uno va a quien esté cargado en Admin → Avisos por mail.\n'
+        + 'Los mails no se pueden dar de baja después. ¿Los mando?',
       );
       if (!ok) return;
     }

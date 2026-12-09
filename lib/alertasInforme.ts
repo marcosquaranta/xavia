@@ -15,8 +15,18 @@
 
 export type NivelAlerta = 'alta' | 'media' | 'info';
 
+// ── De qué informe es cada alerta ──────────────────────────────────────────────────
+//
+// El informe mensual se partió en dos (ventas y operaciones) porque los lee gente
+// distinta, y "Qué mirar de este mes" tenía que partirse con él: avisarle a Marcelo que
+// un cliente se está cayendo, o a Juan Pablo que la nave 2 tarda dos días más, es ruido
+// para los dos. El que recibe ruido deja de leer el bloque entero, incluidas las veces
+// que trae algo suyo.
+export type AreaAlerta = 'ventas' | 'operaciones';
+
 export interface AlertaInforme {
   nivel: NivelAlerta;
+  area: AreaAlerta;
   titulo: string;
   detalle?: string;
   // A qué sección del informe ir. Sin esto, el bloque dice que algo pasa y obliga a
@@ -60,7 +70,7 @@ export function alertasDelInforme(e: EntradaAlertas): AlertaInforme[] {
     const v = pct(e.ventasMes, e.ventasMesAnterior);
     if (v !== null && Math.abs(v) >= UMBRAL_VENTAS_PCT) {
       out.push({
-        nivel: v < 0 ? 'alta' : 'info',
+        nivel: v < 0 ? 'alta' : 'info', area: 'ventas',
         titulo: `Ventas ${v > 0 ? '↑' : '↓'} ${Math.abs(v)}% contra el mes anterior`,
         detalle: `${$(e.ventasMes)} contra ${$(e.ventasMesAnterior)}.`,
         ancla: '#ventas',
@@ -76,7 +86,7 @@ export function alertasDelInforme(e: EntradaAlertas): AlertaInforme[] {
     const d = Math.round((e.plantasPaqUltimo - e.plantasPaqPrimero) * 100) / 100;
     if (Math.abs(d) >= UMBRAL_PLANTAS_PAQ) {
       out.push({
-        nivel: d < 0 ? 'alta' : 'media',
+        nivel: d < 0 ? 'alta' : 'media', area: 'operaciones',
         titulo: `Rúcula: ${d > 0 ? 'más' : 'menos'} plantas por paquete (${e.plantasPaqPrimero} → ${e.plantasPaqUltimo})`,
         detalle: d < 0
           ? 'Cada planta viene más pesada: es el mismo paquete con menos material, y más tiempo de nave por paquete.'
@@ -92,7 +102,7 @@ export function alertasDelInforme(e: EntradaAlertas): AlertaInforme[] {
   // cosecha y empaque. Por eso tiene su propia alerta y no entra en el promedio del resto.
   if (e.descarteCamaraPaq >= UMBRAL_DESCARTE_CAMARA_PAQ) {
     out.push({
-      nivel: 'alta',
+      nivel: 'alta', area: 'operaciones',
       titulo: `${Math.round(e.descarteCamaraPaq).toLocaleString('es-AR')} paquetes tirados en cámara`,
       detalle: 'Producto terminado: ya pagó semilla, agua, cosecha y empaque.',
       ancla: '#produccion',
@@ -102,14 +112,14 @@ export function alertasDelInforme(e: EntradaAlertas): AlertaInforme[] {
   // ── Objetivos ──
   if (e.eficienciaPct !== null && e.eficienciaObjetivo !== null && e.eficienciaPct < e.eficienciaObjetivo) {
     out.push({
-      nivel: 'media',
+      nivel: 'media', area: 'operaciones',
       titulo: `Eficiencia siembra → cosecha en ${e.eficienciaPct}% (objetivo ${e.eficienciaObjetivo}%)`,
       ancla: '#produccion',
     });
   }
   if (e.ocupacionPct !== null && e.ocupacionObjetivo !== null && e.ocupacionPct < e.ocupacionObjetivo) {
     out.push({
-      nivel: 'media',
+      nivel: 'media', area: 'operaciones',
       titulo: `Ocupación en ${e.ocupacionPct}% (objetivo ${e.ocupacionObjetivo}%)`,
       ancla: '#produccion',
     });
@@ -119,7 +129,7 @@ export function alertasDelInforme(e: EntradaAlertas): AlertaInforme[] {
   for (const d of e.difNaves) {
     if (Math.abs(d.dias) < UMBRAL_DIAS_ENTRE_NAVES) continue;
     out.push({
-      nivel: 'media',
+      nivel: 'media', area: 'operaciones',
       titulo: `${d.cultivo}: la nave ${d.dias > 0 ? '2' : '1'} tarda ${Math.abs(d.dias)} días más`,
       detalle: 'Con el mismo cultivo esa diferencia es física —luz, temperatura o solución— y son vueltas de mesada por mes.',
       ancla: '#produccion',
@@ -129,7 +139,7 @@ export function alertasDelInforme(e: EntradaAlertas): AlertaInforme[] {
   // ── Clientes que se están yendo ──
   if (e.clientesEnCaida.length) {
     out.push({
-      nivel: 'alta',
+      nivel: 'alta', area: 'ventas',
       titulo: `${e.clientesEnCaida.length} cliente(s) cayendo dos meses seguidos`,
       detalle: e.clientesEnCaida.join(' · ') + '. Un cliente que cae dos meses seguidos se está yendo, aunque el total no se mueva.',
       ancla: '#ventas',
