@@ -14,7 +14,8 @@ import { useEffect, useState } from 'react';
 //  · el mail al que iría está a la vista, y dice si salió de la ficha general o de la de
 //    cobranzas, porque no es lo mismo y quien aprieta tiene que saberlo;
 //  · los que no tienen mail no se pueden tildar, y se dice cuáles son;
-//  · se confirma con los números delante, no con un "¿estás seguro?".
+//  · se confirma con los números delante, no con un "¿estás seguro?";
+//  · y el filtro por cliente NUNCA esconde algo que se va a mandar — ver `seleccion`.
 
 interface RemitoFila {
   numeroFactura: string;
@@ -29,8 +30,12 @@ interface RemitoFila {
 
 const fmtDia = (f: string) => { const [y, m, d] = String(f || '').split('-'); return d ? `${d}/${m}` : f; };
 
-export default function Remitos({ onCerrar }: { onCerrar: () => void }) {
+export default function Remitos({ onCerrar, clienteInicial = '' }: { onCerrar: () => void; clienteInicial?: string }) {
   const [dias, setDias] = useState(7);
+  // Arranca con el cliente que ya esté filtrado arriba: si entró buscando a uno, el panel
+  // no tiene por qué volver a mostrarle los veinte.
+  const [cliente, setCliente] = useState(clienteInicial);
+  const [busca, setBusca] = useState('');
   const [filas, setFilas] = useState<RemitoFila[]>([]);
   const [cargando, setCargando] = useState(true);
   const [elegidas, setElegidas] = useState<string[]>([]);
@@ -53,9 +58,37 @@ export default function Remitos({ onCerrar }: { onCerrar: () => void }) {
       .finally(() => setCargando(false));
   }, [dias]);
 
-  const conMail = filas.filter((f) => f.email);
-  const sinMail = filas.filter((f) => !f.email);
-  const seleccion = filas.filter((f) => elegidas.includes(f.numeroFactura) && f.email);
+  // Si al cambiar los días el cliente elegido ya no tiene facturas, el filtro se suelta
+  // solo: dejarlo puesto mostraría una lista vacía y parecería que no hay nada que generar.
+  useEffect(() => {
+    if (cliente && filas.length && !filas.some((f) => f.cliente === cliente)) setCliente('');
+  }, [filas, cliente]);
+
+  // Los clientes que de verdad tienen facturas en la ventana, no la lista entera de
+  // clientes: ofrecer uno que no tiene nada para generar es ofrecer un resultado vacío.
+  const clientes = Array.from(new Set(filas.map((f) => f.cliente))).sort((a, b) => a.localeCompare(b, 'es'));
+
+  const q = busca.trim().toLowerCase();
+  const visibles = filas.filter((f) => {
+    if (cliente && f.cliente !== cliente) return false;
+    if (q && !`${f.cliente} ${f.numeroFactura}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  const conMail = visibles.filter((f) => f.email);
+  const sinMail = visibles.filter((f) => !f.email);
+
+  // LO QUE SE MANDA ES LO QUE SE VE. `seleccion` sale de `visibles`, no de `filas`.
+  //
+  // No es un detalle: las facturas se tildan solas al cargar, así que filtrar por un
+  // cliente con la lista ya tildada dejaba tildadas las que el filtro escondía. Se veía
+  // una fila, el botón decía "Enviar 6 remitos", y salían seis mails a seis clientes que
+  // no estaban en pantalla. Un mail a un cliente no se deshace.
+  //
+  // Las tildadas que el filtro esconde no se destildan —al limpiar el filtro vuelven como
+  // estaban— pero no cuentan ni se mandan mientras no se vean, y se avisa cuántas son.
+  const seleccion = visibles.filter((f) => elegidas.includes(f.numeroFactura) && f.email);
+  const tildadasOcultas = filas.filter((f) => f.email && elegidas.includes(f.numeroFactura) && !visibles.includes(f)).length;
 
   function toggle(n: string) {
     setElegidas((p) => (p.includes(n) ? p.filter((x) => x !== n) : [...p, n]));
@@ -104,6 +137,37 @@ export default function Remitos({ onCerrar }: { onCerrar: () => void }) {
         </div>
       </div>
 
+      {/* ── Buscar un cliente y mandarle solo lo de él ───────────────────────────────
+          El desplegable lista los clientes que tienen facturas en la ventana, con cuántas
+          tiene cada uno: así se elige sabiendo qué va a aparecer. El buscador sirve para
+          el que prefiere tipear, y también busca por número de factura. */}
+      {!cargando && !err && filas.length > 0 && (
+        <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap', margin: '12px 0 0' }}>
+          <select value={cliente} onChange={(e) => setCliente(e.target.value)} disabled={enviando}
+            style={{ fontSize: '12.5px', padding: '6px 9px', border: '1px solid #e5e7eb', borderRadius: '7px', fontWeight: cliente ? 700 : 400, maxWidth: '280px' }}>
+            <option value="">Todos los clientes ({filas.length} facturas)</option>
+            {clientes.map((c) => {
+              const n = filas.filter((f) => f.cliente === c).length;
+              return <option key={c} value={c}>{c} ({n})</option>;
+            })}
+          </select>
+          <input value={busca} onChange={(e) => setBusca(e.target.value)} disabled={enviando}
+            placeholder="Buscar cliente o nº de factura"
+            style={{ fontSize: '12.5px', padding: '6px 9px', border: '1px solid #e5e7eb', borderRadius: '7px', minWidth: '200px' }} />
+          {(cliente || busca) && (
+            <button type="button" onClick={() => { setCliente(''); setBusca(''); }} disabled={enviando}
+              style={{ fontSize: '11.5px', fontWeight: 700, padding: '5px 11px', borderRadius: '7px', cursor: 'pointer', border: '1px solid #e5e7eb', background: 'white', color: '#374151' }}>
+              Limpiar
+            </button>
+          )}
+          {(cliente || busca) && (
+            <span style={{ fontSize: '11.5px', color: '#6b7280' }}>
+              {visibles.length} de {filas.length} facturas
+            </span>
+          )}
+        </div>
+      )}
+
       {cargando ? (
         <p style={{ margin: '12px 0 0', fontSize: '12.5px', color: '#9ca3af' }}>Buscando facturas…</p>
       ) : err ? (
@@ -146,7 +210,7 @@ export default function Remitos({ onCerrar }: { onCerrar: () => void }) {
             </div>
           ) : (
             <p style={{ margin: '12px 0 8px', fontSize: '12px', color: '#166534' }}>
-              ✓ {filas.length === 1 ? 'El cliente tiene' : `Los ${filas.length} clientes tienen`} mail cargado.
+              ✓ {conMail.length === 1 ? 'El cliente tiene' : `Los ${conMail.length} clientes tienen`} mail cargado.
             </p>
           )}
 
@@ -169,8 +233,18 @@ export default function Remitos({ onCerrar }: { onCerrar: () => void }) {
             </span>
           </div>
 
+          {/* Lo más importante de toda la pantalla cuando hay filtro puesto: decir que lo
+              que no se ve no se manda. Sin esto, el filtro sería una trampa — la lista
+              viene tildada sola y nadie se imagina que el botón cuenta filas escondidas. */}
+          {tildadasOcultas > 0 && (
+            <p style={{ margin: '0 0 8px', fontSize: '11.5px', color: '#6b7280' }}>
+              Hay <strong>{tildadasOcultas}</strong> tildada{tildadasOcultas === 1 ? '' : 's'} que el filtro no muestra.
+              No se mandan: sale solo lo que está en pantalla.
+            </p>
+          )}
+
           <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-            {filas.map((f) => {
+            {visibles.map((f) => {
               const tildada = elegidas.includes(f.numeroFactura);
               const sin = !f.email;
               return (
@@ -220,6 +294,12 @@ export default function Remitos({ onCerrar }: { onCerrar: () => void }) {
               );
             })}
           </div>
+
+          {!visibles.length && (
+            <p style={{ margin: 0, fontSize: '12.5px', color: '#9ca3af' }}>
+              Ninguna factura coincide con el filtro. Probá con más días o limpiá la búsqueda.
+            </p>
+          )}
 
           <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap', marginTop: '12px' }}>
             <button type="button" onClick={enviar} disabled={enviando || !seleccion.length} className="btn"

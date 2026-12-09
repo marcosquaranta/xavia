@@ -1511,7 +1511,7 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
           </div>
         )}
 
-        {verRemitos && <Remitos onCerrar={() => setVerRemitos(false)} />}
+        {verRemitos && <Remitos onCerrar={() => setVerRemitos(false)} clienteInicial={filtroCliente} />}
         {expFiltradas.length === 0 ? (
           <p style={{ color: '#9ca3af', fontSize: '13px' }}>{hayFiltro ? 'Sin resultados para ese filtro.' : 'Todavía no se facturó nada.'}</p>
         ) : (
