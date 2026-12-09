@@ -16,17 +16,22 @@ import { datosDelMes, type DatosMes } from './datosMensuales';
 // de abrirlo — incluidas las veces que trae algo suyo. Separados, además, cada uno se puede
 // mandar a quien corresponda sin tener que decidir quién ve la plata.
 //
-// ── Por qué el mail no es la pantalla ────────────────────────────────────────────────
+// ── Los gráficos del mail ────────────────────────────────────────────────────────────
 //
-// /estadisticas/mensual tiene veinte gráficos, y los gráficos son SVG: los clientes de
-// mail (Outlook sobre todo) no los renderizan de forma confiable. La pantalla resuelve eso
-// convirtiéndolos a PNG EN EL NAVEGADOR, con un canvas — algo que un cron no puede hacer.
+// Marcos, 9-dic-2026: "¿no podemos mandar un HTML por mail, así tiene diseño y demás?".
+// El mail siempre fue HTML; lo que le faltaba eran los gráficos, y eso tiene un motivo
+// concreto: los de la pantalla son SVG, y Outlook no renderiza SVG. La pantalla lo
+// resuelve pasándolos a PNG en el navegador, con un canvas, y eso el servidor no lo puede
+// hacer.
 //
-// Mandar los SVG igual sería mandar un mail que en la mitad de las casillas llega roto. Así
-// que el mail lleva lo que sí sobrevive a cualquier cliente: qué hay que mirar, los números
-// del mes en una tabla, y el link a la pantalla para el que quiera los gráficos. Es menos
-// de lo que se ve en pantalla, y es a propósito: un informe que llega bien y dice tres
-// cosas sirve más que uno completo que llega roto.
+// Pero "sin SVG" no es lo mismo que "sin gráficos". Las barras de acá abajo son TABLAS con
+// una celda de fondo de color: HTML del año 2003, que entra igual en Gmail, en Outlook de
+// escritorio y en el iPhone. No tienen animación ni tooltip, y no les hace falta — lo que
+// un informe de cierre tiene que contestar es "cuánto, y más o menos que el mes pasado",
+// y eso una barra de color lo contesta de un vistazo.
+//
+// Todo va con estilos inline y sin flexbox ni grid: Outlook los ignora y la nota se
+// desarma. Por eso las tablas anidadas, que de otro modo serían un disparate.
 
 const URL_BASE = 'https://xavia-self.vercel.app/estadisticas/mensual';
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
@@ -58,6 +63,76 @@ function htmlAlertas(alertas: AlertaInforme[]): string {
   </div>`;
 }
 
+interface FilaBarra { label: string; valor: number; texto?: string; color?: string; nota?: string }
+
+const VERDE = '#16a34a', NARANJA = '#d97706', ROJO = '#dc2626', GRIS = '#9ca3af', AZUL = '#1d4ed8';
+
+// Una barra horizontal por fila, proporcional al mayor del grupo. El mayor ocupa el 100%:
+// escalar contra un máximo fijo haría que un mes flojo se viera como un gráfico vacío, y
+// lo que se compara acá es una fila contra las otras, no contra un techo.
+function barras(titulo: string, filas: FilaBarra[], colorPorDefecto = AZUL): string {
+  const conDatos = filas.filter((f) => f.valor > 0);
+  if (!conDatos.length) return '';
+  const max = Math.max(...conDatos.map((f) => f.valor));
+  return `<p style="margin:20px 0 8px;font-size:12px;font-weight:800;color:#6b7280;letter-spacing:.5px">${esc(titulo).toUpperCase()}</p>
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse">
+    ${conDatos.map((f) => {
+      // Mínimo 2%: una fila con un valor chico pero real no puede quedar sin barra, porque
+      // entonces se lee como un cero y el cero es otra cosa.
+      const pct = Math.max(2, Math.round((f.valor / max) * 100));
+      const color = f.color || colorPorDefecto;
+      return `<tr>
+        <td style="padding:5px 8px 5px 0;font-size:13px;color:#374151;white-space:nowrap;vertical-align:middle;width:1%">${esc(f.label)}</td>
+        <td style="padding:5px 0;vertical-align:middle">
+          <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse">
+            <tr>
+              <td style="width:${pct}%;background:${color};height:18px;border-radius:3px;font-size:1px;line-height:18px">&nbsp;</td>
+              <td style="padding-left:8px;font-size:13px;font-weight:700;color:#111827;white-space:nowrap">
+                ${esc(f.texto || N(f.valor))}${f.nota ? `<span style="font-weight:400;color:#9ca3af"> ${esc(f.nota)}</span>` : ''}
+              </td>
+            </tr>
+          </table>
+        </td>
+      </tr>`;
+    }).join('')}
+  </table>`;
+}
+
+// Un KPI contra su objetivo: el número grande, y abajo la barra con una marca donde está
+// el objetivo. El color sale de si llega o no — que es lo único que hay que saber de un
+// KPI antes de decidir si vale la pena mirarlo en detalle.
+function kpi(titulo: string, pct: number | null, objetivo: number | null, sufijo = '%'): string {
+  if (pct === null) {
+    return `<td style="width:33%;padding:0 5px;vertical-align:top">
+      <div style="border:1px solid #e5e7eb;border-radius:8px;padding:11px 12px">
+        <p style="margin:0;font-size:11.5px;color:#6b7280">${esc(titulo)}</p>
+        <p style="margin:3px 0 0;font-size:24px;font-weight:800;color:#d1d5db">—</p>
+        <p style="margin:0;font-size:11px;color:#9ca3af">sin datos</p>
+      </div></td>`;
+  }
+  const llega = objetivo === null || pct >= objetivo;
+  const color = llega ? VERDE : pct >= (objetivo ?? 0) * 0.9 ? NARANJA : ROJO;
+  const ancho = Math.max(2, Math.min(100, Math.round(pct)));
+  return `<td style="width:33%;padding:0 5px;vertical-align:top">
+    <div style="border:1px solid #e5e7eb;border-radius:8px;padding:11px 12px">
+      <p style="margin:0;font-size:11.5px;color:#6b7280">${esc(titulo)}</p>
+      <p style="margin:3px 0 5px;font-size:24px;font-weight:800;color:${color}">${N(pct)}${sufijo}</p>
+      <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;background:#f3f4f6;border-radius:3px">
+        <tr><td style="width:${ancho}%;background:${color};height:7px;border-radius:3px;font-size:1px;line-height:7px">&nbsp;</td><td style="font-size:1px;line-height:7px">&nbsp;</td></tr>
+      </table>
+      <p style="margin:4px 0 0;font-size:11px;color:#9ca3af">${objetivo !== null ? `objetivo ${objetivo}${sufijo}` : 'sin objetivo fijado'}</p>
+    </div></td>`;
+}
+
+// La variación contra el mes anterior, en color. Verde y rojo nada más donde el sentido es
+// inequívoco: que las ventas suban es bueno, que el descarte suba no — por eso quien llama
+// dice para qué lado es bueno en vez de que esto lo adivine.
+function flecha(pct: number | null, subirEsBueno = true): string {
+  if (pct === null) return '<span style="color:#d1d5db">—</span>';
+  const color = pct === 0 ? GRIS : (pct > 0) === subirEsBueno ? VERDE : ROJO;
+  return `<span style="color:${color};font-weight:700">${pct > 0 ? '▲' : pct < 0 ? '▼' : ''} ${pct > 0 ? '+' : ''}${pct}%</span>`;
+}
+
 function tabla(titulo: string, filas: [string, string][]): string {
   const conDatos = filas.filter(([, v]) => v !== '' && v !== '—');
   if (!conDatos.length) return '';
@@ -79,8 +154,7 @@ function envoltorio(titulo: string, label: string, cuerpo: string, url: string):
       <a href="${url}" style="color:#1d4ed8;font-weight:700;text-decoration:none">Ver el informe completo con los gráficos →</a>
     </p>
     <p style="margin:6px 0 0;font-size:11px;color:#9ca3af;line-height:1.5">
-      Este mail lleva los números y lo que hay que mirar. Los gráficos quedan en la pantalla:
-      no viajan bien por mail y preferimos que llegue bien lo que importa.
+      En la pantalla están los mismos números con la evolución mes a mes y el detalle por cliente.
     </p>
   </div>`;
 }
@@ -88,26 +162,43 @@ function envoltorio(titulo: string, label: string, cuerpo: string, url: string):
 export function htmlVentas(d: DatosMes, alertas: AlertaInforme[], url: string): string {
   const { ventas: v } = d;
   const cuerpo = htmlAlertas(alertas)
-    // Una fila por cultivo y ningún total: en rúcula la unidad es el paquete (3 plantas) y
-    // en lechuga y albahaca es la planta. Sumarlas da un número que no es ni una cosa ni
-    // la otra — es el mismo motivo por el que el gráfico tiene una columna por cultivo.
-    + tabla('Vendido en el mes', [
-      ['Rúcula', v.rucula > 0 ? `${N(v.rucula)} paq` : '—'],
-      ['Lechuga', v.lechuga > 0 ? `${N(v.lechuga)} pl` : '—'],
-      ['Albahaca', v.albahaca > 0 ? `${N(v.albahaca)} pl` : '—'],
-      ['Salido en cajón', v.cajones > 0 ? `${N(v.cajones)} cajones · ${v.pctCajones}% del volumen` : '—'],
-      ['Facturado', v.facturado > 0 ? `$${N(v.facturado)}` : '—'],
+    // El facturado arriba de todo y solo: es el número del mes, el que se busca al abrir
+    // el mail. Lo demás explica de dónde salió.
+    + `<table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;margin:18px 0 0;border-collapse:collapse">
+        <tr><td style="border:1px solid #e5e7eb;border-radius:8px;padding:13px 15px">
+          <p style="margin:0;font-size:11.5px;color:#6b7280">Facturado en ${esc(d.label.toLowerCase())}</p>
+          <p style="margin:3px 0 0;font-size:28px;font-weight:800;color:#111827">
+            ${v.facturado > 0 ? `$${N(v.facturado)}` : '—'}
+            <span style="font-size:14px">&nbsp;${flecha(v.varFacturado)}</span>
+          </p>
+          <p style="margin:1px 0 0;font-size:11.5px;color:#9ca3af">contra el mes anterior</p>
+        </td></tr>
+      </table>`
+    // Una barra por cultivo y ningún total: en rúcula la unidad es el PAQUETE (3 plantas) y
+    // en lechuga y albahaca es la PLANTA. Sumarlas da un número que no es ni una cosa ni la
+    // otra — el mismo motivo por el que el gráfico de la pantalla tiene una columna por
+    // cultivo. Las barras tampoco se comparan entre sí por eso; cada una se compara con su
+    // propio mes anterior, que es lo que dice la flecha de la derecha.
+    + barras('Vendido en el mes — cada cultivo en su unidad', [
+      { label: 'Rúcula', valor: v.rucula, texto: `${N(v.rucula)} paq`, color: '#166534', nota: v.varRucula === null ? '' : `(${v.varRucula > 0 ? '+' : ''}${v.varRucula}% vs. mes anterior)` },
+      { label: 'Lechuga', valor: v.lechuga, texto: `${N(v.lechuga)} pl`, color: '#65a30d', nota: v.varLechuga === null ? '' : `(${v.varLechuga > 0 ? '+' : ''}${v.varLechuga}% vs. mes anterior)` },
+      { label: 'Albahaca', valor: v.albahaca, texto: `${N(v.albahaca)} pl`, color: '#0d9488' },
     ])
-    + tabla('Contra el mes anterior', [
-      ['Rúcula', v.varRucula === null ? '—' : `${v.varRucula >= 0 ? '+' : ''}${v.varRucula}%`],
-      ['Lechuga', v.varLechuga === null ? '—' : `${v.varLechuga >= 0 ? '+' : ''}${v.varLechuga}%`],
-      ['Facturado', v.varFacturado === null ? '—' : `${v.varFacturado >= 0 ? '+' : ''}${v.varFacturado}%`],
-    ])
+    + (v.cajones > 0
+      ? `<p style="margin:9px 0 0;font-size:12.5px;color:#6b7280">
+           Salieron <strong style="color:#111827">${N(v.cajones)} cajones</strong> a granel, el ${v.pctCajones}% del volumen.
+         </p>`
+      : '')
     + (v.topClientes.length
-      ? tabla('Los que más compraron', v.topClientes.map((c) => [
-          esc(c.nombre),
-          `${N(c.unidades)} u${c.varPct === null ? '' : ` · ${c.varPct >= 0 ? '+' : ''}${c.varPct}%`}`,
-        ] as [string, string]))
+      ? barras('Los que más compraron', v.topClientes.map((c) => ({
+          label: c.nombre,
+          valor: c.unidades,
+          texto: `${N(c.unidades)} u`,
+          nota: c.varPct === null ? '' : `(${c.varPct > 0 ? '+' : ''}${c.varPct}%)`,
+          // Rojo el que viene cayendo: en una lista ordenada por volumen, el que se está
+          // yendo queda arriba de todo y pasa desapercibido justo por ser grande.
+          color: c.varPct !== null && c.varPct < -15 ? ROJO : AZUL,
+        })))
       : '');
   return envoltorio(`Ventas — ${d.label}`, 'Informe de ventas', cuerpo, url);
 }
@@ -115,22 +206,41 @@ export function htmlVentas(d: DatosMes, alertas: AlertaInforme[], url: string): 
 export function htmlOperaciones(d: DatosMes, alertas: AlertaInforme[], url: string): string {
   const { operaciones: o } = d;
   const cuerpo = htmlAlertas(alertas)
-    + tabla('Los KPIs del mes', [
-      ['Ocupación de posiciones', o.ocupacionPct === null ? '—' : `${o.ocupacionPct}%${o.ocupacionObjetivo ? ` (objetivo ${o.ocupacionObjetivo}%)` : ''}`],
-      ['Eficiencia siembra → cosecha', o.eficienciaPct === null ? '—' : `${o.eficienciaPct}%${o.eficienciaObjetivo ? ` (objetivo ${o.eficienciaObjetivo}%)` : ''}`],
-      ['Productividad', o.plantasPorHora === null ? '—' : `${N(o.plantasPorHora)} plantas/hora`],
+    // Los dos KPIs con objetivo, uno al lado del otro. La productividad va aparte porque no
+    // es un porcentaje: meterla en la misma fila obligaría a que la barra midiera otra cosa
+    // que las de al lado, que es la forma más rápida de que tres números se lean mal.
+    + `<p style="margin:20px 0 8px;font-size:12px;font-weight:800;color:#6b7280;letter-spacing:.5px">LOS KPIS DEL MES</p>
+       <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse">
+         <tr>
+           ${kpi('Ocupación de posiciones', o.ocupacionPct, o.ocupacionObjetivo)}
+           ${kpi('Eficiencia siembra → cosecha', o.eficienciaPct, o.eficienciaObjetivo)}
+         </tr>
+       </table>`
+    + (o.plantasPorHora !== null
+      ? `<p style="margin:9px 0 0;font-size:12.5px;color:#6b7280">
+           Productividad: <strong style="color:#111827">${N(o.plantasPorHora)} plantas por hora-persona</strong>.
+         </p>`
+      : '')
+    // Todo en plantas, cámara incluida: en rúcula un paquete son 3 plantas, y dejarla en
+    // paquetes hacía que el descarte más caro —producto terminado, que ya pagó semilla,
+    // agua, cosecha y empaque— pareciera el más chico de la tabla. Acá además se ve: la
+    // barra de cámara mide lo que de verdad se perdió.
+    + barras('Dónde se perdieron plantas este mes', [
+      { label: 'Plantín → F1', valor: o.descarte.plantinF1, color: '#fbbf24' },
+      { label: 'F1 → F2', valor: o.descarte.f1F2, color: '#f97316' },
+      { label: 'F2 → Cosecha', valor: o.descarte.f2Cosecha, color: ROJO },
+      // Violeta y con la aclaración al lado: es producto terminado, no una planta que no
+      // llegó, y cuesta varias veces más que las otras tres.
+      { label: 'Cámara', valor: o.descarte.camara, color: '#7c3aed', nota: 'producto terminado' },
+      // Gris: un lote dado de baja no es descarte de una fase, es un lote que se perdió
+      // entero. Ver el comentario de `bajas` en lib/descarte.ts.
+      { label: 'Lotes de baja', valor: o.descarte.bajas, color: GRIS },
     ])
-    // Todo en plantas, cámara incluida: en rúcula un paquete son 3 plantas, y dejar esa
-    // columna en paquetes hacía que el descarte más caro —producto terminado— pareciera
-    // el más chico de la tabla.
-    + tabla('Descarte del mes (plantas)', [
-      ['Plantín → F1', o.descarte.plantinF1 > 0 ? N(o.descarte.plantinF1) : '—'],
-      ['F1 → F2', o.descarte.f1F2 > 0 ? N(o.descarte.f1F2) : '—'],
-      ['F2 → Cosecha', o.descarte.f2Cosecha > 0 ? N(o.descarte.f2Cosecha) : '—'],
-      ['Cámara (producto terminado)', o.descarte.camara > 0 ? N(o.descarte.camara) : '—'],
-      ['Lotes dados de baja', o.descarte.bajas > 0 ? N(o.descarte.bajas) : '—'],
-      ['<strong>Total perdido</strong>', o.descarte.total > 0 ? `<strong>${N(o.descarte.total)}</strong>` : '—'],
-    ])
+    + (o.descarte.total > 0
+      ? `<p style="margin:9px 0 0;font-size:13px;color:#374151">
+           Total perdido en el mes: <strong style="color:#111827">${N(o.descarte.total)} plantas</strong>.
+         </p>`
+      : '')
     + tabla('Ciclo F2 promedio', [
       ['Rúcula', o.cicloRucula > 0 ? `${o.cicloRucula} días` : '—'],
       ['Lechuga', o.cicloLechuga > 0 ? `${o.cicloLechuga} días` : '—'],

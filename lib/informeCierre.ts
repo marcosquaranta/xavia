@@ -1,6 +1,14 @@
 import { calcularMes, cargarDatosHistorico, MESES_CORTO_EERR, type MesEERR } from './eerrHistorico';
 import type { OrigenAplicacion } from './origenAplicacion';
 import { LINEAS_VARIABLE, FIJOS } from './eerr';
+import { readSheet } from './sheets';
+import { destinatariosDe } from './avisosConfig';
+import type { ConfigItem } from './types';
+
+// Los cierres van a los cuatro, no a una casilla sola. Se carga en la hoja
+// Configuracion desde Admin -> Avisos por mail: una direccion personal de otra
+// persona no se versiona en el repo.
+export const CLAVE_INFORME_CIERRE = 'email_informe_cierre';
 
 // ── Informe del cierre mensual, por mail y A PEDIDO ───────────────────────────────────
 //
@@ -233,6 +241,13 @@ export function construirTextoCierre(act: MesEERR, ant: MesEERR): string {
 export async function enviarInformeCierre(anio: number, mes: number, destino?: string): Promise<{ ok: boolean; error?: string }> {
   if (!process.env.RESEND_API_KEY) return { ok: false, error: 'RESEND_API_KEY no configurada' };
   try {
+    // A quién va lo dice la hoja Configuracion, igual que el resto de los avisos. El
+    // `destino` explícito sigue ganando: es para mandarse una prueba a uno mismo sin
+    // tocar la configuración de todos.
+    const destinatarios = destino
+      ? [destino]
+      : destinatariosDe(CLAVE_INFORME_CIERRE, await readSheet<ConfigItem>('Configuracion').catch(() => []) as any);
+    if (!destinatarios.length) return { ok: false, error: 'sin destinatarios' };
     const d = await cargarDatosHistorico();
     const act = calcularMes(d, anio, mes);
     let mesPrev = mes - 1, anioPrev = anio;
@@ -244,7 +259,7 @@ export async function enviarInformeCierre(anio: number, mes: number, destino?: s
       headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         from: 'Xavia App <ventas@xavia.com.ar>',
-        to: [destino || 'administracion@xavia.com.ar'],
+        to: destinatarios,
         subject: `Cierre ${act.label} — Xavia`,
         html: construirHtmlCierre(act, ant),
         text: construirTextoCierre(act, ant),

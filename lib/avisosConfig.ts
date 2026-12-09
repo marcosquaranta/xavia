@@ -156,6 +156,12 @@ export const AVISOS: AvisoConfigurable[] = [
   // Marcos, las ventas las mira quien decide precios y clientes, y operaciones quien
   // está en la nave. Juntos, cada uno recibe dos tercios que no le tocan.
   {
+    clave: 'email_informe_cierre',
+    titulo: 'Informe del cierre (EERR) del mes',
+    descripcion: 'Al cerrar el mes. El estado de resultados contra el mes anterior, el peso de cada rubro sobre las ventas y el puente de caja. Es el informe que tiene la plata.',
+    porDefecto: ['administracion@xavia.com.ar'],
+  },
+  {
     clave: 'email_informe_ventas',
     titulo: 'Informe de ventas del mes',
     descripcion: 'Al cerrar el mes. Qué se vendió por cultivo, cuánto se facturó, los que más compraron y los clientes que vienen cayendo.',
