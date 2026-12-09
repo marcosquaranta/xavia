@@ -73,11 +73,32 @@ export function diasEntre(desde: string, hasta: string): number {
 // cambios del mismo producto el mismo día vale el último, desempatando por id_cambio; y
 // solo cuentan las subas reales, porque una baja o una corrección no son "el último
 // aumento".
+// ── Qué productos cuentan como "el aumento" ─────────────────────────────────────────
+//
+// Marcos lo pidió el 8-dic-2026: que el reporte mire solo rúcula y lechuga.
+//
+// El motivo está en el mail que lo disparó. Poly figuraba con "+40,5% hace 44 días" y en
+// verde, pero ese 40,5% era de la ALBAHACA: $1.850 → $2.600, un producto que lleva una vez
+// cada tanto y que mueve $15.000 por mes. La rúcula y la lechuga, que son el negocio, podían
+// llevar medio año sin tocarse y el cliente igual aparecía como recién aumentado.
+//
+// Un aumento de albahaca no es un aumento: es un ajuste de un producto lateral que tapa la
+// pregunta que el reporte existe para contestar. Así que la tanda se busca entre los
+// productos que cuentan, y los demás no corren el reloj.
+//
+// Va como parámetro y no como constante acá adentro porque esta función no tiene por qué
+// saber cuál es el negocio de Xavia hoy: lo decide quien la llama.
 export function ultimaTandaDeSuba(
   historial: CambioPrecio[],
   idControl: string,
+  // Qué productos miran el reloj. Vacío o sin pasar = todos, que es como se comportaba antes.
+  productosQueCuentan?: readonly string[] | null,
 ): { fecha: string; productos: ProductoDelAumento[] } | null {
-  const mias = (historial || []).filter((c) => String(c.id_control).trim() === String(idControl).trim());
+  const cuentan = productosQueCuentan?.length ? new Set(productosQueCuentan) : null;
+  const relevante = (c: CambioPrecio) => !cuentan || cuentan.has(String(c.producto || '').trim());
+  const mias = (historial || [])
+    .filter((c) => String(c.id_control).trim() === String(idControl).trim())
+    .filter(relevante);
 
   // La fecha de la última suba real.
   let fecha = '';
@@ -158,12 +179,14 @@ export function armarReporte(args: {
   volumenPorProducto: Map<string, VolumenPorProducto>;
   historial: CambioPrecio[];
   preciosHoy: Map<string, { producto: string; precio: number }[]>;
+  // Qué productos cuentan como aumento. Ver ultimaTandaDeSuba.
+  productosQueCuentan?: readonly string[] | null;
 }): FilaReportePrecios[] {
   const { hoy, volumen, volumenPorProducto, historial, preciosHoy } = args;
 
   const filas = volumen.map((v) => {
     const vol = volumenPorProducto.get(v.id_control) || new Map<string, number>();
-    const tanda = ultimaTandaDeSuba(historial, v.id_control);
+    const tanda = ultimaTandaDeSuba(historial, v.id_control, args.productosQueCuentan);
     const { pct } = tanda ? pctPonderado(tanda.productos, vol) : { pct: 0 };
     return {
       id_control: v.id_control,
@@ -187,6 +210,24 @@ export function armarReporte(args: {
   return filas.sort((a, b) =>
     (b.monto - a.monto)
     || ((b.ultimaSuba?.diasDesde ?? 99999) - (a.ultimaSuba?.diasDesde ?? 99999)));
+}
+
+// ── El semáforo ─────────────────────────────────────────────────────────────────────
+//
+// Verde, amarillo y rojo por días sin aumento. Los cortes van como parámetro por la misma
+// razón que el de `atrasados`: cuántos días son "muchos" depende de la inflación del
+// momento, y esa es una decisión de negocio, no una constante de una función.
+//
+// Sin registro es ROJO y no gris: puede ser un cliente nuevo, sí, pero también uno al que no
+// se le aumentó nunca, y desde acá las dos cosas se ven igual. Pintarlo de un color neutro
+// lo saca de la lista de los que hay que mirar, que es justo al revés de lo que conviene.
+export type Semaforo = 'verde' | 'amarillo' | 'rojo';
+
+export function semaforoDe(diasDesde: number | null, amarillo: number, rojo: number): Semaforo {
+  if (diasDesde === null) return 'rojo';
+  if (diasDesde >= rojo) return 'rojo';
+  if (diasDesde >= amarillo) return 'amarillo';
+  return 'verde';
 }
 
 // Los que hace mucho que no reciben un aumento, que es lo que se mira primero. El corte va

@@ -6,7 +6,7 @@ import { ARTICULOS, PROD_KEYS } from '@/lib/articulos';
 import { clientesPrecioVsVolumen } from '@/lib/estadisticasVentas';
 import { evolucionPrecioPromedio } from '@/lib/estadisticasVentas';
 import { HOJA_PRECIOS_HIST, CAMPOS_PRECIO, type CambioPrecio } from '@/lib/preciosHistorico';
-import { armarReporte, atrasados, pctPonderado, type FilaReportePrecios } from '@/lib/reportePrecios';
+import { armarReporte, atrasados, semaforoDe, type FilaReportePrecios, type Semaforo } from '@/lib/reportePrecios';
 import { destinatariosDe } from '@/lib/avisosConfig';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 
@@ -72,10 +72,47 @@ function proximoDia(dia: number): number {
 // no pidió aparece como chico y queda al final de una lista que se ordena justamente por
 // eso.
 const DIAS_VOLUMEN = 60;
-// A partir de cuántos días sin aumento un cliente se destaca arriba. No es una ley: es
-// dónde cortar la lista para que el mail empiece por algo y no por todo.
-const DIAS_ATRASO = 90;
+
+// ── El semáforo ─────────────────────────────────────────────────────────────────────
+//
+// Marcos los puso el 8-dic-2026: amarillo a los 30 días sin aumento, rojo a los 60. Antes el
+// único corte era 90 y servía solo para el aviso de arriba; el resto de la tabla era todo
+// del mismo color y había que leer "hace 44 días" renglón por renglón para saber a quién
+// mirar. Un color se lee sin leer.
+//
+// El aviso de arriba ahora usa el mismo corte que el rojo. Dos números distintos para la
+// misma pregunta —"¿este cliente está atrasado?"— hacían que el encabezado y la tabla
+// pudieran contradecirse, y el que compara las dos cosas no sabe a cuál creerle.
+const DIAS_AMARILLO = 30;
+const DIAS_ROJO = 60;
+
+// ── Qué cuenta como aumento ─────────────────────────────────────────────────────────
+//
+// Rúcula y lechuga, en todas sus formas. La albahaca y las ensaladas quedan afuera.
+//
+// El motivo salió del mail del 08/12: Poly figuraba con "+40,5% hace 44 días" y en verde,
+// pero ese 40,5% era de la ALBAHACA ($1.850 → $2.600), un producto que mueve $15.000 por
+// mes. La rúcula y la lechuga podían llevar medio año sin tocarse y el cliente igual
+// aparecía como recién aumentado. Un ajuste de un producto lateral tapaba la pregunta que
+// el reporte existe para contestar.
+const PRODUCTOS_QUE_CUENTAN = [
+  'rucula', 'bandeja_rucula', 'rucula_kg',
+  'lechuga_crespa', 'hoja_roble', 'lechuga_kg', 'lechuga_kg_crespa', 'lechuga_kg_roble',
+] as const;
+
 const URL_CLIENTES = 'https://xavia-self.vercel.app/admin/clientes-venta';
+// La ficha de UN cliente, abierta y con el scroll puesto. Marcos lo pidió el 8-dic-2026:
+// desde el mail decidís a quién aumentarle, y el botón de abajo te dejaba en una lista de
+// cuarenta fichas cerradas para buscarlo a mano. Ver app/admin/clientes-venta/page.tsx.
+const URL_FICHA = (id: string) => `${URL_CLIENTES}?cliente=${encodeURIComponent(id)}`;
+
+// Los colores del semáforo. Fondo clarito y un borde grueso a la izquierda: es lo que todos
+// los clientes de correo pintan igual. Nada de iconos ni de emojis, que Outlook rompe.
+const COLOR_SEMAFORO: Record<Semaforo, { borde: string; fondo: string; texto: string; que: string }> = {
+  verde: { borde: '#16a34a', fondo: '#ffffff', texto: '#166534', que: 'al día' },
+  amarillo: { borde: '#eab308', fondo: '#fffbeb', texto: '#92400e', que: `+${DIAS_AMARILLO} días` },
+  rojo: { borde: '#dc2626', fondo: '#fef2f2', texto: '#b91c1c', que: `+${DIAS_ROJO} días` },
+};
 
 const fmt$ = (n: number) => `$${Math.round(n).toLocaleString('es-AR')}`;
 const fmtDia = (f: string) => { const [y, m, d] = String(f || '').split('-'); return d ? `${d}/${m}/${y}` : ''; };
@@ -96,6 +133,11 @@ export async function GET(req: NextRequest) {
   // `ver=1` muestra qué saldría, sin mandar nada y sin anotar el mes. Es lo que permite
   // mirarlo cualquier día sin gastar la corrida del mes.
   const soloVer = url.searchParams.get('ver') === '1';
+  // `ver=1&html=1` devuelve el MAIL, renderizado, en vez del JSON. Es la unica forma de
+  // mirar como queda sin esperar al 5 o al 20 --y sin que el de verdad salga dos veces--.
+  // Lo arma el mismo codigo que manda Resend: una vista previa que se dibuja aparte seria
+  // una segunda version del mail, y la que se mira dejaria de ser la que llega.
+  const verHtml = soloVer && url.searchParams.get('html') === '1';
   // `forzar=si` lo manda aunque no sea 20 ni corresponda. Manual: el cron nunca lo pasa.
   const forzar = url.searchParams.get('forzar') === 'si';
 
@@ -175,14 +217,16 @@ export async function GET(req: NextRequest) {
       volumenPorProducto: volPorProducto,
       historial,
       preciosHoy,
+      // Solo rúcula y lechuga mueven el reloj: ver PRODUCTOS_QUE_CUENTAN.
+      productosQueCuentan: PRODUCTOS_QUE_CUENTAN,
     });
 
     // Los clientes con los que no se vendió nada en la ventana no entran: el reporte es para
     // decidir aumentos, y a quien no te compra no le estás cobrando ningún precio.
     const activos = filas.filter((f) => f.monto > 0);
-    const atrasadosL = atrasados(activos, DIAS_ATRASO);
+    const atrasadosL = atrasados(activos, DIAS_ROJO);
 
-    if (soloVer) {
+    if (soloVer && !verHtml) {
       return NextResponse.json({
         hoy, dia, periodo: periodo || '(hoy no toca)',
         // Lo primero que hay que mirar si el reporte llega más de una vez: si esto no es
@@ -193,8 +237,11 @@ export async function GET(req: NextRequest) {
         gracia_dias: DIAS_DE_GRACIA,
         clientes: activos.length,
         atrasados: atrasadosL.length,
+        semaforo: { amarillo: DIAS_AMARILLO, rojo: DIAS_ROJO },
+        productos_que_cuentan: PRODUCTOS_QUE_CUENTAN,
         filas: activos.map((f) => ({
           nombre: f.nombre, monto: f.monto,
+          color: semaforoDe(f.ultimaSuba?.diasDesde ?? null, DIAS_AMARILLO, DIAS_ROJO),
           ultimaSuba: f.ultimaSuba && {
             fecha: f.ultimaSuba.fecha, dias: f.ultimaSuba.diasDesde,
             pct: f.ultimaSuba.pctPromedio, impacto: f.ultimaSuba.impactoMensual,
@@ -204,33 +251,36 @@ export async function GET(req: NextRequest) {
     }
 
     if (!activos.length) return NextResponse.json({ ok: true, enviado: false, hoy, motivo: 'no hay clientes con ventas en la ventana' });
-    if (!process.env.RESEND_API_KEY) return NextResponse.json({ ok: false, error: 'RESEND_API_KEY no configurada' }, { status: 500 });
 
     const destinatarios = destinatariosDe(CLAVE_CONFIG, config);
-    if (!destinatarios.length) return NextResponse.json({ ok: false, error: `${CLAVE_CONFIG} no tiene ningún mail válido` }, { status: 500 });
 
     const impactoTotal = activos.reduce((a, f) => a + (f.ultimaSuba?.impactoMensual || 0), 0);
     const sinRegistro = activos.filter((f) => !f.ultimaSuba).length;
+    const cuantos = (c: Semaforo) =>
+      activos.filter((f) => semaforoDe(f.ultimaSuba?.diasDesde ?? null, DIAS_AMARILLO, DIAS_ROJO) === c).length;
+    const enAmarillo = cuantos('amarillo');
 
     const filaHtml = (f: FilaReportePrecios) => {
       const s = f.ultimaSuba;
-      const viejo = !s || s.diasDesde >= DIAS_ATRASO;
+      const color = COLOR_SEMAFORO[semaforoDe(s?.diasDesde ?? null, DIAS_AMARILLO, DIAS_ROJO)];
       const detalle = s
         ? s.productos.map((p) => `${label(p.producto)} ${fmt$(p.anterior)}→${fmt$(p.nuevo)} (${p.variacionPct > 0 ? '+' : ''}${p.variacionPct}%)`).join(' · ')
         : '';
+      const celda = `padding:8px 10px;border-bottom:1px solid #f0f0f0;vertical-align:top;background:${color.fondo}`;
       return `<tr>
-        <td style="padding:8px 10px;border-bottom:1px solid #f0f0f0;vertical-align:top">
-          <strong>${f.nombre}</strong><br>
-          <span style="color:#9ca3af;font-size:11.5px">${fmt$(f.monto)} en ${DIAS_VOLUMEN} días</span>
+        <td style="${celda};border-left:4px solid ${color.borde}">
+          <a href="${URL_FICHA(f.id_control)}" style="color:#111;text-decoration:none"><strong>${f.nombre}</strong></a><br>
+          <span style="color:#9ca3af;font-size:11.5px">${fmt$(f.monto)} en ${DIAS_VOLUMEN} días</span><br>
+          <a href="${URL_FICHA(f.id_control)}" style="color:#1d4ed8;text-decoration:none;font-size:11px;font-weight:700">Editar precios &rarr;</a>
         </td>
-        <td style="padding:8px 10px;border-bottom:1px solid #f0f0f0;vertical-align:top;white-space:nowrap;color:${viejo ? '#b91c1c' : '#374151'};font-weight:${viejo ? 800 : 600}">
+        <td style="${celda};white-space:nowrap;color:${color.texto};font-weight:800">
           ${s ? `${fmtDia(s.fecha)}<br><span style="font-weight:400;font-size:11.5px">hace ${s.diasDesde} días</span>` : 'sin registro'}
         </td>
-        <td style="padding:8px 10px;border-bottom:1px solid #f0f0f0;vertical-align:top;text-align:right;white-space:nowrap">
+        <td style="${celda};text-align:right;white-space:nowrap">
           ${s ? `<strong style="color:#166534">${s.pctPromedio > 0 ? '+' : ''}${s.pctPromedio}%</strong><br>
                  <span style="font-size:11.5px;color:#6b7280">${s.impactoMensual > 0 ? `+${fmt$(s.impactoMensual)}/mes` : ''}</span>` : '—'}
         </td>
-        <td style="padding:8px 10px;border-bottom:1px solid #f0f0f0;vertical-align:top;font-size:11.5px;color:#6b7280">
+        <td style="${celda};font-size:11.5px;color:#6b7280">
           ${detalle || '—'}
         </td>
       </tr>`;
@@ -298,19 +348,25 @@ export async function GET(req: NextRequest) {
     const html = `
       <div style="font-family:system-ui,Arial,sans-serif;color:#111;max-width:760px">
         <h2 style="margin:0 0 4px">Precios por cliente — ${fmtDia(hoy)}</h2>
-        <p style="margin:0 0 16px;color:#6b7280;font-size:13px">
+        <p style="margin:0 0 12px;color:#6b7280;font-size:13px">
           ${activos.length} clientes con ventas en los últimos ${DIAS_VOLUMEN} días, <strong>del que más compra al que menos</strong>.
-          El porcentaje es el del último aumento, ponderado por lo que cada uno lleva de cada producto —no el promedio
-          simple, que le daría el mismo peso a la albahaca de una vez al mes que a la rúcula de todos los días—.
+          Cuenta el último aumento <strong>de rúcula o lechuga</strong>: un ajuste de albahaca no corre el reloj, porque no
+          es el negocio. El porcentaje va ponderado por lo que cada uno lleva de cada producto.
+        </p>
+
+        <p style="margin:0 0 16px;font-size:12.5px;color:#374151">
+          <span style="border-left:4px solid #16a34a;padding-left:6px">Al día</span>
+          &nbsp;&nbsp;<span style="border-left:4px solid #eab308;padding-left:6px">${DIAS_AMARILLO}+ días sin aumento (${enAmarillo})</span>
+          &nbsp;&nbsp;<span style="border-left:4px solid #dc2626;padding-left:6px">${DIAS_ROJO}+ días o sin registro (${atrasadosL.length})</span>
         </p>
 
         ${atrasadosL.length ? `
         <div style="margin:0 0 18px;padding:11px 13px;background:#fef2f2;border:1px solid #fecaca;border-radius:7px">
           <p style="margin:0 0 4px;font-size:13.5px;font-weight:800;color:#b91c1c">
-            ${atrasadosL.length} ${atrasadosL.length === 1 ? 'cliente lleva' : 'clientes llevan'} más de ${DIAS_ATRASO} días sin aumento
+            ${atrasadosL.length} ${atrasadosL.length === 1 ? 'cliente lleva' : 'clientes llevan'} más de ${DIAS_ROJO} días sin aumentar rúcula ni lechuga
           </p>
           <p style="margin:0;font-size:12.5px;color:#7f1d1d">
-            ${atrasadosL.slice(0, 8).map((f) => `${f.nombre} (${f.ultimaSuba ? `${f.ultimaSuba.diasDesde} d` : 'sin registro'})`).join(' · ')}${atrasadosL.length > 8 ? ` y ${atrasadosL.length - 8} más` : ''}
+            ${atrasadosL.slice(0, 8).map((f) => `<a href="${URL_FICHA(f.id_control)}" style="color:#7f1d1d">${f.nombre}</a> (${f.ultimaSuba ? `${f.ultimaSuba.diasDesde} d` : 'sin registro'})`).join(' · ')}${atrasadosL.length > 8 ? ` y ${atrasadosL.length - 8} más` : ''}
           </p>
         </div>` : ''}
 
@@ -357,6 +413,8 @@ export async function GET(req: NextRequest) {
           <strong>El $/mes es una estimación.</strong> Es la diferencia de precio aplicada al volumen de los últimos
           ${DIAS_VOLUMEN} días, que no es necesariamente el que el cliente tenía cuando se le aumentó.
           Sumado da ${fmt$(impactoTotal)} por mes.
+          <br>El reloj lo mueven solo la rúcula y la lechuga, en todas sus formas. La albahaca y las ensaladas no:
+          un cliente al que se le ajustó la albahaca sigue contando los días desde su último aumento de verdad.
           ${sinRegistro ? `<br>${sinRegistro} ${sinRegistro === 1 ? 'cliente figura' : 'clientes figuran'} "sin registro": puede ser un cliente nuevo o uno al que nunca se le aumentó — desde acá se ven igual, porque el historial de precios empezó a llenarse en algún momento y lo anterior no quedó asentado.` : ''}
         </p>
 
@@ -367,6 +425,15 @@ export async function GET(req: NextRequest) {
         </p>
       </div>`;
 
+    // La vista previa sale ACA: con el mail ya armado y antes de mandarlo. Y no mira si
+    // Resend esta configurado, porque para mirar un mail no hace falta poder mandarlo.
+    if (verHtml) {
+      return new NextResponse(html, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+    }
+
+    if (!process.env.RESEND_API_KEY) return NextResponse.json({ ok: false, error: 'RESEND_API_KEY no configurada' }, { status: 500 });
+    if (!destinatarios.length) return NextResponse.json({ ok: false, error: `${CLAVE_CONFIG} no tiene ningún mail válido` }, { status: 500 });
+
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
@@ -374,8 +441,8 @@ export async function GET(req: NextRequest) {
         from: 'Xavia App <ventas@xavia.com.ar>',
         to: destinatarios,
         subject: atrasadosL.length
-          ? `Precios por cliente — ${atrasadosL.length} sin aumento hace más de ${DIAS_ATRASO} días`
-          : `Precios por cliente — ${activos.length} clientes`,
+          ? `Precios por cliente — ${atrasadosL.length} en rojo, ${enAmarillo} en amarillo`
+          : `Precios por cliente — ${activos.length} clientes, ninguno en rojo`,
         html,
       }),
     });

@@ -1,7 +1,7 @@
 'use client';
 import { PCT_RETENCION_GANANCIAS } from '@/lib/retenciones';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { clientesDuplicados } from '@/lib/clientesDuplicados';
 import { useRouter } from 'next/navigation';
 import type { ClienteVenta, PrecioVenta } from '@/lib/types';
@@ -181,8 +181,16 @@ function PreciosSucursal({ idControl, nombreCliente, sucursalObs, precioActual, 
   );
 }
 
-function ClienteRow({ c, precios, cambios, onSaved, todos = [], extrasUnidad = [], extrasKg = [] }: { c: ClienteVenta; precios: PrecioVenta[]; cambios: Record<string, CambioPrecioUI>; onSaved: () => void; todos?: ClienteVenta[]; extrasUnidad?: EtiquetaArticulo[]; extrasKg?: EtiquetaArticulo[] }) {
-  const [open, setOpen] = useState(false);
+function ClienteRow({ c, precios, cambios, onSaved, todos = [], extrasUnidad = [], extrasKg = [], destacada = false }: { c: ClienteVenta; precios: PrecioVenta[]; cambios: Record<string, CambioPrecioUI>; onSaved: () => void; todos?: ClienteVenta[]; extrasUnidad?: EtiquetaArticulo[]; extrasKg?: EtiquetaArticulo[]; destacada?: boolean }) {
+  // Abierta de entrada cuando se llego por `?cliente=`. Ver el comentario de page.tsx.
+  const [open, setOpen] = useState(destacada);
+  // Y traida a la vista: con cuarenta fichas, abrir una que quedo fuera de pantalla se ve
+  // igual que no haber hecho nada.
+  const fila = useRef<HTMLTableRowElement | null>(null);
+  useEffect(() => {
+    if (!destacada || !fila.current) return;
+    fila.current.scrollIntoView({ block: 'center' });
+  }, [destacada]);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string|null>(null);
   const [fields, setFields] = useState({
@@ -366,7 +374,14 @@ Esto NO se puede deshacer. ¿Confirmás?`;
 
   return (
     <>
-      <tr style={{ opacity: c.activo === 'NO' ? 0.5 : 1, cursor: 'pointer' }} onClick={() => setOpen(o => !o)}>
+      <tr ref={fila} onClick={() => setOpen(o => !o)}
+        style={{
+          opacity: c.activo === 'NO' ? 0.5 : 1, cursor: 'pointer',
+          // El resaltado de la que se vino a ver. Sin esto, con la ficha abierta en medio de
+          // la lista no se distingue de cualquier otra que alguien dejo abierta antes.
+          background: destacada ? '#fffbeb' : undefined,
+          boxShadow: destacada ? 'inset 3px 0 0 #eab308' : undefined,
+        }}>
         <td style={{ textAlign: 'center', fontFamily: 'monospace', color: '#6b7280', fontSize: '11px' }}>{c.id_control}</td>
         <td style={{ fontWeight: 500 }}>{c.nombre_xubio}</td>
         <td style={{ color: '#6b7280', fontSize: '12px' }}>{c.alias || c.nombre_display}</td>
@@ -620,7 +635,7 @@ Esto NO se puede deshacer. ¿Confirmás?`;
   );
 }
 
-export default function ClientesVentaManager({ clientes, precios, cambios, extrasUnidad = [], extrasKg = [] }: Props) {
+export default function ClientesVentaManager({ clientes, precios, cambios, extrasUnidad = [], extrasKg = [], abrirId = '' }: Props & { abrirId?: string }) {
   const router = useRouter();
   const [mostrarForm, setMostrarForm] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -819,11 +834,11 @@ export default function ClientesVentaManager({ clientes, precios, cambios, extra
             </tr>
           </thead>
           <tbody>
-            {activos.map(c => <ClienteRow key={c.id_control} c={c} precios={precios} cambios={cambios} onSaved={() => router.refresh()} todos={clientes} extrasUnidad={extrasUnidad} extrasKg={extrasKg} />)}
+            {activos.map(c => <ClienteRow key={c.id_control} c={c} precios={precios} cambios={cambios} onSaved={() => router.refresh()} todos={clientes} extrasUnidad={extrasUnidad} extrasKg={extrasKg} destacada={!!abrirId && String(c.id_control) === abrirId} />)}
             {inactivos.length > 0 && (
               <>
                 <tr><td colSpan={8} style={{ padding: '8px 6px 4px', fontSize: '11px', color: '#9ca3af', fontWeight: 600, textTransform: 'uppercase' }}>Inactivos</td></tr>
-                {inactivos.map(c => <ClienteRow key={c.id_control} c={c} precios={precios} cambios={cambios} onSaved={() => router.refresh()} todos={clientes} extrasUnidad={extrasUnidad} extrasKg={extrasKg} />)}
+                {inactivos.map(c => <ClienteRow key={c.id_control} c={c} precios={precios} cambios={cambios} onSaved={() => router.refresh()} todos={clientes} extrasUnidad={extrasUnidad} extrasKg={extrasKg} destacada={!!abrirId && String(c.id_control) === abrirId} />)}
               </>
             )}
           </tbody>

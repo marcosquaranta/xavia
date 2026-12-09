@@ -10,7 +10,16 @@ import { leerArticulosExtra } from '@/lib/articulosVenta';
 
 export const dynamic = 'force-dynamic';
 
-export default async function ClientesVentaPage() {
+// ── Entrar directo a la ficha de un cliente ─────────────────────────────────────────
+//
+// `?cliente=<id_control>` abre esa ficha y la deja a la vista. Lo usa el mail quincenal de
+// precios: desde ahi se decide a quien aumentarle, y hasta ahora el boton dejaba en una
+// lista de cuarenta fichas cerradas para buscar el cliente a mano. Marcos lo pidio el
+// 8-dic-2026: "dame un link para editar directamente la ficha de cada uno".
+//
+// Un id que no existe no es un error: la pantalla abre normal, como si no se hubiera pasado
+// nada. Un cliente dado de baja despues de que salio el mail no tiene por que romper el link.
+export default async function ClientesVentaPage({ searchParams }: { searchParams?: { cliente?: string } }) {
   const user = await getCurrentUser();
   if (!user) redirect('/login');
   if (user.rol !== 'admin') redirect('/panel');
@@ -37,7 +46,8 @@ export default async function ClientesVentaPage() {
       <div className="container">
         <h1 className="page-title">Clientes de ventas</h1>
         <p className="page-subtitle">Facturación y precios por cliente</p>
-        <ClientesVentaManager clientes={clientes} precios={precios} cambios={cambios}
+        <ClientesVentaManager abrirId={String(searchParams?.cliente || '').trim()}
+          clientes={clientes} precios={precios} cambios={cambios}
           extrasUnidad={extrasUnidad} extrasKg={extrasKg} />
       </div>
     </>
