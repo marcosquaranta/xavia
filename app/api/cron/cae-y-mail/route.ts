@@ -14,26 +14,27 @@ import { leerNotas, HOJA_NOTAS } from '@/lib/notaCredito';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
-// ══ Las 8 de la mañana: sacar el CAE y mandarle la factura al cliente ════════════════
+// ══ Las 3 de la tarde: sacar el CAE y mandarle la factura al cliente ════════════════
 //
-// Corre a las 15 UTC, que son las 12 del mediodía de Argentina todo el año (acá no hay
-// horario de verano). Se movió de las 8:15 al mediodía el 4-dic-2026, a pedido de Marcos:
-// "mejor mandámelo a las 12 cuando terminás de mandar todas las facturas del día".
+// Corre a las 18 UTC, que son las 15 de Argentina todo el año (acá no hay horario de
+// verano). Pasó por las 8:15, por el mediodía y ahora por las 15, y el motivo del último
+// movimiento es el que importa:
 //
-// Tiene sentido: a las 8:15 el día recién empezaba. Al mediodía ya salieron las diferidas
-// de las 8 y las que fue facturando el reparto durante la mañana, así que el barrido
-// encuentra todo junto y el aviso es uno solo en vez de la foto de un rato.
+// El cierre de entregas de las 14 (api/cron/cierre-entregas) factura todo lo que el
+// reparto no confirmó. Corriendo al mediodía, este barrido pasaba DOS HORAS ANTES de esa
+// tanda, así que esos comprobantes recién se autorizaban y se mandaban al día siguiente —
+// y el mail del día los informaba con 24 horas de atraso. Marcos lo vio el 9-dic-2026 con
+// un comprobante de Mamina: "entiendo que se factura a las 14, quizás este mail debería
+// salir después de esa hora".
 //
-// Lo que cuesta: una falla en la pasada de las 8 ahora se reintenta al mediodía y no a los
-// quince minutos. No queda a ciegas igual — facturar-diferidos manda su propio aviso a las
-// 8 diciendo qué salió y qué no.
+// Lo que cuesta: un cliente que se factura a la mañana (los diferidos de las 8) ahora
+// recibe su PDF a las 15 y no al mediodía. La factura se EMITE igual a la mañana —el
+// número y la fecha son los de las 8— y eso es lo que pedían los que piden factura
+// temprano. Lo que se mueve es cuándo les llega el mail.
 //
-// Lo que NO alcanza a ver: lo que emite el cierre de las 14. Si algo de esa tanda queda sin
-// CAE, lo arregla y lo informa la corrida del día siguiente.
-//
-// Y arrastró a `cae-pendientes`, que ahora corre a las 12:30. Ese aviso dice qué sigue sin
-// CAE, así que tiene que correr DESPUÉS de esto: desde las 9 habría avisado todas las
-// mañanas de comprobantes que este barrido iba a destrabar tres horas más tarde.
+// Y arrastró a `cae-pendientes`, que corre media hora después (15:30). Ese aviso dice qué
+// sigue sin CAE, así que tiene que correr DESPUÉS de esto o avisaría de comprobantes que
+// este barrido está por destrabar.
 //
 // Lo que NO es: la forma de diferir un comprobante. Eso se intentó —emitir sin CAE y
 // autorizarlo acá a la mañana— y no se puede: Xubio asigna el número al crear el

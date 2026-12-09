@@ -52,35 +52,41 @@ export default function ProductividadTabla({ meses, compacto = false }: { meses:
 
   return (
     <div>
-      {/* El número de hoy, con contra qué se compara. */}
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', flexWrap: 'wrap', marginBottom: '4px' }}>
-        <strong style={{ fontSize: compacto ? '26px' : '30px', color: '#111827', lineHeight: 1 }}>
-          {fmtR(ultimo.plantasPorHora)}
-        </strong>
-        <span style={{ fontSize: '11.5px', color: '#9ca3af' }}>
-          plantas movidas / hora · {ultimo.label}
-        </span>
-        {previo && ultimo.plantasPorHora !== null && previo.plantasPorHora !== null && (
-          <span style={{ fontSize: '11.5px', fontWeight: 800, background: '#f3f4f6', padding: '2px 7px', borderRadius: '999px' }}>
-            <Var anterior={previo.plantasPorHora} actual={ultimo.plantasPorHora} /> <span style={{ color: '#6b7280', fontWeight: 600 }}>vs {previo.label}</span>
-          </span>
-        )}
-      </div>
-
-      {/* La línea que hace comparable la tabla. Va arriba y no en una nota al pie: es la
-          diferencia entre leer bien el número y leerlo mal. */}
-      <p style={{ margin: '0 0 9px', fontSize: '11px', color: '#1e40af', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '6px', padding: '6px 9px', lineHeight: 1.5 }}>
-        Los tres meses van <strong>hasta el día {ultimo.diaCorte}</strong>, para que se puedan comparar. Comparar un mes a
-        medias contra uno entero es lo que hacía bajar el indicador todos los días 1.
-      </p>
-
-      {parciales.length > 0 && (
-        <p style={{ margin: '0 0 9px', fontSize: '11px', color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '6px', padding: '6px 9px', lineHeight: 1.5 }}>
-          <strong>Faltan fichajes.</strong> {parciales.map((m) => `${m.label}: ${m.diasConDatos} de ${m.diasDelRango} días`).join(' · ')}.
-          El número sale solo con los días que tienen horas cargadas —la cosecha y el trasplante se recortan a esos
-          mismos días—, así que es correcto sobre menos días, no sobre el mes.
+      {/* ── El indicador, y que se note cuál es ──────────────────────────────────────
+          Pedido de Marcos (9-dic-2026): "estaría bueno destacar más el plantas movidas por
+          hora". Abajo hay siete filas de números y todas se parecían; la que se sigue mes a
+          mes es esta, y tenía el mismo peso visual que "horas-hombre". Acá va sola, con el
+          nombre escrito y el mes al lado, y la tabla de abajo pasa a ser el desglose. */}
+      <div style={{
+        background: '#f8fafc', border: '1px solid #e2e8f0', borderLeft: '4px solid #1d4ed8',
+        borderRadius: '10px', padding: compacto ? '10px 12px' : '13px 15px', marginBottom: '10px',
+      }}>
+        <p style={{ margin: '0 0 2px', fontSize: '11px', fontWeight: 700, color: '#1d4ed8', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+          Plantas movidas por hora
         </p>
-      )}
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px', flexWrap: 'wrap' }}>
+          <strong style={{ fontSize: compacto ? '34px' : '42px', color: '#111827', lineHeight: 1 }}>
+            {fmtR(ultimo.plantasPorHora)}
+          </strong>
+          <span style={{ fontSize: '13px', color: '#6b7280', fontWeight: 600 }}>{ultimo.label}</span>
+          {previo && ultimo.plantasPorHora !== null && previo.plantasPorHora !== null && (
+            <span style={{ fontSize: '12.5px', fontWeight: 800, background: 'white', border: '1px solid #e5e7eb', padding: '3px 9px', borderRadius: '999px' }}>
+              <Var anterior={previo.plantasPorHora} actual={ultimo.plantasPorHora} /> <span style={{ color: '#6b7280', fontWeight: 600 }}>vs {previo.label}</span>
+            </span>
+          )}
+        </div>
+        <p style={{ margin: '6px 0 0', fontSize: '11.5px', color: '#6b7280', lineHeight: 1.5 }}>
+          Cosechadas más trasplantadas, contra cada hora fichada. Los {meses.length} meses van hasta el día{' '}
+          <strong style={{ color: '#374151' }}>{ultimo.diaCorte}</strong>, para que se puedan comparar.
+          {/* Los días sin fichaje ya no van en un cartel amarillo (lo sacó Marcos el
+              9-dic-2026): asustaba más que el dato que daba. Pero no se puede borrar del
+              todo —el ratio sale sobre menos días que el mes— así que queda dicho acá, en
+              una línea, y explicado entero en "Qué cuenta cada número". */}
+          {parciales.length > 0 && (
+            <> Calculado sobre los días con fichaje cargado: {parciales.map((m) => `${m.label} ${m.diasConDatos}/${m.diasDelRango}`).join(' · ')}.</>
+          )}
+        </p>
+      </div>
 
       <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: compacto ? '11.5px' : '12.5px' }}>
         <thead>
@@ -123,10 +129,10 @@ export default function ProductividadTabla({ meses, compacto = false }: { meses:
               {(() => { const v = variacion(previo?.horas ?? null, ultimo.horas); return v === null ? <span style={{ color: '#d1d5db' }}>—</span> : <span style={{ color: '#6b7280', fontWeight: 700 }}>{v > 0 ? '+' : ''}{v}%</span>; })()}
             </td>
           </tr>
-          <tr style={{ background: '#f9fafb' }}>
-            <td style={{ ...td, textAlign: 'left', fontWeight: 800, color: '#111827', borderBottom: 'none' }}>Plantas movidas / hora</td>
+          <tr style={{ background: '#eff6ff' }}>
+            <td style={{ ...td, textAlign: 'left', fontWeight: 800, color: '#1e3a8a', borderBottom: 'none' }}>Plantas movidas / hora</td>
             {meses.map((m) => (
-              <td key={m.mes} style={{ ...td, borderBottom: 'none', fontWeight: m.mes === ultimo.mes ? 800 : 600, fontSize: m.mes === ultimo.mes ? '13.5px' : undefined }}>
+              <td key={m.mes} style={{ ...td, borderBottom: 'none', color: '#1e3a8a', fontWeight: m.mes === ultimo.mes ? 800 : 600, fontSize: m.mes === ultimo.mes ? '15px' : undefined }}>
                 {fmtR(m.plantasPorHora)}
               </td>
             ))}
@@ -157,6 +163,7 @@ export default function ProductividadTabla({ meses, compacto = false }: { meses:
           <li><strong>Trasplantadas</strong>: las plantas que se movieron de fase. Es trabajo que antes no contaba y hacía ver flojo a un mes de mucho trasplante.</li>
           <li><strong>Plantas movidas</strong>: cosechadas + trasplantadas, contadas igual. Que una trasplantada cueste lo mismo que una cosechada es una decisión, no un hecho — por eso están los dos ratios por separado: si el número se mueve, dicen por cuál de los dos lados se movió.</li>
           <li><strong>Horas</strong>: todas las fichadas, de producción y de administración. Solo entran los días con fichaje cargado, y la cosecha y el trasplante se recortan a esos mismos días.</li>
+          <li><strong>Días con fichaje</strong>: {meses.map((m) => `${m.label}: ${m.diasConDatos} de ${m.diasDelRango}`).join(' · ')}. Cuando faltan días, el número igual es correcto: sale sobre los días que sí tienen horas, no sobre el mes entero.</li>
         </ul>
       )}
     </div>

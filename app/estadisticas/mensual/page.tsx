@@ -9,7 +9,7 @@ import { calcularDiasPorFase } from '@/lib/lotes';
 import { calcularCapacidadProductiva, resumenCiclosPorCultivoYNave } from '@/lib/capacidadProductiva';
 import { calcularCamara, diferenciaAjustesMes } from '@/lib/camara';
 import { calcularDriversMes, calcularUsoTeorico } from '@/lib/usoTeorico';
-import { ocupacionPromedioPorNave, type OcupacionHistorialRow } from '@/lib/ocupacion';
+import { type OcupacionHistorialRow } from '@/lib/ocupacion';
 import { productividadDeMes, productividadPlantasDeMes } from '@/lib/productividad';
 import { ocupacionMensualPorCultivo, eficienciaSiembraCosechaPorMes, plantasPerdidasPorSubocupacion } from '@/lib/kpisOperativos';
 import { cicloMesPromedio } from '@/lib/estadisticas';
@@ -26,7 +26,8 @@ import GraficoValorComercial from '@/app/ventas/GraficoValorComercial';
 import { ultimaSubaPorClienteRecord } from '@/lib/preciosHistoricoServer';
 import CopiarInformeBoton from './CopiarInformeBoton';
 import { descartePorFaseMes } from '@/lib/descarte';
-import { PROD_KEYS } from '@/lib/articulos';
+import { PROD_KEYS } from '@/lib/articulos';
+
 // En rúcula un paquete son 3 posiciones/plantas; en lechuga y albahaca, una.
 import { POSPAQ } from '@/lib/planificacion';
 import { leerPasosManuales, mesDelInforme, type PasoManual } from '@/lib/cierreManual';
@@ -54,8 +55,8 @@ function buckets30(hasta: Date) {
   const labels = Array.from({ length: nBuckets }, (_, i) => { const d = new Date(start); d.setDate(d.getDate() + i); return `${d.getDate()}/${d.getMonth() + 1}`; });
   return { nBuckets, labels, hoyIdx: nBuckets - 1, bucketDe };
 }
-function buckets180(hasta: Date) {
-  const nBuckets = 6; // ~180 días en meses
+function buckets180(hasta: Date, meses = 6) {
+  const nBuckets = meses;
   const inicioMes0 = hasta.getMonth() - (nBuckets - 1);
   const startYear = hasta.getFullYear() + Math.floor(inicioMes0 / 12);
   const startMonth = ((inicioMes0 % 12) + 12) % 12;
@@ -196,6 +197,55 @@ function tendenciaSeries(series: { nombre: string; puntos: [number, number][] }[
   return partes.join(' \u00b7 ');
 }
 
+// ── Ciclo por nave, en barras ───────────────────────────────────────────────────────
+//
+// La misma información que la tabla de abajo, pero lo único que se decide con ella —si una
+// nave tarda más que la otra con el mismo cultivo— se ve sin leer ninguna celda. La tabla
+// queda, plegada: el día que alguien discute un número, ahí están el peso, las plantas por
+// paquete y cuántas cosechas entraron en el promedio.
+function BarrasCiclo({ resumen }: { resumen: any[] }) {
+  const conDatos = resumen.filter((rc) => rc.porNave.some((n: any) => n.f2 > 0));
+  if (!conDatos.length) return <p style={{ color: '#9ca3af', fontSize: '13px', textAlign: 'center', padding: '20px' }}>Sin cosechas registradas.</p>;
+  // Una escala común para todos: dos barras de 30 y 45 días tienen que verse distintas de
+  // verdad, y con una escala por cultivo las dos llenarían la fila.
+  const tope = Math.max(...conDatos.flatMap((rc) => rc.porNave.map((n: any) => Number(n.f2) || 0)), 1);
+  const COLOR_NAVE: Record<number, string> = { 1: '#881337', 2: '#7c3aed' };
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+      {conDatos.map((rc) => {
+        const n1 = rc.porNave.find((x: any) => x.nave === 1);
+        const n2 = rc.porNave.find((x: any) => x.nave === 2);
+        const dif = n1 && n2 && n1.f2 > 0 && n2.f2 > 0 ? n1.f2 - n2.f2 : null;
+        return (
+          <div key={rc.cultivo}>
+            <p style={{ margin: '0 0 7px', fontSize: '13.5px', fontWeight: 800, color: rc.cultivo === 'Lechuga' ? '#4d7c0f' : '#166534' }}>
+              {rc.cultivo === 'Lechuga' ? '🥬' : '🌿'} {rc.cultivo}
+              <span style={{ fontWeight: 500, color: '#9ca3af', fontSize: '12px' }}> · días de fase 2</span>
+            </p>
+            {rc.porNave.filter((n: any) => n.f2 > 0).map((n: any) => (
+              <div key={n.nave} style={{ display: 'flex', alignItems: 'center', gap: '9px', marginBottom: '6px' }}>
+                <span style={{ flex: 'none', width: '30px', fontSize: '12px', fontWeight: 800, color: 'white', background: COLOR_NAVE[n.nave] || '#6b7280', borderRadius: '5px', padding: '2px 0', textAlign: 'center' }}>N{n.nave}</span>
+                <div style={{ flex: 1, background: '#f3f4f6', borderRadius: '5px', height: '26px', position: 'relative', overflow: 'hidden' }}>
+                  <div style={{ width: `${Math.round((n.f2 / tope) * 100)}%`, height: '100%', background: COLOR_NAVE[n.nave] || '#6b7280', opacity: 0.88, borderRadius: '5px' }} />
+                </div>
+                <span style={{ flex: 'none', width: '52px', textAlign: 'right', fontSize: '15px', fontWeight: 800, color: '#111827', fontVariantNumeric: 'tabular-nums' }}>{n.f2}d</span>
+                <span style={{ flex: 'none', width: '58px', textAlign: 'right', fontSize: '11px', color: '#9ca3af' }}>{n.n} cos.</span>
+              </div>
+            ))}
+            {dif !== null && (
+              <p style={{ margin: '3px 0 0', fontSize: '12px', color: Math.abs(dif) >= 2 ? '#b91c1c' : '#6b7280', fontWeight: Math.abs(dif) >= 2 ? 700 : 500 }}>
+                {Math.abs(dif) < 2
+                  ? 'Las dos naves van parejas: no hay nada que perseguir acá.'
+                  : `La nave ${dif > 0 ? 1 : 2} tarda ${Math.abs(dif)} días más. Con el mismo cultivo, eso es físico: luz, temperatura o solución.`}
+              </p>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 const cardStyle: React.CSSProperties = { background: 'white', border: '1px solid #e5e7eb', borderRadius: '10px', padding: '16px', marginBottom: '14px' };
 const tituloSeccion: React.CSSProperties = { fontSize: '16px', fontWeight: 800, margin: '28px 0 12px', color: '#111827', borderBottom: '2px solid #e5e7eb', paddingBottom: '6px' };
 const fmt = (n: number) => Math.round(n).toLocaleString('es-AR');
@@ -299,6 +349,10 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
   });
 
   const b180 = buckets180(refDate);
+  // El ciclo va a 4 meses y no a 6. Pedido de Marcos (9-dic-2026). Con seis puntos en una
+  // tarjeta de 380px los meses se amontonan y lo viejo pesa igual que lo reciente, que es
+  // lo único sobre lo que se puede hacer algo.
+  const b4m = buckets180(refDate, 4);
 
   // ── 1. VENTAS ──
   const evolArticulo = evolucionVentaPorArticulo(ventasRep, 12, historicas, undefined, lotes);
@@ -324,9 +378,14 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
   // El saldo se lee siempre a hoy, no al cierre del mes: un cajón que sigue afuera sigue
   // afuera, y mostrarlo "como estaba el 30 de noviembre" sería decir que falta algo que a
   // lo mejor ya volvió.
+  // Primero los días sin devolver y después la cantidad (pedido de Marcos, 9-dic-2026).
+  // Ordenado por cantidad, arriba quedaba el cliente que tiene cuarenta cajones porque
+  // mueve cuarenta por semana, y el que tiene ocho hace dos meses —que es el que se
+  // pierde— caía al fondo de la lista. El que nunca movió un cajón (diasSinMovimiento
+  // null) va al final: no es antigüedad, es falta de dato.
   const saldosCajones = saldoPorCliente(cajonesMovs, clientes, hoy)
     .filter((s) => s.saldo > 0)
-    .sort((a, b) => b.saldo - a.saldo);
+    .sort((a, b) => (b.diasSinMovimiento ?? -1) - (a.diasSinMovimiento ?? -1) || b.saldo - a.saldo);
   const cajonesEnLaCalle = saldosCajones.reduce((a, s) => a + s.saldo, 0);
   // Los que hace más de dos semanas que no mueven un cajón: el que entrega y devuelve
   // todas las semanas tiene saldo porque está trabajando, y no es el mismo problema.
@@ -340,8 +399,22 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
   // cosas distintas. Más de DIAS_DESCARTE días ya no entra: a los 20 días sin pedir no es
   // un cliente que se atrasó, es un cliente que se fue, y mezclarlos hace que la lista
   // crezca sola hasta que nadie la mira.
-  const sinPedir: ClienteSinPedir[] = clientesSinPedir(ventasRep, clientes, hoy.toISOString().slice(0, 10))
-    .sort((a, b) => b.unidadesUltimas8Semanas - a.unidadesUltimas8Semanas);
+  // ── `ventas` y no `ventasRep`: acá estaba el error ────────────────────────────────
+  //
+  // Marcos, 9-dic-2026: "La Gallega pidió la semana pasada y figura con 10 días". Tenía
+  // razón y no era el cálculo: era que esta lista se alimentaba de las ventas RECORTADAS
+  // al mes del informe. Mirando noviembre, la última venta que la app podía ver de
+  // cualquier cliente era el 30 de noviembre, así que a todos les contaba los días desde
+  // entonces aunque hubieran pedido ayer.
+  //
+  // El recorte está bien para todo lo demás —el informe de un mes no se asoma a los meses
+  // siguientes— pero este cuadro no es del mes: es a hoy, igual que el de cajones, porque
+  // sirve para decidir a quién llamar esta semana. Eso se dice en el subtítulo.
+  //
+  // Se ordena por días sin pedir, de mayor a menor (pedido de Marcos). A igual cantidad de
+  // días, primero el que más compraba.
+  const sinPedir: ClienteSinPedir[] = clientesSinPedir(ventas, clientes, hoy.toISOString().slice(0, 10))
+    .sort((a, b) => b.dias - a.dias || b.unidadesUltimas8Semanas - a.unidadesUltimas8Semanas);
   // Mismo gráfico que en Ventas: ventana móvil de 30 días, pero terminando en el MES DEL
   // INFORME (refDate) y no en hoy — mirando el informe de un mes ya cerrado tiene que
   // mostrar los clientes de ese momento, no los de ahora.
@@ -360,7 +433,7 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
   const mesesDescarteRep = descartePorFaseMes(lotesRep, movimientos, registrosCamara, 14);
   const descarteMesRep = mesesDescarteRep.find((m) => m.mes === `${anioSel}-${String(mesSel).padStart(2, "0")}`) || null;
 
-  const evoCiclos180 = evolucionCiclos(lotesRep, movimientos, b180);
+  const evoCiclos180 = evolucionCiclos(lotesRep, movimientos, b4m);
   const evoPlantasPaqMes = evolucionPlantasPorPaquete(lotesRep, b180);
   const evoDescartesMes = evolucionDescartes(lotesRep, b180);
 
@@ -403,6 +476,9 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
   // la caché diaria ProductividadDiaria (ver lib/types.ts) en vez de pedirle a CrossChex en
   // vivo acá — CrossChex limita a 1 pedido cada 15 segundos, no da para pedirle 12 meses en
   // cada carga de esta página. La caché la carga /api/cron/productividad-diaria por día.
+  // El último día del mes del informe. Es el corte de TODO lo de productividad: la tabla
+  // de la tarjeta 3 y la serie de 12 meses del gráfico.
+  const ultimoDiaMesSel = new Date(anioSel, mesSel, 0).getDate();
   const NMESES = 12;
   const mesesProd: { anio: number; mes: number; diaHasta?: number }[] = [];
   for (let i = NMESES - 1; i >= 0; i--) {
@@ -412,17 +488,37 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
   }
   const productividadMensualRep = mesesProd.map(({ anio, mes, diaHasta }) => productividadDeMes(lotesRep, productividadCache, anio, mes, diaHasta));
   const productividadPlantasMensualRep = mesesProd.map(({ anio, mes, diaHasta }) => productividadPlantasDeMes(lotesRep, productividadCache, anio, mes, diaHasta));
+  // El gráfico mide lo MISMO que el indicador de arriba: plantas movidas por hora. Antes
+  // eran paquetes/hora, que es otra cuenta —deja afuera el trasplante y cuenta el paquete
+  // de rúcula como una unidad cuando son tres plantas— así que la tarjeta 3 y este gráfico
+  // daban dos números distintos del mismo mes y no había forma de saber cuál mirar.
+  // (Marcos, 9-dic-2026.) `productividadMensualRep` se deja calculado: la pantalla de
+  // Estadísticas sigue mostrando paquetes/hora, que para empaque es la unidad que importa.
+  //
+  // La serie sale de tablaProductividad —la MISMA función que arma la tarjeta 3— y no de
+  // productividadPlantasDeMes, que cuenta solo cosecha. Si el gráfico usara esa otra, el
+  // número del gráfico y el de la tarjeta serían distintos para el mismo mes.
+  const serieProd12 = tablaProductividad({
+    lotes: lotesRep, movimientos, horas: productividadCache,
+    hoy: `${anioSel}-${String(mesSel).padStart(2, '0')}-${String(ultimoDiaMesSel).padStart(2, '0')}`,
+    meses: 12,
+  });
   const evoProductividad = {
-    series: [{ nombre: 'Paquetes/hora-hombre', color: '#2563eb', puntos: productividadMensualRep.map((p, i) => [i, p.productividad ?? 0] as [number, number]).filter(p => p[1] > 0) }],
-    labels: productividadMensualRep.map(p => p.label), hoyIdx: productividadMensualRep.length - 1,
+    series: [{ nombre: 'Plantas movidas / hora-hombre', color: '#2563eb', puntos: serieProd12.map((p, i) => [i, Math.round((p.plantasPorHora ?? 0) * 10) / 10] as [number, number]).filter(p => p[1] > 0) }],
+    labels: serieProd12.map(p => p.label), hoyIdx: serieProd12.length - 1,
   };
 
   // Tres meses cortados en el mismo día: cosecha (granel incluido), trasplante y horas.
   // Misma función que la pantalla de estadísticas — si acá se contara distinto, el informe
   // y la pantalla dirían números diferentes del mismo mes.
+  // El corte va en el ÚLTIMO DÍA DEL MES DEL INFORME, no en hoy. Mirando el informe de
+  // noviembre la tabla mostraba octubre, noviembre y diciembre, con diciembre a medias y
+  // en la cabecera: el número grande del informe de un mes era el de otro mes. (Marcos,
+  // 9-dic-2026.) Con el mes cerrado el corte es el día 30/31, así que los tres meses se
+  // comparan enteros en vez de cortados en el día de hoy.
   const tablaProdRep = tablaProductividad({
     lotes: lotesRep, movimientos, horas: productividadCache,
-    hoy: `${hoy.getFullYear()}-${String(hoy.getMonth() + 1).padStart(2, '0')}-${String(hoy.getDate()).padStart(2, '0')}`,
+    hoy: `${anioSel}-${String(mesSel).padStart(2, '0')}-${String(ultimoDiaMesSel).padStart(2, '0')}`,
     meses: 3,
   });
 
@@ -538,9 +634,6 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
   const alertasVista = alertasInf.filter((a) => a.area === vista);
 
 
-  // Ocupación promedio 30 días por nave — sobre el historial diario (siempre relativo a
-  // hoy: es un snapshot físico, no tiene sentido "rebobinarlo" a un mes viejo)
-  const ocupacionProm30 = ocupacionPromedioPorNave(ocupHistRows, 30);
 
   // ── 3. STOCKS ──
   const camaraRucula = calcularCamara('rucula', registrosCamara, lotes, ventas);
@@ -770,7 +863,9 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
                 pagó semilla, agua, cosecha y empaque— no apareciera en ningún lado del
                 informe del mes. Va acá, en su propio bloque y en su propia unidad. */}
             <div style={{ ...cardStyle, margin: 0, border: '1px solid #f3f4f6' }}>
-              <p style={{ margin: '0 0 2px', fontSize: '12.5px', fontWeight: 700 }}>2b. Descarte del mes</p>
+              <p style={{ margin: '0 0 2px', fontSize: '12.5px', fontWeight: 700 }}>
+                2b. Descarte del mes <span style={{ fontWeight: 800, color: '#b45309' }}>— todo en PLANTAS</span>
+              </p>
               {/* ── Todo en plantas ──────────────────────────────────────────────────
                   Marcos, 9-dic-2026: "ponelo en cantidad de plantas". La cámara venía en
                   PAQUETES y las tres etapas en plantas, en la misma tabla y sin forma de
@@ -778,10 +873,16 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
                   un tercio de la pérdida y al lado de las otras parecía chica. Ahora las
                   cinco columnas son plantas y hay un total, que es el número que se busca
                   cuando se mira esta tabla: cuántas plantas perdió el mes. */}
-              <p style={{ margin: '0 0 8px', fontSize: '11px', color: '#9ca3af' }}>
-                Todo en plantas. La cámara es producto terminado que se tiró, convertido a plantas
-                (en rúcula, 1 paquete = {POSPAQ} plantas). “De baja” son lotes que se perdieron enteros.
-              </p>
+              {/* Qué es cada columna, escrito. Marcos, 9-dic-2026: "lo de descartes no
+                  está claro, y no sé si los números están bien, y si están por plantas o
+                  paquetes". Las cinco columnas son plantas —la cámara se convierte— y cada
+                  una se nombra por el momento en que se perdió la planta, que es lo que
+                  decide a quién preguntarle. */}
+              <ul style={{ margin: '0 0 9px', paddingLeft: '15px', fontSize: '10.5px', color: '#6b7280', lineHeight: 1.6 }}>
+                <li><strong>Plantín→F1, F1→F2, F2→Cosecha</strong>: plantas que no pasaron a la etapa siguiente.</li>
+                <li><strong>Cámara</strong>: paquetes ya armados que se tiraron, pasados a plantas (en rúcula 1 paq = {POSPAQ} pl). Es el descarte más caro: ya pagó semilla, agua, cosecha y empaque.</li>
+                <li><strong>De baja</strong>: lotes que se perdieron enteros, sin cosechar ni una unidad. No es descarte de cosecha y por eso no ensucia la eficiencia de al lado.</li>
+              </ul>
               {!descarteMesRep ? (
                 <p style={{ color: '#9ca3af', fontSize: '12px' }}>Sin descarte cargado en el mes.</p>
               ) : (
@@ -851,6 +952,36 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
                   );
                 })()
               )}
+              {/* Dónde se perdió la plata, en una línea. La tabla tiene veinte celdas y el
+                  que la mira quiere saber una sola cosa: cuál de las cinco columnas explica
+                  el mes. Sin esto hay que compararlas de memoria. */}
+              {descarteMesRep && (() => {
+                const CULT = ['rucula', 'lechuga_crespa', 'lechuga_roble', 'albahaca'] as const;
+                const NOMC = { rucula: 'rúcula', lechuga_crespa: 'crespa', lechuga_roble: 'roble', albahaca: 'albahaca' };
+                const aPl = (c: typeof CULT[number], paq: number) => Math.round(paq * (c === 'rucula' ? POSPAQ : 1));
+                const cubos = [
+                  { nom: 'plantinera (plantín→F1)', v: CULT.reduce((a, c) => a + Math.round(descarteMesRep[c].plantinF1), 0) },
+                  { nom: 'el paso de F1 a F2', v: CULT.reduce((a, c) => a + Math.round(descarteMesRep[c].f1F2), 0) },
+                  { nom: 'la cosecha', v: CULT.reduce((a, c) => a + Math.round(descarteMesRep[c].f2Cosecha), 0) },
+                  { nom: 'la cámara (producto terminado)', v: CULT.reduce((a, c) => a + aPl(c, descarteMesRep[c].camara), 0) },
+                  { nom: 'lotes dados de baja enteros', v: CULT.reduce((a, c) => a + Math.round(descarteMesRep[c].bajas || 0), 0) },
+                ];
+                const total = cubos.reduce((a, c) => a + c.v, 0);
+                if (total <= 0) return null;
+                const mayor = [...cubos].sort((a, b) => b.v - a.v)[0];
+                const porCultivo = CULT.map((c) => ({
+                  nom: NOMC[c],
+                  v: Math.round(descarteMesRep[c].plantinF1) + Math.round(descarteMesRep[c].f1F2) + Math.round(descarteMesRep[c].f2Cosecha)
+                    + aPl(c, descarteMesRep[c].camara) + Math.round(descarteMesRep[c].bajas || 0),
+                })).sort((a, b) => b.v - a.v)[0];
+                return (
+                  <Conclusion>
+                    {`${fmt(total)} plantas perdidas en el mes. El ${Math.round((mayor.v / total) * 100)}% se fue en ${mayor.nom} `
+                      + `(${fmt(mayor.v)} plantas), y el cultivo que más perdió fue ${porCultivo.nom} con ${fmt(porCultivo.v)}. `
+                      + 'Son plantas, no paquetes: la cámara ya viene convertida.'}
+                  </Conclusion>
+                );
+              })()}
               <Link href="/estadisticas#descarte-por-fase" style={{ fontSize: '11px', color: '#2563eb', textDecoration: 'none', fontWeight: 600, display: 'inline-block', marginTop: '8px' }}>Ver la evolución mes a mes →</Link>
             </div>
 
@@ -865,7 +996,7 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
               <div style={{ marginTop: '8px' }}>
                 <ProductividadTabla meses={tablaProdRep} />
               </div>
-              <a href="#productividad-paq" style={{ fontSize: '11px', color: '#2563eb', textDecoration: 'none', fontWeight: 600, display: 'inline-block', marginTop: '8px' }}>Ver evolución en paquetes/hora ↓</a>
+              <a href="#productividad-paq" style={{ fontSize: '11px', color: '#2563eb', textDecoration: 'none', fontWeight: 600, display: 'inline-block', marginTop: '8px' }}>Ver la evolución mes a mes ↓</a>
             </div>
           </div>
         </div>
@@ -876,7 +1007,7 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: '14px', marginBottom: '14px' }}>
           <div style={cardStyle}>
             <p className="card-title" style={{ margin: '0 0 2px' }}>Evolución de ciclo</p>
-            <p className="card-sub" style={{ margin: '0 0 10px' }}>Días de fase 2 promedio, por mes · últimos 6 meses</p>
+            <p className="card-sub" style={{ margin: '0 0 10px' }}>Días de fase 2 promedio, por mes · últimos 4 meses</p>
             <GraficoEvolucion series={evoCiclos180.series} labels={evoCiclos180.labels} hoyIdx={evoCiclos180.hoyIdx} />
             <Conclusion>
               {tendenciaSeries(evoCiclos180.series, ' d')}
@@ -885,15 +1016,15 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
             </Conclusion>
           </div>
           <div id="productividad-paq" style={{ ...cardStyle, scrollMarginTop: '16px' }}>
-            <p className="card-title" style={{ margin: '0 0 2px' }}>Productividad — paquetes / hora-hombre</p>
-            <p className="card-sub" style={{ margin: '0 0 10px' }}>Por mes · últimos 12 meses</p>
+            <p className="card-title" style={{ margin: '0 0 2px' }}>Productividad — plantas movidas / hora-hombre</p>
+            <p className="card-sub" style={{ margin: '0 0 10px' }}>Por mes · últimos 12 meses · el mismo número del indicador 3</p>
             {evoProductividad.series[0].puntos.length > 0
               ? <>
-                  <GraficoEvolucion series={evoProductividad.series} labels={evoProductividad.labels} hoyIdx={evoProductividad.hoyIdx} unidad=" paq/h" />
+                  <GraficoEvolucion series={evoProductividad.series} labels={evoProductividad.labels} hoyIdx={evoProductividad.hoyIdx} unidad=" pl/h" />
                   <Conclusion>
-                    {tendenciaSeries(evoProductividad.series, ' paq/h', 1)}
+                    {tendenciaSeries(evoProductividad.series, ' pl/h', 1)}
                     {'. '}
-                    Es cuántos paquetes sale cada hora pagada: sube con mejor organización del trabajo, no con más gente.
+                    Cosechadas más trasplantadas por cada hora pagada: sube con mejor organización del trabajo, no con más gente.
                   </Conclusion>
                 </>
               : <p style={{ color: '#9ca3af', fontSize: '13px', textAlign: 'center', padding: '20px' }}>Sin datos de CrossChex disponibles para este período.</p>}
@@ -925,6 +1056,14 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
               Cuantas menos plantas entran en un paquete, más pesada viene cada una: es el mismo paquete con menos material.
             </Conclusion>
           </div>
+        </div>
+
+        {/* ── Descarte y ciclo, uno al lado del otro ─────────────────────────────────
+            Pedido de Marcos (9-dic-2026). Van juntos porque se leen juntos: un mes con
+            más descarte y más días de ciclo es la misma historia contada por dos lados, y
+            con la tabla de ciclos a lo ancho debajo de todo había que acordarse del otro
+            número para cruzarlos. */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '14px', marginBottom: '14px', alignItems: 'start' }}>
           <div style={cardStyle}>
             <p className="card-title" style={{ margin: '0 0 2px' }}>Descartes de lechuga</p>
             <p className="card-sub" style={{ margin: '0 0 10px' }}>Plantas de diferencia entre lo estimado y lo cosechado, por mes</p>
@@ -935,10 +1074,18 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
               Es la brecha entre lo que se plantó y lo que llegó a venderse: cada planta de esa diferencia se pagó y no se cobró.
             </Conclusion>
           </div>
-        </div>
 
-        <div style={cardStyle}>
-          <p className="card-title" style={{ margin: '0 0 10px' }}>Ciclos promedio por mesada — resumen por cultivo y nave</p>
+          <div style={{ ...cardStyle, marginBottom: 0 }}>
+            <p className="card-title" style={{ margin: '0 0 2px' }}>Ciclo por nave</p>
+            <p className="card-sub" style={{ margin: '0 0 12px' }}>Días de fase 2 promedio por cultivo y nave · año del mes elegido</p>
+            <BarrasCiclo resumen={resumenCiclos} />
+            {/* El detalle, plegado. Estorba todos los días menos el día que alguien discute
+                un número, y ese día está acá. */}
+            <details style={{ marginTop: '12px' }}>
+              <summary style={{ cursor: 'pointer', fontSize: '11.5px', color: '#2563eb', fontWeight: 600 }}>
+                Ver el detalle: F1, días totales, plantas por paquete y peso
+              </summary>
+              <div style={{ marginTop: '10px' }}>
           {resumenCiclos.length === 0 ? (
             <p style={{ color: '#9ca3af', fontSize: '13px', textAlign: 'center', padding: '20px' }}>Sin datos de cosechas registradas.</p>
           ) : resumenCiclos.map(rc => (
@@ -1022,24 +1169,11 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
               </Conclusion>
             </div>
           ))}
+              </div>
+            </details>
+          </div>
         </div>
 
-        <div style={cardStyle}>
-          <p className="card-title" style={{ margin: '0 0 10px' }}>Historial de ocupación — promedio últimos 30 días por nave</p>
-          {ocupacionProm30.length === 0 ? (
-            <p style={{ color: '#9ca3af', fontSize: '13px', textAlign: 'center', padding: '20px' }}>Sin historial de ocupación registrado todavía.</p>
-          ) : (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px' }}>
-              {ocupacionProm30.map(n => (
-                <div key={n.nave} style={{ background: '#f9fafb', border: '1px solid #e5e7eb', borderTop: `3px solid ${n.nave === 1 ? '#881337' : '#7c3aed'}`, borderRadius: '8px', padding: '14px' }}>
-                  <p style={{ margin: '0 0 6px', fontSize: '11px', fontWeight: 700, color: '#6b7280', textTransform: 'uppercase' }}>Nave {n.nave}</p>
-                  <p style={{ margin: 0, fontSize: '30px', fontWeight: 800, color: '#111827' }}>{n.pctPromedio}%</p>
-                  <p style={{ margin: '4px 0 0', fontSize: '11px', color: '#9ca3af' }}>{n.diasConDato} días con dato</p>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
 
 
         </>)}
@@ -1130,7 +1264,12 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
         {esVentas && (<>
         {/* ══ 1. VENTAS ══ */}
         <h2 id="ventas" style={tituloSeccion}>Ventas del mes</h2>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: '14px', marginBottom: '14px' }}>
+        {/* ── Por qué venta por artículo va sola y a todo el ancho ───────────────────
+            Adentro tiene dos paneles (rúcula y lechuga) más la franja de albahaca. Metida
+            en media fila, esos dos paneles entraban en 190px cada uno y la tarjeta quedaba
+            con aire a los costados mientras los gráficos no se leían. (Marcos, 9-dic-2026:
+            "quedó mal acomodado todo, con espacios en los laterales".) */}
+        <div style={{ marginBottom: '14px' }}>
           <div>
             <GraficoVentaPorArticulo datos={evolArticulo} />
             <Conclusion>
@@ -1158,14 +1297,17 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
               })()}
             </Conclusion>
           </div>
+        </div>
+        {/* Dos por fila y no "las que entren": con minmax(380px) una pantalla ancha metía
+            tres tarjetas de gráfico por fila y cada una quedaba más angosta que sus propias
+            etiquetas. 520 es el ancho mínimo con el que un gráfico de estos se lee. */}
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(520px, 1fr))', gap: '14px', marginBottom: '14px', alignItems: 'start' }}>
           <div>
             <GraficoVentaPorCliente mensual={evolClienteMensual} ocultarToggle />
             <Conclusion>
               Cada línea es un cliente: lo que importa acá no es el nivel sino el quiebre — un cliente que cae dos meses seguidos se está yendo, aunque el total no se mueva.
             </Conclusion>
           </div>
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: '14px', marginBottom: '14px' }}>
           <div>
             <GraficoValorComercial datos={clientesPrecioVolumen} subtitulo={`30 días hasta ${nombre}`} ultimaSuba={ultimaSuba} />
           </div>
@@ -1249,7 +1391,11 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
             otra unidad y a otro precio: sumarla al resto daría un total que no es de nada. */}
         <h2 style={tituloSeccion}>Ensaladas</h2>
         <div style={cardStyle}>
-          <EnsaladasMes datos={evolEnsaladas} tipos={tiposEnsalada} compacto />
+          {/* Sin `compacto`: con el flag, el componente muestra sólo el número del mes.
+              Es lo que corresponde en el panel, donde hay una línea por tema; acá el
+              informe es el lugar donde se mira la serie. (Marcos, 9-dic-2026: "poné el
+              gráfico que tenemos en VENTAS".) */}
+          <EnsaladasMes datos={evolEnsaladas} tipos={tiposEnsalada} />
           <Conclusion>
             {(() => {
               const conDatos = evolEnsaladas.filter((m) => m.total > 0);
@@ -1272,11 +1418,12 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
             parada en la calle, y plata que dejó de entrar. Un mes puede cerrar bien y tener
             las dos mal. */}
         <h2 style={tituloSeccion}>Cajones y clientes</h2>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: '14px', marginBottom: '14px' }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(440px, 1fr))', gap: '14px', marginBottom: '14px', alignItems: 'start' }}>
           <div style={cardStyle}>
             <p className="card-title" style={{ margin: '0 0 2px' }}>Cajones entregados y no recuperados</p>
             <p className="card-sub" style={{ margin: '0 0 10px' }}>
               Saldo a hoy, no al cierre del mes: un cajón que sigue afuera sigue afuera.
+              Ordenados por tiempo sin devolver; en rojo, más de un mes parados.
             </p>
             {!cajonesEnLaCalle ? (
               <p style={{ margin: 0, fontSize: '13px', color: '#6b7280' }}>No hay cajones en la calle.</p>
@@ -1299,12 +1446,18 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
                   </thead>
                   <tbody>
                     {saldosCajones.slice(0, 10).map((c) => {
-                      const quieto = (c.diasSinMovimiento ?? 0) >= 14;
+                      // Dos umbrales y no uno. A las dos semanas ya no es un cliente que
+                      // está trabajando con nuestros cajones; al mes, el cajón no vuelve
+                      // solo y hay que ir a buscarlo. Rojo es "andá a buscarlos".
+                      const d = c.diasSinMovimiento ?? 0;
+                      const grave = d >= 30;
+                      const quieto = d >= 14;
+                      const color = grave ? '#b91c1c' : quieto ? '#b45309' : '#9ca3af';
                       return (
-                        <tr key={c.id_control} style={{ borderBottom: '1px solid #f3f4f6' }}>
-                          <td style={{ padding: '5px 4px' }}>{c.nombre}</td>
-                          <td style={{ padding: '5px 4px', textAlign: 'right', fontWeight: 700 }}>{fmt(c.saldo)}</td>
-                          <td style={{ padding: '5px 4px', textAlign: 'right', color: quieto ? '#b45309' : '#9ca3af', fontWeight: quieto ? 700 : 400 }}>
+                        <tr key={c.id_control} style={{ borderBottom: '1px solid #f3f4f6', background: grave ? '#fef2f2' : undefined }}>
+                          <td style={{ padding: '5px 4px', fontWeight: grave ? 700 : 400, color: grave ? '#b91c1c' : undefined }}>{c.nombre}</td>
+                          <td style={{ padding: '5px 4px', textAlign: 'right', fontWeight: 700, color: grave ? '#b91c1c' : undefined }}>{fmt(c.saldo)}</td>
+                          <td style={{ padding: '5px 4px', textAlign: 'right', color, fontWeight: quieto ? 800 : 400 }}>
                             {c.diasSinMovimiento === null ? '—' : `${c.diasSinMovimiento} d`}
                           </td>
                         </tr>
@@ -1313,11 +1466,16 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
                   </tbody>
                 </table>
                 <Conclusion>
-                  {cajonesQuietos.length
-                    ? `${cajonesQuietos.length} ${cajonesQuietos.length === 1 ? 'cliente tiene' : 'clientes tienen'} cajones hace más de dos semanas sin mover `
+                  {(() => {
+                    if (!cajonesQuietos.length) return 'Ningún cliente tiene cajones parados hace más de dos semanas.';
+                    const graves = cajonesQuietos.filter((c) => (c.diasSinMovimiento ?? 0) >= 30);
+                    return `${cajonesQuietos.length} ${cajonesQuietos.length === 1 ? 'cliente tiene' : 'clientes tienen'} cajones hace más de dos semanas sin mover `
                       + `(${fmt(cajonesQuietos.reduce((a, c) => a + c.saldo, 0))} cajones). `
-                      + 'El que entrega y devuelve todas las semanas tiene saldo porque está trabajando; estos no.'
-                    : 'Ningún cliente tiene cajones parados hace más de dos semanas.'}
+                      + (graves.length
+                        ? `De esos, ${graves.length} ${graves.length === 1 ? 'pasa' : 'pasan'} el mes y suman ${fmt(graves.reduce((a, c) => a + c.saldo, 0))} cajones: esos no vuelven solos. `
+                        : '')
+                      + 'El que entrega y devuelve todas las semanas tiene saldo porque está trabajando; estos no.';
+                  })()}
                 </Conclusion>
               </>
             )}
@@ -1327,7 +1485,8 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
           <div style={cardStyle}>
             <p className="card-title" style={{ margin: '0 0 2px' }}>Clientes que dejaron de pedir</p>
             <p className="card-sub" style={{ margin: '0 0 10px' }}>
-              Entre {DIAS_AVISO} y {DIAS_DESCARTE} días sin pedir. Pasados los {DIAS_DESCARTE} ya no es
+              A hoy, no al cierre del mes: sirve para decidir a quién llamar esta semana.
+              Entre {DIAS_AVISO} y {DIAS_DESCARTE} días sin pedir — pasados los {DIAS_DESCARTE} ya no es
               un cliente que se atrasó, y deja de contarse acá.
             </p>
             {!sinPedir.length ? (
@@ -1349,9 +1508,12 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
                     {sinPedir.slice(0, 10).map((c) => (
                       <tr key={c.id_control} style={{ borderBottom: '1px solid #f3f4f6' }}>
                         <td style={{ padding: '5px 4px' }}>{c.nombre}</td>
-                        <td style={{ padding: '5px 4px', textAlign: 'right', fontWeight: 700, color: '#b91c1c' }}>{c.dias} d</td>
-                        {/* Lo que compraba en las últimas 8 semanas: es lo que decide a quién
-                            llamar primero. Ordenar por días pondría arriba al que menos importa. */}
+                        {/* Más de dos semanas sin pedir se marca: adentro de la ventana de
+                            aviso no es lo mismo el que falta hace una semana que el que está
+                            por salirse de la lista y pasar a cliente perdido. */}
+                        <td style={{ padding: '5px 4px', textAlign: 'right', fontWeight: 800, color: c.dias >= 14 ? '#b91c1c' : '#b45309' }}>{c.dias} d</td>
+                        {/* Lo que compraba en las últimas 8 semanas: dice cuál de los que
+                            faltan duele más, ya ordenados por días sin pedir. */}
                         <td style={{ padding: '5px 4px', textAlign: 'right', color: '#6b7280' }}>
                           {c.unidadesUltimas8Semanas > 0 ? `${fmt(c.unidadesUltimas8Semanas)} u · ${c.vecesUltimas8Semanas}×` : '—'}
                         </td>
@@ -1361,10 +1523,14 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
                 </table>
                 <Conclusion>
                   {(() => {
-                    const top = sinPedir[0];
+                    const masDias = sinPedir[0];
+                    const masGrande = [...sinPedir].sort((a, b) => b.unidadesUltimas8Semanas - a.unidadesUltimas8Semanas)[0];
                     const u = sinPedir.reduce((a, c) => a + c.unidadesUltimas8Semanas, 0);
                     return `Entre todos compraban ${fmt(u)} unidades en las últimas 8 semanas. `
-                      + `El más grande es ${top.nombre}, ${top.dias} días sin pedir.`;
+                      + `El que hace más que no pide es ${masDias.nombre} (${masDias.dias} días)`
+                      + (masGrande.id_control !== masDias.id_control
+                        ? `, y el más grande de la lista es ${masGrande.nombre}, que compraba ${fmt(masGrande.unidadesUltimas8Semanas)} unidades.`
+                        : ', y es además el más grande de la lista.');
                   })()}
                 </Conclusion>
               </>

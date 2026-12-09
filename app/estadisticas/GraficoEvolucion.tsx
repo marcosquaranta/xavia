@@ -31,7 +31,14 @@ export default function GraficoEvolucion({ series, pesoSeries, labels, hoyIdx, u
   const minV = yMin !== undefined ? yMin : Math.max(0, Math.floor(Math.min(...todos) * 0.9));
   const maxV = yMax !== undefined ? yMax : Math.max(Math.ceil(Math.max(...todos) * 1.1), minV + 10, 10);
   const n = labels.length;
-  const W = 700, H = 300, L = 50, R = hayPeso ? 630 : 660, T = 30, Bot = 240;
+  // ── Por qué los números son tan grandes acá adentro ────────────────────────────────
+  //
+  // El viewBox es de 700 de ancho y el gráfico se dibuja dentro de una tarjeta que en el
+  // informe mide 380. Todo lo que está acá se achica a la mitad al mostrarse: un texto de
+  // 10 llegaba a la pantalla como 5 y no se leía. Las medidas de este archivo son unidades
+  // del viewBox, no píxeles — para que un número se lea, acá tiene que estar escrito
+  // grande. (Marcos, 9-dic-2026: "no se ven nada en los gráficos".)
+  const W = 700, H = 320, L = 66, R = hayPeso ? 620 : 656, T = 34, Bot = 248;
   const px = (i: number) => n <= 1 ? (L + R) / 2 : L + i * (R - L) / (n - 1);
   const py = (d: number) => Bot - ((d - minV) / (maxV - minV || 1)) * (Bot - T);
   const pyPeso = (g: number) => Bot - ((g - minPeso) / (maxPeso - minPeso || 1)) * (Bot - T);
@@ -51,17 +58,17 @@ export default function GraficoEvolucion({ series, pesoSeries, labels, hoyIdx, u
         {yRefs.map((v, i) => (
           <g key={i}>
             <line x1={L} x2={R} y1={py(v)} y2={py(v)} stroke="#f0f0f0" strokeWidth={1} />
-            <text x={L - 6} y={py(v) + 4} textAnchor="end" fontSize={10} fill="#9ca3af">{v}{unidad}</text>
+            <text x={L - 8} y={py(v) + 6} textAnchor="end" fontSize={16} fill="#6b7280">{v}{unidad}</text>
           </g>
         ))}
         <line x1={L} x2={R} y1={Bot} y2={Bot} stroke="#e5e7eb" strokeWidth={1} />
         {labels.map((m, i) => (i % stepLbl === 0) && (
-          <text key={i} x={px(i)} y={Bot + 16} textAnchor="middle" fontSize={10} fill="#6b7280">{m}</text>
+          <text key={i} x={px(i)} y={Bot + 24} textAnchor="middle" fontSize={16} fill="#4b5563">{m}</text>
         ))}
         {hoyIdx >= 0 && hoyIdx < n && (
           <>
             <line x1={px(hoyIdx)} x2={px(hoyIdx)} y1={T} y2={Bot} stroke="#bfdbfe" strokeWidth={1.5} strokeDasharray="3 2" />
-            <text x={px(hoyIdx)} y={T - 8} textAnchor="middle" fontSize={10} fill="#3b82f6" fontWeight={500}>hoy</text>
+            <text x={px(hoyIdx)} y={T - 10} textAnchor="middle" fontSize={14} fill="#3b82f6" fontWeight={600}>hoy</text>
           </>
         )}
 
@@ -69,10 +76,10 @@ export default function GraficoEvolucion({ series, pesoSeries, labels, hoyIdx, u
         {hayPeso && (
           <>
             {yRefsPeso.map((v, i) => (
-              <text key={i} x={R + 6} y={pyPeso(v) + 4} textAnchor="start" fontSize={9} fill="#9ca3af">{v}{unidadSecundaria}</text>
+              <text key={i} x={R + 7} y={pyPeso(v) + 5} textAnchor="start" fontSize={14} fill="#9ca3af">{v}{unidadSecundaria}</text>
             ))}
             <line x1={R} x2={R} y1={T} y2={Bot} stroke="#f3f4f6" strokeWidth={1} strokeDasharray="3 2" />
-            <text x={W - 4} y={T - 8} textAnchor="end" fontSize={8} fill="#9ca3af" fontWeight={600}>{labelSecundaria}</text>
+            <text x={W - 4} y={T - 10} textAnchor="end" fontSize={12} fill="#9ca3af" fontWeight={600}>{labelSecundaria}</text>
           </>
         )}
 
@@ -84,8 +91,12 @@ export default function GraficoEvolucion({ series, pesoSeries, labels, hoyIdx, u
               <path d={pathLine(pts, py)} fill="none" stroke={s.color} strokeWidth={3} />
               {pts.map(([i, d]) => (
                 <g key={i}>
-                  <circle cx={px(i)} cy={py(d)} r={4} fill={s.color} />
-                  <text x={px(i)} y={py(d) - 8} textAnchor="middle" fontSize={9} fill={s.color} fontWeight={700}>{d}{unidad}</text>
+                  <circle cx={px(i)} cy={py(d)} r={5} fill={s.color} />
+                  {/* El contorno blanco es para que el número se lea cuando pasa por encima
+                      de la línea de otra serie. Con letra chica casi no hacía falta; con
+                      letra grande, dos series que se cruzan se tapan el número. */}
+                  <text x={px(i)} y={py(d) - 11} textAnchor="middle" fontSize={15} fill={s.color} fontWeight={800}
+                    stroke="white" strokeWidth={3.5} paintOrder="stroke">{d}{unidad}</text>
                 </g>
               ))}
             </g>

@@ -379,6 +379,20 @@ export function GraficoVentaPorCliente({ semanal, mensual, ocultarToggle = false
 }
 
 export function GraficoPrecioPromedio({ datos }: { datos: PuntoPrecio[] }) {
+  // ── El eje arranca en $1.800 ───────────────────────────────────────────────────────
+  //
+  // Pedido de Marcos (9-dic-2026): "achicá la escala Y y que cruce X en $1800". El piso
+  // fijo en 1.500 dejaba el tercio de abajo del gráfico vacío y aplastaba las dos líneas
+  // contra el techo, que es justo donde se juega lo que se mira acá: un movimiento de
+  // cincuenta pesos se veía como una raya recta.
+  //
+  // El techo sí se adapta a los datos, con un poco de aire arriba para el número del
+  // último punto. Si algún mes se fuera abajo de 1.800, la línea se corta contra el piso
+  // (allowDataOverflow) en vez de re-escalar el eje entero: es preferible ver "pegado al
+  // piso" a que el gráfico cambie de forma solo.
+  const valores = datos.flatMap((d) => [Number(d.precioRucula) || 0, Number(d.precioLechuga) || 0]).filter((v) => v > 0);
+  const techoPrecio = valores.length ? Math.max(...valores) : 2000;
+  const yMaxPrecio = Math.max(1950, Math.ceil((techoPrecio + 40) / 50) * 50);
   const finalLabel = (dataKey: string) => ({ x, y, value, index }: any) =>
     index === datos.length - 1
       ? <text x={x} y={y - 10} textAnchor="middle" fontSize={11} fontWeight={700} fill="#111827">{fmtMoneda(value as number)}</text>
@@ -391,11 +405,8 @@ export function GraficoPrecioPromedio({ datos }: { datos: PuntoPrecio[] }) {
           <CartesianGrid stroke={GRID} vertical={false} />
           <XAxis dataKey="label" tick={{ fontSize: 11, fill: INK_MUTED }} axisLine={{ stroke: '#c3c2b7' }} tickLine={false} />
           {/* allowDataOverflow: SIN esto, Recharts ignora el domain fijo apenas algún punto
-              queda afuera del rango — lo re-escala solo para que entre igual. Con esto el
-              eje queda fijo de verdad en [1500, 2000], recorta lo que se pase (no hay
-              puntos fuera de ese rango en la práctica, pero si algún día lo hay, mejor que
-              se vea "pegado al techo/piso" a que el eje entero se descuadre). */}
-          <YAxis tick={{ fontSize: 11, fill: INK_MUTED }} axisLine={false} tickLine={false} tickFormatter={fmtMoneda} width={56} domain={[1500, 2000]} allowDataOverflow />
+              queda afuera del rango — lo re-escala solo para que entre igual. */}
+          <YAxis tick={{ fontSize: 11, fill: INK_MUTED }} axisLine={false} tickLine={false} tickFormatter={fmtMoneda} width={56} domain={[1800, yMaxPrecio]} allowDataOverflow />
           <Tooltip content={<TooltipCard formatter={fmtMoneda} />} />
           <Legend wrapperStyle={{ fontSize: '12px', color: INK_SECUNDARIA }} iconType="circle" iconSize={8} />
           <Line type="monotone" dataKey="precioRucula" name="Rúcula" stroke={CATEGORICOS[0]} strokeWidth={2} dot={{ r: 4 }} activeDot={{ r: 6 }}>
