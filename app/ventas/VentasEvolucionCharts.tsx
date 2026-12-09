@@ -117,6 +117,21 @@ const titleStyle: React.CSSProperties = { margin: '0 0 12px', fontSize: '13px', 
 const labelProyeccion = ({ x, y, width, value }: any) =>
   value > 0 ? <text x={x + width / 2} y={y - 6} textAnchor="middle" fontSize={10} fontWeight={700} fill={INK_SECUNDARIA}>≈{fmtEntero(value)}</text> : null;
 
+// El total de UNA columna, arriba de ella. Con una columna por cultivo cada una tiene su
+// propio total y no hay uno solo que valga para las tres: el de rúcula está en paquetes y
+// el de lechuga en plantas, que es exactamente el motivo por el que ahora van separadas.
+// El `≈` aparece solo si parte de ese total es proyección del mes en curso.
+const labelTotalColumna = (totales: number[], proyecciones: number[]) => ({ x, y, width, index }: any) => {
+  const t = totales[index] || 0;
+  if (!(t > 0)) return null;
+  const hayProy = (proyecciones[index] || 0) > 0;
+  return (
+    <text x={x + width / 2} y={y - 5} textAnchor="middle" fontSize={10} fontWeight={700} fill={INK_SECUNDARIA}>
+      {hayProy ? '≈' : ''}{fmtEntero(t)}
+    </text>
+  );
+};
+
 // ── El label de los tramos de cajón ────────────────────────────────────────────────
 //
 // Dice los BULTOS y, al lado, la altura de la barra. Las dos, y no solo los bultos.
@@ -143,14 +158,23 @@ export function GraficoVentaPorArticulo({ datos }: { datos: PuntoArticulo[] }) {
   return (
     <div style={cardStyle}>
       <p style={titleStyle}>Evolución de venta por artículo <span style={{ fontWeight: 400, color: '#9ca3af' }}>· el contorno punteado del mes en curso es la proyección a fin de mes</span></p>
-      {/* El total por cultivo no contesta por dónde creció el volumen: un mes puede subir
-          entero por el canal de cajón y la barra se ve igual que si hubieran subido los
-          paquetes. El tramo claro de cada barra es lo que salió a granel, rotulado en
-          cajones. */}
+      {/* ── Una columna por cultivo, no una barra apilada ─────────────────────────────
+          Hasta el 9-dic-2026 los tres cultivos iban apilados en una sola barra por mes, y
+          el total de esa barra no significaba nada: en rúcula la unidad es el PAQUETE (3
+          plantas) y en lechuga y albahaca es la PLANTA. La leyenda lo decía —"Rúcula
+          (paq.)", "Lechuga (pl.)"— pero apilarlas invita a sumarlas, y sumadas no son ni
+          plantas ni paquetes. Lo propuso Marcos: "si pasamos rúcula a una columna y lechuga
+          a otra".
+
+          Separadas, cada columna tiene su unidad y su total, y además se comparan mes a mes
+          que es como se las mira. Lo que SÍ se sigue apilando es paquete y cajón dentro de
+          cada cultivo: ahí las dos partes son la misma unidad, y el apilado contesta la
+          pregunta de por dónde creció el volumen. */}
       <p style={{ margin: '-6px 0 10px', fontSize: '11px', color: INK_SECUNDARIA, lineHeight: 1.5 }}>
-        El tramo claro de cada barra es lo que salió <strong>en cajón</strong>, rotulado con los bultos y con su altura:
-        la barra mide el <strong>equivalente en paquetes por peso</strong>, no la cantidad de cajones — un cajón pesa
-        lo que pesan muchos paquetes y ocupa lo que le corresponde.
+        Una columna por cultivo, cada una en su unidad: la rúcula en <strong>paquetes</strong> y la lechuga y la
+        albahaca en <strong>plantas</strong> (en rúcula un paquete son 3 plantas, así que las columnas no se suman
+        entre sí). El tramo claro es lo que salió <strong>en cajón</strong>, rotulado con los bultos y con su altura:
+        la barra mide el <strong>equivalente en paquetes por peso</strong>, no la cantidad de cajones.
         {ultimo && ultimo.cajones > 0 && (
           <> Este mes: <strong>{fmtEntero(ultimo.cajones)} cajones</strong>, {ultimo.pctCajones}% del volumen.</>
         )}
@@ -166,7 +190,7 @@ export function GraficoVentaPorArticulo({ datos }: { datos: PuntoArticulo[] }) {
         )}
       </p>
       <ResponsiveContainer width="100%" height={260}>
-        <BarChart data={datos} margin={{ top: 20, right: 8, left: 0, bottom: 0 }} barCategoryGap="24%">
+        <BarChart data={datos} margin={{ top: 22, right: 8, left: 0, bottom: 0 }} barCategoryGap="28%" barGap={2}>
           <CartesianGrid stroke={GRID} vertical={false} />
           <XAxis dataKey="label" tick={{ fontSize: 11, fill: INK_MUTED }} axisLine={{ stroke: '#c3c2b7' }} tickLine={false} />
           <YAxis tick={{ fontSize: 11, fill: INK_MUTED }} axisLine={false} tickLine={false} tickFormatter={fmtMiles} width={36} />
@@ -176,33 +200,40 @@ export function GraficoVentaPorArticulo({ datos }: { datos: PuntoArticulo[] }) {
               decirle a la leyenda cuáles 3 entradas mostrar en vez de dejar que arme una por
               cada <Bar>. */}
           <Legend wrapperStyle={{ fontSize: '12px', color: INK_SECUNDARIA }} payload={[
-            { value: 'Rúcula (paq.)', type: 'circle', color: CATEGORICOS[0] },
+            { value: 'Rúcula (paquetes)', type: 'circle', color: CATEGORICOS[0] },
             { value: 'Rúcula en cajón', type: 'circle', color: CAJON_RUCULA },
-            { value: 'Lechuga (pl.)', type: 'circle', color: CATEGORICOS[1] },
+            { value: 'Lechuga (plantas)', type: 'circle', color: CATEGORICOS[1] },
             { value: 'Lechuga en cajón', type: 'circle', color: CAJON_LECHUGA },
-            { value: 'Albahaca (pl.)', type: 'circle', color: CATEGORICOS[2] },
+            { value: 'Albahaca (plantas)', type: 'circle', color: CATEGORICOS[2] },
           ]} />
-          {/* Cada cultivo va partido en sus dos canales, apilados juntos: el total de la
-              barra sigue siendo el mismo de antes, pero ahora se ve de dónde sale. */}
-          <Bar dataKey="ruculaPaq" name="Rúcula (paq.)" stackId="a" fill={CATEGORICOS[0]} stroke="#fff" strokeWidth={2}>
+
+          {/* Un stackId por cultivo = tres columnas lado a lado, cada una apilada por
+              dentro en paquete + cajón + lo que falta del mes en curso. */}
+          <Bar dataKey="ruculaPaq" name="Rúcula (paquetes)" stackId="rucula" fill={CATEGORICOS[0]} stroke="#fff" strokeWidth={2}>
             <LabelList dataKey="ruculaPaq" position="inside" fill="#fff" fontSize={10} fontWeight={700} formatter={(v: number) => v > 0 ? fmtEntero(v) : ''} />
           </Bar>
-          <Bar dataKey="ruculaCaj" name="Rúcula en cajón" stackId="a" fill={CAJON_RUCULA} stroke="#fff" strokeWidth={2}>
+          <Bar dataKey="ruculaCaj" name="Rúcula en cajón" stackId="rucula" fill={CAJON_RUCULA} stroke="#fff" strokeWidth={2}>
             <LabelList dataKey="ruculaCajones" content={labelCajones(datos.map((d) => d.ruculaCaj))} />
           </Bar>
-          <Bar dataKey="proyRucula" stackId="a" fill={CATEGORICOS[0]} fillOpacity={0.12} stroke={CATEGORICOS[0]} strokeWidth={1.5} strokeDasharray="3 3" legendType="none" />
-          <Bar dataKey="lechugaPaq" name="Lechuga (pl.)" stackId="a" fill={CATEGORICOS[1]} stroke="#fff" strokeWidth={2}>
+          <Bar dataKey="proyRucula" stackId="rucula" fill={CATEGORICOS[0]} fillOpacity={0.12} stroke={CATEGORICOS[0]} strokeWidth={1.5} strokeDasharray="3 3" legendType="none" radius={[4, 4, 0, 0]}>
+            <LabelList content={labelTotalColumna(datos.map((d) => d.rucula + d.proyRucula), datos.map((d) => d.proyRucula))} />
+          </Bar>
+
+          <Bar dataKey="lechugaPaq" name="Lechuga (plantas)" stackId="lechuga" fill={CATEGORICOS[1]} stroke="#fff" strokeWidth={2}>
             <LabelList dataKey="lechugaPaq" position="inside" fill="#fff" fontSize={10} fontWeight={700} formatter={(v: number) => v > 0 ? fmtEntero(v) : ''} />
           </Bar>
-          <Bar dataKey="lechugaCaj" name="Lechuga en cajón" stackId="a" fill={CAJON_LECHUGA} stroke="#fff" strokeWidth={2}>
+          <Bar dataKey="lechugaCaj" name="Lechuga en cajón" stackId="lechuga" fill={CAJON_LECHUGA} stroke="#fff" strokeWidth={2}>
             <LabelList dataKey="lechugaCajones" content={labelCajones(datos.map((d) => d.lechugaCaj))} />
           </Bar>
-          <Bar dataKey="proyLechuga" stackId="a" fill={CATEGORICOS[1]} fillOpacity={0.12} stroke={CATEGORICOS[1]} strokeWidth={1.5} strokeDasharray="3 3" legendType="none" />
-          <Bar dataKey="albahaca" name="Albahaca (pl.)" stackId="a" fill={CATEGORICOS[2]} stroke="#fff" strokeWidth={2} radius={[4, 4, 0, 0]}>
+          <Bar dataKey="proyLechuga" stackId="lechuga" fill={CATEGORICOS[1]} fillOpacity={0.12} stroke={CATEGORICOS[1]} strokeWidth={1.5} strokeDasharray="3 3" legendType="none" radius={[4, 4, 0, 0]}>
+            <LabelList content={labelTotalColumna(datos.map((d) => d.lechuga + d.proyLechuga), datos.map((d) => d.proyLechuga))} />
+          </Bar>
+
+          <Bar dataKey="albahaca" name="Albahaca (plantas)" stackId="albahaca" fill={CATEGORICOS[2]} stroke="#fff" strokeWidth={2}>
             <LabelList dataKey="albahaca" position="inside" fill="#111827" fontSize={10} fontWeight={700} formatter={(v: number) => v > 0 ? fmtEntero(v) : ''} />
           </Bar>
-          <Bar dataKey="proyAlbahaca" stackId="a" fill={CATEGORICOS[2]} fillOpacity={0.12} stroke={CATEGORICOS[2]} strokeWidth={1.5} strokeDasharray="3 3" legendType="none" radius={[4, 4, 0, 0]}>
-            <LabelList dataKey="totalConProyeccion" content={labelProyeccion} />
+          <Bar dataKey="proyAlbahaca" stackId="albahaca" fill={CATEGORICOS[2]} fillOpacity={0.12} stroke={CATEGORICOS[2]} strokeWidth={1.5} strokeDasharray="3 3" legendType="none" radius={[4, 4, 0, 0]}>
+            <LabelList content={labelTotalColumna(datos.map((d) => d.albahaca + d.proyAlbahaca), datos.map((d) => d.proyAlbahaca))} />
           </Bar>
         </BarChart>
       </ResponsiveContainer>
@@ -211,9 +242,10 @@ export function GraficoVentaPorArticulo({ datos }: { datos: PuntoArticulo[] }) {
           <table style={{ fontSize: '12px', width: '100%' }}>
             <thead><tr>
               <th style={{ textAlign: 'left' }}>Mes</th>
-              <th style={{ textAlign: 'right' }}>Rúcula</th><th style={{ textAlign: 'right' }}>· en cajón</th>
-              <th style={{ textAlign: 'right' }}>Lechuga</th><th style={{ textAlign: 'right' }}>· en cajón</th>
-              <th style={{ textAlign: 'right' }}>Albahaca</th><th style={{ textAlign: 'right' }}>Cajones</th>
+              {/* La unidad en el encabezado: son columnas que no se suman entre sí. */}
+              <th style={{ textAlign: 'right' }}>Rúcula <span style={{ fontWeight: 400, color: INK_MUTED }}>(paq)</span></th><th style={{ textAlign: 'right' }}>· en cajón</th>
+              <th style={{ textAlign: 'right' }}>Lechuga <span style={{ fontWeight: 400, color: INK_MUTED }}>(pl)</span></th><th style={{ textAlign: 'right' }}>· en cajón</th>
+              <th style={{ textAlign: 'right' }}>Albahaca <span style={{ fontWeight: 400, color: INK_MUTED }}>(pl)</span></th><th style={{ textAlign: 'right' }}>Cajones</th>
             </tr></thead>
             <tbody>{datos.map((d) => (
               <tr key={d.mes}>

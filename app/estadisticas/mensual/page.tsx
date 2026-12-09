@@ -752,10 +752,23 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
                 const conDatos = evolArticulo.filter(m => (m.rucula + m.lechuga + m.albahaca) > 0);
                 if (conDatos.length < 2) return '';
                 const ult = conDatos[conDatos.length - 1], ant = conDatos[conDatos.length - 2];
-                const t = (m: typeof ult) => m.rucula + m.lechuga + m.albahaca;
-                const d = t(ult) - t(ant);
-                const pct = t(ant) > 0 ? Math.round((d / t(ant)) * 100) : 0;
-                return `${ult.label}: ${fmt(t(ult))} unidades, ${d >= 0 ? '+' : '−'}${fmt(Math.abs(d))} (${pct >= 0 ? '+' : ''}${pct}%) contra ${ant.label}.`;
+                // Un renglón por cultivo y ningún total: en rúcula la unidad es el paquete
+                // (3 plantas) y en lechuga y albahaca es la planta, así que sumarlas da un
+                // número que no es ni una cosa ni la otra. Es el mismo motivo por el que el
+                // gráfico pasó a una columna por cultivo.
+                const partes = ([
+                  ['Rúcula', 'rucula', 'paq'],
+                  ['Lechuga', 'lechuga', 'pl'],
+                  ['Albahaca', 'albahaca', 'pl'],
+                ] as const).map(([nom, k, u]) => {
+                  const a = Number(ult[k]) || 0, b = Number(ant[k]) || 0;
+                  if (a <= 0 && b <= 0) return null;
+                  const d = a - b;
+                  const pct = b > 0 ? Math.round((d / b) * 100) : null;
+                  return `${nom} ${fmt(a)} ${u} (${d >= 0 ? '+' : '−'}${fmt(Math.abs(d))}${pct !== null ? `, ${pct >= 0 ? '+' : ''}${pct}%` : ''})`;
+                }).filter(Boolean);
+                if (!partes.length) return '';
+                return `${ult.label} contra ${ant.label} — ${partes.join(' · ')}.`;
               })()}
             </Conclusion>
           </div>
