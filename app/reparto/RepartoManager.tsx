@@ -48,6 +48,43 @@ const hora = (iso: string) => {
   return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit' });
 };
 
+// ── Un color por cliente, un tono por sucursal ───────────────────────────────────────
+//
+// Mamina son ocho tarjetas seguidas que dicen todas "Mamina" y abajo, en gris chico, cuál
+// de las ocho. En el celular, de pie, eso se lee mal: el nombre grande es el mismo en
+// todas y lo único que las distingue es justo lo que está escrito más chico.
+//
+// El color sale del NOMBRE DEL CLIENTE, no de la sucursal: así Mamina es siempre la misma
+// familia de color, hoy y la semana que viene, aunque cambie la lista de sucursales del
+// día. Adentro de esa familia, cada sucursal corre el tono un poco. El color acompaña; el
+// que identifica es el cartel con el nombre de la sucursal, porque un color no se puede
+// leer en voz alta ni sirve si alguien no los distingue.
+const PASOS_TONO = [0, 18, -18, 36, -36, 54, -54, 72, -72, 90, -90, 108];
+
+function hashTexto(t: string): number {
+  let h = 0;
+  for (let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) >>> 0;
+  return h;
+}
+
+interface ColorSucursal { barra: string; chipFondo: string; chipTexto: string; chipBorde: string }
+
+function colorDe(cliente: string, indiceSucursal: number): ColorSucursal {
+  const base = hashTexto(cliente) % 360;
+  const h = (base + 360 + PASOS_TONO[indiceSucursal % PASOS_TONO.length]) % 360;
+  // La luminosidad también cambia: dos sucursales seguidas no se diferencian sólo por un
+  // tono corrido, que es lo primero que se pierde con el sol de frente en la pantalla.
+  const l = 36 - (indiceSucursal % 3) * 6;
+  return {
+    barra: `hsl(${h} 60% ${l}%)`,
+    chipTexto: `hsl(${h} 72% ${Math.max(20, l - 6)}%)`,
+    chipFondo: `hsl(${h} 72% 95%)`,
+    chipBorde: `hsl(${h} 50% 78%)`,
+  };
+}
+
+const COLOR_NEUTRO: ColorSucursal = { barra: '#9ca3af', chipFondo: '#f3f4f6', chipTexto: '#4b5563', chipBorde: '#e5e7eb' };
+
 export default function RepartoManager({ nombre, esAdmin }: { nombre: string; esAdmin: boolean }) {
   const [entregas, setEntregas] = useState<Entrega[]>([]);
   const [etiquetas, setEtiquetas] = useState<Record<string, string>>({});
@@ -150,6 +187,27 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
     return out;
   }, [entregas]);
 
+  // El color de cada entrega. Las sucursales de un cliente se numeran por el orden en que
+  // vienen —la lista llega ordenada por cliente y sucursal— así que Funes es siempre el
+  // mismo tono mientras esté la misma lista de sucursales del día.
+  const colores = useMemo(() => {
+    const porCliente = new Map<string, string[]>();
+    for (const e of entregas) {
+      const lista = porCliente.get(e.cliente) || [];
+      const suc = String(e.sucursal || '');
+      if (!lista.includes(suc)) lista.push(suc);
+      porCliente.set(e.cliente, lista);
+    }
+    const out = new Map<string, ColorSucursal>();
+    for (const e of entregas) {
+      const lista = porCliente.get(e.cliente) || [];
+      // Un cliente de una sola sucursal no necesita que lo pintemos: el color está para
+      // separar hermanas, y si está sola no hay de quién separarla.
+      out.set(e.clave, lista.length > 1 ? colorDe(e.cliente, lista.indexOf(String(e.sucursal || ''))) : COLOR_NEUTRO);
+    }
+    return out;
+  }, [entregas]);
+
   const sinEnviar = Object.values(envios).filter((e) => e === 'sin_enviar').length;
   const confirmadas = entregas.filter((e) => e.estado !== 'sin_confirmar').length;
 
@@ -207,8 +265,15 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
             ‹ Entregas de hoy
           </button>
           <h1 style={{ margin: 0, fontSize: '20px', fontWeight: 800 }}>{detalle.cliente}</h1>
-          <div style={{ fontSize: '13px', color: '#9ca3af', marginTop: '3px' }}>
-            {detalle.sucursal ? `${detalle.sucursal} · ` : ''}{fmtDia(detalle.fecha)}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginTop: '5px' }}>
+            {detalle.sucursal && (
+              <span style={{
+                fontSize: '13.5px', fontWeight: 800, borderRadius: '7px', padding: '3px 9px', lineHeight: 1.3,
+                background: (colores.get(detalle.clave) || COLOR_NEUTRO).chipFondo,
+                color: (colores.get(detalle.clave) || COLOR_NEUTRO).chipTexto,
+              }}>{detalle.sucursal}</span>
+            )}
+            <span style={{ fontSize: '13px', color: '#9ca3af' }}>{fmtDia(detalle.fecha)}</span>
           </div>
           {(detalle.avisoEntrega || detalle.puntoEntrega) && (
             <div style={{ fontSize: '13px', color: '#93c5fd', marginTop: '5px', fontWeight: 800 }}>
@@ -265,14 +330,25 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
           <div style={{ background: 'white', border: '1px solid #e5e7eb', borderRadius: '12px', padding: '11px 13px', display: 'flex', alignItems: 'center', gap: '10px' }}>
             <div style={{ flex: 1, minWidth: 0 }}>
               <div style={{ fontSize: '15.5px', fontWeight: 700, color: '#111827' }}>Cajones que me devolvieron</div>
-              <div style={{ fontSize: '12px', color: '#9ca3af', marginTop: '2px' }}>
-                {detalle.cajonesAfuera > 0 ? `tenían ${detalle.cajonesAfuera} afuera antes de hoy` : 'no figuran con cajones afuera'}
+              <div style={{ fontSize: '12px', color: detalle.cajonesAfuera > 0 ? '#92400e' : '#9ca3af', marginTop: '2px', fontWeight: detalle.cajonesAfuera > 0 ? 700 : 400 }}>
+                {detalle.cajonesAfuera > 0 ? `pedile ${detalle.cajonesAfuera}: es lo que tienen afuera` : 'no figuran con cajones afuera'}
               </div>
             </div>
             <button type="button" aria-label="Menos cajones devueltos" onClick={() => setCajones((c) => Math.max(0, c - 1))} style={botonPaso}>−</button>
             <span style={{ minWidth: '42px', textAlign: 'center', fontSize: '24px', fontWeight: 800, color: '#111827' }}>{cajones}</span>
             <button type="button" aria-label="Más cajones devueltos" onClick={() => setCajones((c) => c + 1)} style={botonPaso}>+</button>
           </div>
+
+          {/* El atajo del caso normal: devolvieron todos los que tenían. Es un botón y no
+              un valor puesto de entrada —el campo arranca en cero a propósito— porque
+              dejarlo cargado haría que "no toqué nada" signifique "devolvieron todo", y
+              eso es justo lo que no se puede dar por sentado. */}
+          {detalle.cajonesAfuera > 0 && cajones !== detalle.cajonesAfuera && (
+            <button type="button" onClick={() => setCajones(detalle.cajonesAfuera)}
+              style={{ background: 'white', border: '1px solid #e5e7eb', color: '#374151', borderRadius: '12px', padding: '12px', fontSize: '14.5px', fontWeight: 700 }}>
+              Me devolvieron los {detalle.cajonesAfuera}
+            </button>
+          )}
 
           {/* ── Por qué se entregó menos ──────────────────────────────────────────────
               Aparece solo cuando hay diferencia: si está todo tal cual no hay nada que
@@ -494,10 +570,14 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
           const confirmada = e.estado !== 'sin_confirmar';
           const cambios = e.lineas.filter((l) => l.entregado !== l.pedido).length;
           const enCola = envios[e.clave];
+          const col = colores.get(e.clave) || COLOR_NEUTRO;
           return (
             <button key={e.clave} type="button" onClick={() => abrir(e)} style={{
-              textAlign: 'left', background: 'white', borderRadius: '12px', padding: '13px 15px', width: '100%',
+              textAlign: 'left', background: 'white', borderRadius: '12px', padding: '13px 15px 13px 12px', width: '100%',
               border: confirmada ? '1px solid #e5e7eb' : '2px solid #166534',
+              // La barra del costado es del color de la sucursal. Es lo que se ve sin leer,
+              // bajando del camión: ocho tarjetas iguales dejan de ser ocho tarjetas iguales.
+              borderLeft: `8px solid ${col.barra}`,
               opacity: confirmada ? 0.8 : 1,
             }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', marginBottom: '5px' }}>
@@ -509,7 +589,18 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
                     : 'Confirmar'}
                 </span>
               </div>
-              {e.sucursal && <div style={{ fontSize: '12.5px', color: '#6b7280', marginBottom: '7px' }}>{e.sucursal}{confirmada && e.validado_en ? ` · ${hora(e.validado_en)}` : ''}</div>}
+              {/* La sucursal, con cartel y no en gris chico: en Mamina es el único dato que
+                  distingue una tarjeta de la de al lado, así que no puede ser el más
+                  chico de los tres. */}
+              {e.sucursal && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '7px', flexWrap: 'wrap', marginBottom: '7px' }}>
+                  <span style={{
+                    fontSize: '13.5px', fontWeight: 800, color: col.chipTexto, background: col.chipFondo,
+                    border: `1px solid ${col.chipBorde}`, borderRadius: '7px', padding: '3px 9px', lineHeight: 1.3,
+                  }}>{e.sucursal}</span>
+                  {confirmada && e.validado_en && <span style={{ fontSize: '12px', color: '#9ca3af' }}>{hora(e.validado_en)}</span>}
+                </div>
+              )}
               {/* Lo de una sucursal que se baja en otra. Va en la tarjeta y no solo adentro:
                   si se entera recién cuando la abre, ya manejó hasta la dirección que no era. */}
               {e.avisoEntrega && (
@@ -520,6 +611,32 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
               <div style={{ fontSize: '13.5px', color: '#374151', lineHeight: 1.5 }}>
                 {e.lineas.map((l) => `${l.entregado} ${etiquetas[l.key] || l.key}`).join(' · ')}
               </div>
+              {/* ── Los cajones, en la tarjeta ──────────────────────────────────────
+                  Pedido de Marcos (9-dic-2026). Antes esto solo estaba adentro, y adentro
+                  se entra cuando ya se bajó la mercadería y se está por confirmar: el
+                  momento de acordarse de pedir los cajones es ANTES de tocar el timbre, no
+                  después. Por eso va en la lista y no en el detalle.
+                  El número son los que ese cliente tiene afuera según Cajones: es un
+                  recordatorio para pedirlos, no una cuenta cerrada. Lo que vale es lo que
+                  el repartidor anota adentro. */}
+              {!confirmada && e.cajonesAfuera > 0 && (
+                <div style={{
+                  marginTop: '8px', display: 'inline-block', fontSize: '13px', fontWeight: 800, color: '#92400e',
+                  background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '8px', padding: '5px 10px',
+                }}>
+                  Pedile {e.cajonesAfuera} {e.cajonesAfuera === 1 ? 'cajón' : 'cajones'}
+                </div>
+              )}
+              {confirmada && (e.cajones_dejados > 0 || e.cajones_devueltos > 0) && (
+                <div style={{ marginTop: '7px', fontSize: '12.5px', color: '#6b7280' }}>
+                  Cajones: dejaste {e.cajones_dejados} · te devolvieron {e.cajones_devueltos}
+                </div>
+              )}
+              {confirmada && e.cajones_dejados === 0 && e.cajones_devueltos === 0 && (
+                <div style={{ marginTop: '7px', fontSize: '12.5px', color: '#9ca3af' }}>
+                  Cajones: no anotaste ninguno
+                </div>
+              )}
             </button>
           );
           })}

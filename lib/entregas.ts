@@ -203,9 +203,18 @@ export function entregasDelDia(
     }
     const g = grupos.get(clave)!;
     if (facturada) { g.yaFacturada = true; g.comprobante = exportado; }
+    // Una línea por artículo y por venta, aunque la lista de claves traiga repetidos. El
+    // cinturón además del tirante: la lista ya viene sin duplicados (ver clavesDeVenta),
+    // pero si alguna vez vuelve a traerlos, acá se cortan. Dos líneas iguales no son dos
+    // renglones del pedido: son el mismo renglón contado dos veces, y aguas abajo eso
+    // termina en una nota de crédito por el doble.
+    const vistas = new Set(g.lineas.map((l) => `${l.id_venta}||${l.key}`));
     for (const k of claves) {
       const cant = num((v as any)[k]);
       if (cant <= 0) continue;
+      const idL = `${String(v.id_venta)}||${k}`;
+      if (vistas.has(idL)) continue;
+      vistas.add(idL);
       g.lineas.push({ id_venta: String(v.id_venta), key: k, pedido: cant, entregado: cant });
     }
   }

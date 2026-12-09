@@ -31,7 +31,14 @@ export async function clavesDeArticulo(): Promise<string[]> {
 
 // Artículos + kilos: todo lo que puede hacer que una fila tenga mercadería.
 export async function clavesDeVenta(): Promise<string[]> {
-  return [...(await clavesDeArticulo()), ...KEYS_KG];
+  // El Set no es decorativo. Los artículos por kilo YA están en ARTICULOS —y por lo tanto
+  // en PROD_KEYS— así que concatenar KEYS_KG los dejaba dos veces en la lista. Todo lo que
+  // recorre estas claves los veía repetidos: el reparto mostraba "10 Rúcula por kg · 12
+  // Lechuga crespa por kg" dos veces, y —esto es lo caro— `diferenciasDe` devolvía la misma
+  // diferencia dos veces, con lo que una corrección de un kilo pedía una nota de crédito
+  // por dos. KEYS_KG se deja igual: si mañana un artículo por kilo sale de ARTICULOS, la
+  // columna sigue siendo mercadería y tiene que seguir mirándose.
+  return [...new Set([...(await clavesDeArticulo()), ...KEYS_KG])];
 }
 
 export function tieneCantidad(v: any, claves: string[]): boolean {
