@@ -269,6 +269,14 @@ export interface ClienteVenta {
   // Es una copia interna: va con el mismo envío de Xubio, así que lo que llega es
   // exactamente lo que recibió el cliente, no una reconstrucción.
   email_copia_comprobante?: string;
+  // Direccion del CLIENTE a la que van sus NOTAS DE CREDITO, cuando no es la misma que
+  // recibe las facturas. Rosental lo pidio asi (9-dic-2026): las facturas las recibe quien
+  // las carga, pero la NC la tiene que ver Compras, que es quien reclamo la diferencia.
+  //
+  // Vacio = van al mismo mail que las facturas, que es lo normal. Es un campo aparte y no
+  // un reemplazo porque solo cambia el destino de las NC: si se cargara en `email`, las
+  // facturas tambien empezarian a ir a Compras.
+  email_nc?: string;
   // El lugar fisico donde se baja la mercaderia, cuando no alcanza con el nombre del
   // cliente. Heroica son DOS razones sociales que se facturan por separado y se entregan
   // en un solo lugar: para el repartidor eso es una parada, no dos clientes distintos que

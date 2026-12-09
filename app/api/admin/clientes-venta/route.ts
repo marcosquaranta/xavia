@@ -50,7 +50,7 @@ export async function PATCH(req: NextRequest) {
     if ('remito_por_mail' in fields) await asegurarColumna('Clientes', 'remito_por_mail');
     // Sin esto, updateRow escribe en una columna que no existe y lo descarta en silencio:
     // la marca se veria guardada en pantalla y la factura seguiria saliendo al emitirse.
-    const columnasComprobante = ['comprobante_diferido', 'email_copia_comprobante'].filter((k) => k in fields);
+    const columnasComprobante = ['comprobante_diferido', 'email_copia_comprobante', 'email_nc'].filter((k) => k in fields);
     if (columnasComprobante.length) await asegurarColumnas('Clientes', columnasComprobante);
     if ('punto_entrega' in fields) await asegurarColumna('Clientes', 'punto_entrega');
     // Datos de cobranza, editables desde la ficha del cliente además de desde Cobranzas: es

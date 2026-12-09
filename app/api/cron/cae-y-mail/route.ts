@@ -3,7 +3,7 @@ import { isAdmin } from '@/lib/auth';
 import { readSheet, updateRow } from '@/lib/sheets';
 import type { ClienteVenta, ConfigItem } from '@/lib/types';
 import { getComprobantes, solicitarCae, enviarComprobantePorMail } from '@/lib/xubio';
-import { mailDelCliente } from '@/lib/remitos';
+import { mailDelCliente, mailParaNotaCredito } from '@/lib/remitos';
 import { registrarEmitidas } from '@/lib/caePendientes';
 import { direccionesDeMail } from '@/lib/recordatoriosCobro';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
@@ -149,7 +149,10 @@ export async function GET(req: NextRequest) {
 
     const plan = sinCae.map((c: any) => {
       const cli = porNombre.get(norm(String(c?.cliente?.nombre || '')));
-      const m = mailDelCliente(cli);
+      // Si es nota de credito y el cliente tiene una direccion propia para NC, va ahi. Se
+      // decide ACA, antes de armar el plan, porque `esNC` ya se calcula en este mismo map.
+      const esNotaC = Number(c?.tipo) !== 1 || esNotaDeCredito.has(claveNum(c?.numeroDocumento));
+      const m = esNotaC ? mailParaNotaCredito(cli) : mailDelCliente(cli);
       return {
         transaccionid: Number(c?.transaccionid) || 0,
         numero: String(c?.numeroDocumento || ''),
@@ -164,7 +167,7 @@ export async function GET(req: NextRequest) {
         // registro de envíos se guía por la dirección del cliente para decidir si reintentar.
         copias: direccionesDeMail((cli as any)?.email_copia_comprobante).filter((x) => !m.emails.includes(x)),
         mailDe: m.de,
-        esNC: Number(c?.tipo) !== 1 || esNotaDeCredito.has(claveNum(c?.numeroDocumento)),
+        esNC: esNotaC,
       };
     });
 

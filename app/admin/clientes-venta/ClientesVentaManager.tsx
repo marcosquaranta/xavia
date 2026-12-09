@@ -296,6 +296,7 @@ function ClienteRow({ c, precios, cambios, onSaved, todos = [], extrasUnidad = [
     remito_por_mail: (c as any).remito_por_mail === 'SI' ? 'SI' : 'NO',
     comprobante_diferido: (c as any).comprobante_diferido === 'SI' ? 'SI' : 'NO',
     email_copia_comprobante: String((c as any).email_copia_comprobante || ''),
+    email_nc: String((c as any).email_nc || ''),
     punto_entrega: String((c as any).punto_entrega || ''),
     recordatorio_cobro: (c as any).recordatorio_cobro === 'SI' ? 'SI' : 'NO',
     retencion_ganancias_pct: String((c as any).retencion_ganancias_pct || ''),
@@ -589,6 +590,18 @@ Esto NO se puede deshacer. ¿Confirmás?`;
                   <input value={fields.email_copia_comprobante || ''} disabled={saving}
                     onChange={e => setFields(f => ({ ...f, email_copia_comprobante: e.target.value }))}
                     placeholder="administracion@xavia.com.ar"
+                    style={{ width: '100%', fontSize: '12px', padding: '4px 6px' }} />
+
+                  {/* Solo las NC. Hay clientes donde la factura y la nota de credito las
+                      mira gente distinta: la factura la recibe quien la carga, y la NC la
+                      tiene que ver Compras, que es quien reclamo la diferencia. */}
+                  <label style={{ fontSize: '11px', display: 'block', marginTop: '7px' }}
+                    title="Direccion DEL CLIENTE a la que van solo sus notas de credito. Vacio = van al mismo mail que las facturas. Separadas por coma.">
+                    Mail solo para sus notas de credito
+                  </label>
+                  <input value={fields.email_nc || ''} disabled={saving}
+                    onChange={e => setFields(f => ({ ...f, email_nc: e.target.value }))}
+                    placeholder="(vacio: va al mismo mail que las facturas)"
                     style={{ width: '100%', fontSize: '12px', padding: '4px 6px' }} />
                 </div>
                 <div>

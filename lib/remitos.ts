@@ -61,6 +61,19 @@ export function mailDelCliente(c: ClienteVenta | undefined): { email: string; em
   return { email: '', emails: [], de: 'ninguno' };
 }
 
+// El mail al que va una NOTA DE CREDITO. Si el cliente tiene cargada una direccion propia
+// para NC, gana; si no, va a donde van sus facturas.
+//
+// Existe porque hay clientes donde la factura y la nota de credito las mira gente distinta:
+// la factura la recibe quien la carga, y la NC la tiene que ver Compras, que es quien
+// reclamo la diferencia. Mandarle la NC al que carga facturas significa que el que reclama
+// nunca se entera de que ya se le acredito, y vuelve a reclamar.
+export function mailParaNotaCredito(c: ClienteVenta | undefined): { email: string; emails: string[]; de: Remito['emailDe'] | 'nc' } {
+  const propio = direccionesDeMail((c as any)?.email_nc);
+  if (propio.length) return { email: propio[0], emails: propio, de: 'nc' };
+  return mailDelCliente(c);
+}
+
 export interface ArticuloRemito { key: string; label: string; unidad?: string }
 
 // Las facturas emitidas en los últimos `dias`, con su detalle, listas para hacer el remito.
