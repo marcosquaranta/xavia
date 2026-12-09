@@ -117,12 +117,26 @@ const titleStyle: React.CSSProperties = { margin: '0 0 12px', fontSize: '13px', 
 const labelProyeccion = ({ x, y, width, value }: any) =>
   value > 0 ? <text x={x + width / 2} y={y - 6} textAnchor="middle" fontSize={10} fontWeight={700} fill={INK_SECUNDARIA}>≈{fmtEntero(value)}</text> : null;
 
-// El label de los tramos de cajón: el número de BULTOS, no la altura de la barra. Es el dato
-// que sirve para hablar con el galpón y con el cliente, y el que no está en ningún otro lado.
-const labelCajones = ({ x, y, width, height, value }: any) =>
-  value > 0 && height > 13
-    ? <text x={x + width / 2} y={y + height / 2 + 3.5} textAnchor="middle" fontSize={10} fontWeight={700} fill="#1f2937">{fmtEntero(value)} cj</text>
-    : null;
+// ── El label de los tramos de cajón ────────────────────────────────────────────────
+//
+// Dice los BULTOS y, al lado, la altura de la barra. Las dos, y no solo los bultos.
+//
+// La altura del tramo ya es el equivalente en paquetes POR PESO —un cajón de 5 kg con
+// paquetes de 100 g mide 50, no 1—, así que la proporción siempre estuvo bien. Lo que no
+// se podía era verificarlo: el rótulo decía "12 cj" encima de un tramo de 500 de alto, y
+// leído así parece que doce cajones ocupan quinientas unidades, o sea que el gráfico está
+// mal. Con las dos cifras juntas la escala se lee sola.
+//
+// Si el tramo es muy finito entra solo el número de cajones: el dato que no está en
+// ningún otro lado es ese, la altura se puede medir con el eje.
+const labelCajones = (alturas: number[]) => ({ x, y, width, height, value, index }: any) => {
+  if (!(value > 0) || height <= 13) return null;
+  const paq = alturas[index] || 0;
+  const txt = height > 26 && paq > 0 ? `${fmtEntero(value)} cj · ${fmtEntero(paq)} paq` : `${fmtEntero(value)} cj`;
+  return (
+    <text x={x + width / 2} y={y + height / 2 + 3.5} textAnchor="middle" fontSize={10} fontWeight={700} fill="#1f2937">{txt}</text>
+  );
+};
 
 export function GraficoVentaPorArticulo({ datos }: { datos: PuntoArticulo[] }) {
   const ultimo = datos[datos.length - 1];
@@ -134,7 +148,9 @@ export function GraficoVentaPorArticulo({ datos }: { datos: PuntoArticulo[] }) {
           paquetes. El tramo claro de cada barra es lo que salió a granel, rotulado en
           cajones. */}
       <p style={{ margin: '-6px 0 10px', fontSize: '11px', color: INK_SECUNDARIA, lineHeight: 1.5 }}>
-        El tramo claro de cada barra es lo que salió <strong>en cajón</strong> (rotulado en cajones; la altura es su equivalente en paquetes).
+        El tramo claro de cada barra es lo que salió <strong>en cajón</strong>, rotulado con los bultos y con su altura:
+        la barra mide el <strong>equivalente en paquetes por peso</strong>, no la cantidad de cajones — un cajón pesa
+        lo que pesan muchos paquetes y ocupa lo que le corresponde.
         {ultimo && ultimo.cajones > 0 && (
           <> Este mes: <strong>{fmtEntero(ultimo.cajones)} cajones</strong>, {ultimo.pctCajones}% del volumen.</>
         )}
@@ -172,14 +188,14 @@ export function GraficoVentaPorArticulo({ datos }: { datos: PuntoArticulo[] }) {
             <LabelList dataKey="ruculaPaq" position="inside" fill="#fff" fontSize={10} fontWeight={700} formatter={(v: number) => v > 0 ? fmtEntero(v) : ''} />
           </Bar>
           <Bar dataKey="ruculaCaj" name="Rúcula en cajón" stackId="a" fill={CAJON_RUCULA} stroke="#fff" strokeWidth={2}>
-            <LabelList dataKey="ruculaCajones" content={labelCajones} />
+            <LabelList dataKey="ruculaCajones" content={labelCajones(datos.map((d) => d.ruculaCaj))} />
           </Bar>
           <Bar dataKey="proyRucula" stackId="a" fill={CATEGORICOS[0]} fillOpacity={0.12} stroke={CATEGORICOS[0]} strokeWidth={1.5} strokeDasharray="3 3" legendType="none" />
           <Bar dataKey="lechugaPaq" name="Lechuga (pl.)" stackId="a" fill={CATEGORICOS[1]} stroke="#fff" strokeWidth={2}>
             <LabelList dataKey="lechugaPaq" position="inside" fill="#fff" fontSize={10} fontWeight={700} formatter={(v: number) => v > 0 ? fmtEntero(v) : ''} />
           </Bar>
           <Bar dataKey="lechugaCaj" name="Lechuga en cajón" stackId="a" fill={CAJON_LECHUGA} stroke="#fff" strokeWidth={2}>
-            <LabelList dataKey="lechugaCajones" content={labelCajones} />
+            <LabelList dataKey="lechugaCajones" content={labelCajones(datos.map((d) => d.lechugaCaj))} />
           </Bar>
           <Bar dataKey="proyLechuga" stackId="a" fill={CATEGORICOS[1]} fillOpacity={0.12} stroke={CATEGORICOS[1]} strokeWidth={1.5} strokeDasharray="3 3" legendType="none" />
           <Bar dataKey="albahaca" name="Albahaca (pl.)" stackId="a" fill={CATEGORICOS[2]} stroke="#fff" strokeWidth={2} radius={[4, 4, 0, 0]}>

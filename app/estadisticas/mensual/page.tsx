@@ -26,7 +26,9 @@ import GraficoValorComercial from '@/app/ventas/GraficoValorComercial';
 import { ultimaSubaPorClienteRecord } from '@/lib/preciosHistoricoServer';
 import CopiarInformeBoton from './CopiarInformeBoton';
 import { descartePorFaseMes } from '@/lib/descarte';
-import { PROD_KEYS } from '@/lib/articulos';
+import { PROD_KEYS } from '@/lib/articulos';
+// En rúcula un paquete son 3 posiciones/plantas; en lechuga y albahaca, una.
+import { POSPAQ } from '@/lib/planificacion';
 export const dynamic = 'force-dynamic';
 
 const esRuculaV = (v: string) => { const x = String(v || '').toLowerCase(); return x.includes('rucula') || x.includes('rúcula'); };
@@ -256,8 +258,15 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
 
   // ── 1. VENTAS ──
   const evolArticulo = evolucionVentaPorArticulo(ventasRep, 12, historicas, undefined, lotes);
-  const evolClienteMensual = evolucionVentaPorCliente(ventasRep, clientes, 6, 6, lotes);
-  const evolPrecio = evolucionPrecioPromedio(ventasRep, precios, clientes, 12, lotes);
+  // ── Cuatro meses y no seis ni doce ───────────────────────────────────────────────
+  //
+  // Marcos, 9-dic-2026. Son series por cliente y por producto: con seis o doce meses son
+  // doce barras de seis colores cada una, y lo que se busca mirando esto es si el cliente
+  // viene subiendo o bajando AHORA. Cuatro meses contestan eso y entran en una pantalla.
+  // El histórico largo vive en /estadisticas, que es la pantalla que existe para eso.
+  const MESES_VENTANA_VENTAS = 4;
+  const evolClienteMensual = evolucionVentaPorCliente(ventasRep, clientes, MESES_VENTANA_VENTAS, 6, lotes);
+  const evolPrecio = evolucionPrecioPromedio(ventasRep, precios, clientes, MESES_VENTANA_VENTAS, lotes);
   // Mismo gráfico que en Ventas: ventana móvil de 30 días, pero terminando en el MES DEL
   // INFORME (refDate) y no en hoy — mirando el informe de un mes ya cerrado tiene que
   // mostrar los clientes de ese momento, no los de ahora.
@@ -343,7 +352,10 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
   });
 
   // ── KPI 1: Ocupación de posiciones — promedio mensual por cultivo, hasta el cierre del mes elegido ──
-  const ocupacionMensualRep = ocupacionMensualPorCultivo(ocupHistRows, ubicaciones, 6, refDate);
+  // Tres meses. La ocupación se mueve despacio y de a poco: con seis meses, la mitad del
+  // ancho del gráfico es historia que ya no se puede cambiar, y el tramo reciente —el
+  // único accionable— queda apretado contra el borde derecho. (Marcos, 9-dic-2026.)
+  const ocupacionMensualRep = ocupacionMensualPorCultivo(ocupHistRows, ubicaciones, 3, refDate);
   // Plantas perdidas por subocupación este mes — traduce tubos vacíos-día a plantas
   // usando el ciclo F2 ACTUAL del mes elegido como referencia (no un promedio fijo ni
   // un default): un tubo vacío durante todo un ciclo es una cosecha completa perdida.
@@ -510,6 +522,40 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
             como HTML enriquecido, para pegar directo en Gmail/Outlook con Ctrl+V. */}
         <div id="informe-contenido">
 
+        {/* ══ LO QUE HAY QUE MIRAR ══
+            Lo primero de la pantalla, arriba hasta de los KPIs. Estaba debajo del bloque
+            de indicadores, que son cuatro tarjetas con gráficos: para llegar acá había que
+            pasar por todo eso, y lo que decide si vale la pena leer el informe es
+            justamente esto. Si el informe no dice por dónde empezar, se lee entero o no se
+            lee — y con esa altura de scroll, no se lee. (Marcos, 9-dic-2026.)
+
+            No agrega información: lee los mismos números de abajo. Por eso puede ir
+            primero sin que falte contexto. */}
+        <div style={{ border: `2px solid ${alertasInf.some(a => a.nivel === 'alta') ? '#fecaca' : '#e5e7eb'}`,
+          background: alertasInf.some(a => a.nivel === 'alta') ? '#fef2f2' : '#fafafa',
+          borderRadius: '10px', padding: '13px 15px', marginBottom: '16px' }}>
+          <p style={{ margin: '0 0 7px', fontSize: '13px', fontWeight: 800, color: '#374151', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+            Qué mirar de este mes
+          </p>
+          {alertasInf.length === 0 ? (
+            <p style={{ margin: 0, fontSize: '13px', color: '#166534' }}>
+              ✓ Nada se movió fuera de lo normal. El mes se puede leer tranquilo.
+            </p>
+          ) : (
+            <ul style={{ margin: 0, paddingLeft: '18px' }}>
+              {alertasInf.map((a, i) => (
+                <li key={i} style={{ marginBottom: '5px', fontSize: '13px', lineHeight: 1.5 }}>
+                  <strong style={{ color: a.nivel === 'alta' ? '#991b1b' : a.nivel === 'media' ? '#92400e' : '#1d4ed8' }}>
+                    {a.titulo}
+                  </strong>
+                  {a.detalle && <span style={{ color: '#6b7280' }}> — {a.detalle}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+
         {/* ══ INDICADORES OPERATIVOS MARCE — mismos 3 KPIs que en Estadísticas, acá
             recalculados hasta el cierre del mes elegido ══ */}
         {/* Fondo blanco y sin degradados: este bloque se copia y se pega en un mail, y los
@@ -547,14 +593,14 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
                 </p>
               )}
               {evoOcupacionCultivoRep.series.some((s) => s.puntos.length > 0)
-                ? <GraficoEvolucion series={evoOcupacionCultivoRep.series} labels={evoOcupacionCultivoRep.labels} hoyIdx={evoOcupacionCultivoRep.hoyIdx} unidad="%" yMin={0} yMax={100} />
+                ? <GraficoEvolucion series={evoOcupacionCultivoRep.series} labels={evoOcupacionCultivoRep.labels} hoyIdx={evoOcupacionCultivoRep.hoyIdx} unidad="%" yMin={50} yMax={100} />
                 : <p style={{ color: '#9ca3af', fontSize: '12px', textAlign: 'center', padding: '16px' }}>Sin histórico de ocupación todavía.</p>}
               <Link href="/ocupacion" style={{ fontSize: '11px', color: '#2563eb', textDecoration: 'none', fontWeight: 600, display: 'inline-block', marginTop: '8px' }}>Ver detalle en Ocupación →</Link>
             </div>
 
             <div style={{ ...cardStyle, margin: 0, border: '1px solid #f3f4f6' }}>
               <p style={{ margin: '0 0 2px', fontSize: '12.5px', fontWeight: 700 }}>2. Eficiencia Siembra → Cosecha</p>
-              <p style={{ margin: '0 0 6px', fontSize: '11px', color: '#9ca3af' }}>% que llega vivo a cosecha, según descarte de las 3 etapas — sin ventas ni cámara.</p>
+              <p style={{ margin: '0 0 6px', fontSize: '11px', color: '#9ca3af' }}>% que llega vivo a cosecha</p>
               <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px', marginBottom: '6px' }}>
                 <strong style={{ fontSize: '28px', color: '#111827' }}>{eficienciaUltimoMesRep ? `${eficienciaUltimoMesRep.pctGlobal}%` : '—'}</strong>
                 <span style={{ fontSize: '11px', color: '#9ca3af' }}>{eficienciaUltimoMesRep?.mes.label ?? 'sin datos'}</span>
@@ -576,10 +622,12 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
                     );
                   })}
                 </p>
+                {/* Esta no se saca aunque sobren aclaraciones: sin ella el numero se lee
+                    como si cubriera todo el volumen del mes, y no lo cubre. Es la unica
+                    que cambia lo que el numero significa. */}
                 {eficienciaUltimoMesRep.mes.pctSinMedir > 0 && (
                   <p style={{ margin: '0 0 10px', fontSize: '10.5px', color: '#b45309', lineHeight: 1.4 }}>
-                    El {eficienciaUltimoMesRep.mes.pctSinMedir}% del volumen del mes no se mide: cosechar por paquete cuenta
-                    los paquetes armados, no las plantas que no llegaron. El número de arriba es solo sobre el resto.
+                    No cubre el {eficienciaUltimoMesRep.mes.pctSinMedir}% del volumen: lo cosechado por paquete no se mide.
                   </p>
                 )}
                 </>
@@ -599,42 +647,85 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
                 informe del mes. Va acá, en su propio bloque y en su propia unidad. */}
             <div style={{ ...cardStyle, margin: 0, border: '1px solid #f3f4f6' }}>
               <p style={{ margin: '0 0 2px', fontSize: '12.5px', fontWeight: 700 }}>2b. Descarte del mes</p>
+              {/* ── Todo en plantas ──────────────────────────────────────────────────
+                  Marcos, 9-dic-2026: "ponelo en cantidad de plantas". La cámara venía en
+                  PAQUETES y las tres etapas en plantas, en la misma tabla y sin forma de
+                  sumarlas: en rúcula un paquete son 3 plantas, así que la columna mostraba
+                  un tercio de la pérdida y al lado de las otras parecía chica. Ahora las
+                  cinco columnas son plantas y hay un total, que es el número que se busca
+                  cuando se mira esta tabla: cuántas plantas perdió el mes. */}
               <p style={{ margin: '0 0 8px', fontSize: '11px', color: '#9ca3af' }}>
-                Las tres etapas de cultivo en plantas, y la cámara en paquetes — producto terminado que se tiró.
+                Todo en plantas. La cámara es producto terminado que se tiró, convertido a plantas
+                (en rúcula, 1 paquete = {POSPAQ} plantas). “De baja” son lotes que se perdieron enteros.
               </p>
               {!descarteMesRep ? (
                 <p style={{ color: '#9ca3af', fontSize: '12px' }}>Sin descarte cargado en el mes.</p>
               ) : (
-                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
-                  <thead>
-                    <tr style={{ color: '#9ca3af', fontSize: '10.5px', textTransform: 'uppercase' }}>
-                      <th style={{ textAlign: 'left', padding: '3px 4px' }}>Cultivo</th>
-                      <th style={{ textAlign: 'right', padding: '3px 4px' }}>Plantín→F1</th>
-                      <th style={{ textAlign: 'right', padding: '3px 4px' }}>F1→F2</th>
-                      <th style={{ textAlign: 'right', padding: '3px 4px' }}>F2→Cosecha</th>
-                      <th style={{ textAlign: 'right', padding: '3px 4px', color: '#b45309' }}>Cámara (paq)</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(['rucula', 'lechuga_crespa', 'lechuga_roble', 'albahaca'] as const).map((c) => {
-                      const d = descarteMesRep[c];
-                      const hay = d.plantinF1 + d.f1F2 + d.f2Cosecha + d.camara;
-                      if (hay <= 0) return null;
-                      const nom = c === 'rucula' ? 'Rúcula' : c === 'lechuga_crespa' ? 'Crespa' : c === 'lechuga_roble' ? 'Roble' : 'Albahaca';
-                      return (
-                        <tr key={c} style={{ borderTop: '1px solid #f3f4f6' }}>
-                          <td style={{ padding: '4px' }}>{nom}</td>
-                          <td style={{ padding: '4px', textAlign: 'right' }}>{Math.round(d.plantinF1).toLocaleString('es-AR')}</td>
-                          <td style={{ padding: '4px', textAlign: 'right' }}>{Math.round(d.f1F2).toLocaleString('es-AR')}</td>
-                          <td style={{ padding: '4px', textAlign: 'right' }}>{Math.round(d.f2Cosecha).toLocaleString('es-AR')}</td>
-                          <td style={{ padding: '4px', textAlign: 'right', fontWeight: 700, color: d.camara > 0 ? '#b45309' : '#d1d5db' }}>
-                            {Math.round(d.camara).toLocaleString('es-AR')}
-                          </td>
+                (() => {
+                  const CULTIVOS = ['rucula', 'lechuga_crespa', 'lechuga_roble', 'albahaca'] as const;
+                  const NOM = { rucula: 'Rúcula', lechuga_crespa: 'Crespa', lechuga_roble: 'Roble', albahaca: 'Albahaca' };
+                  // En rúcula el paquete son 3 plantas; en lechuga y albahaca el paquete ES
+                  // una planta. Sin convertir, la columna de cámara suma peras con manzanas.
+                  const aPlantas = (c: typeof CULTIVOS[number], paq: number) => Math.round(paq * (c === 'rucula' ? POSPAQ : 1));
+                  const filas = CULTIVOS.map((c) => {
+                    const d = descarteMesRep[c];
+                    const camara = aPlantas(c, d.camara);
+                    const bajas = Math.round(d.bajas || 0);
+                    return {
+                      c, nom: NOM[c],
+                      plantinF1: Math.round(d.plantinF1), f1F2: Math.round(d.f1F2), f2Cosecha: Math.round(d.f2Cosecha),
+                      camara, bajas,
+                      total: Math.round(d.plantinF1) + Math.round(d.f1F2) + Math.round(d.f2Cosecha) + camara + bajas,
+                    };
+                  }).filter((f) => f.total > 0);
+                  if (filas.length === 0) return <p style={{ color: '#9ca3af', fontSize: '12px' }}>Sin descarte cargado en el mes.</p>;
+                  const sum = (k: 'plantinF1' | 'f1F2' | 'f2Cosecha' | 'camara' | 'bajas' | 'total') => filas.reduce((a, f) => a + f[k], 0);
+                  const N = (v: number) => v > 0 ? v.toLocaleString('es-AR') : <span style={{ color: '#e5e7eb' }}>—</span>;
+                  const th: React.CSSProperties = { textAlign: 'right', padding: '4px 5px', fontWeight: 600 };
+                  const td: React.CSSProperties = { padding: '5px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' };
+                  return (
+                    <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+                      <thead>
+                        <tr style={{ color: '#9ca3af', fontSize: '10px', textTransform: 'uppercase', letterSpacing: '0.3px' }}>
+                          <th style={{ textAlign: 'left', padding: '4px 5px', fontWeight: 600 }}>Cultivo</th>
+                          <th style={th}>Plantín<br />→F1</th>
+                          <th style={th}>F1<br />→F2</th>
+                          <th style={th}>F2<br />→Cosecha</th>
+                          <th style={{ ...th, color: '#b45309' }}>Cámara</th>
+                          <th style={{ ...th, color: '#6b7280' }}>De baja</th>
+                          <th style={{ ...th, color: '#374151' }}>Total</th>
                         </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
+                      </thead>
+                      <tbody>
+                        {filas.map((f) => (
+                          <tr key={f.c} style={{ borderTop: '1px solid #f3f4f6' }}>
+                            <td style={{ padding: '5px' }}>{f.nom}</td>
+                            <td style={td}>{N(f.plantinF1)}</td>
+                            <td style={td}>{N(f.f1F2)}</td>
+                            <td style={td}>{N(f.f2Cosecha)}</td>
+                            <td style={{ ...td, color: f.camara > 0 ? '#b45309' : undefined, fontWeight: f.camara > 0 ? 700 : 400 }}>{N(f.camara)}</td>
+                            <td style={{ ...td, color: f.bajas > 0 ? '#6b7280' : undefined }}>{N(f.bajas)}</td>
+                            <td style={{ ...td, fontWeight: 700 }}>{N(f.total)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      {/* El total es el número que se busca al mirar esta tabla: cuántas
+                          plantas perdió el mes. Sin él hay que sumar veinte celdas de
+                          cabeza, y nadie lo hace. */}
+                      <tfoot>
+                        <tr style={{ borderTop: '2px solid #e5e7eb', fontWeight: 700 }}>
+                          <td style={{ padding: '6px 5px' }}>Total</td>
+                          <td style={td}>{N(sum('plantinF1'))}</td>
+                          <td style={td}>{N(sum('f1F2'))}</td>
+                          <td style={td}>{N(sum('f2Cosecha'))}</td>
+                          <td style={{ ...td, color: '#b45309' }}>{N(sum('camara'))}</td>
+                          <td style={{ ...td, color: '#6b7280' }}>{N(sum('bajas'))}</td>
+                          <td style={{ ...td, fontSize: '13px' }}>{N(sum('total'))}</td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  );
+                })()
               )}
               <Link href="/estadisticas#descarte-por-fase" style={{ fontSize: '11px', color: '#2563eb', textDecoration: 'none', fontWeight: 600, display: 'inline-block', marginTop: '8px' }}>Ver la evolución mes a mes →</Link>
             </div>
@@ -649,33 +740,6 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
               <a href="#productividad-paq" style={{ fontSize: '11px', color: '#2563eb', textDecoration: 'none', fontWeight: 600, display: 'inline-block', marginTop: '8px' }}>Ver evolución en paquetes/hora ↓</a>
             </div>
           </div>
-        </div>
-
-        {/* ══ LO QUE HAY QUE MIRAR ══
-            Primero de todo y antes de cualquier número: si el informe no dice por dónde
-            empezar, se lee entero o no se lee. */}
-        <div style={{ border: `2px solid ${alertasInf.some(a => a.nivel === 'alta') ? '#fecaca' : '#e5e7eb'}`,
-          background: alertasInf.some(a => a.nivel === 'alta') ? '#fef2f2' : '#fafafa',
-          borderRadius: '10px', padding: '13px 15px', marginBottom: '16px' }}>
-          <p style={{ margin: '0 0 7px', fontSize: '13px', fontWeight: 800, color: '#374151', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
-            Qué mirar de este mes
-          </p>
-          {alertasInf.length === 0 ? (
-            <p style={{ margin: 0, fontSize: '13px', color: '#166534' }}>
-              ✓ Nada se movió fuera de lo normal. El mes se puede leer tranquilo.
-            </p>
-          ) : (
-            <ul style={{ margin: 0, paddingLeft: '18px' }}>
-              {alertasInf.map((a, i) => (
-                <li key={i} style={{ marginBottom: '5px', fontSize: '13px', lineHeight: 1.5 }}>
-                  <strong style={{ color: a.nivel === 'alta' ? '#991b1b' : a.nivel === 'media' ? '#92400e' : '#1d4ed8' }}>
-                    {a.titulo}
-                  </strong>
-                  {a.detalle && <span style={{ color: '#6b7280' }}> — {a.detalle}</span>}
-                </li>
-              ))}
-            </ul>
-          )}
         </div>
 
         {/* ══ 1. VENTAS ══ */}
