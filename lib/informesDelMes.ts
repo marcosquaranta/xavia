@@ -258,17 +258,14 @@ export function htmlVentas(d: DatosMes, alertas: AlertaInforme[], url: string): 
           }),
           `${N(v.cajonesEnLaCalle)} cajones afuera, a hoy. En rojo, más de un mes parados.`)
       : '')
-    // ── Clientes que dejaron de pedir ───────────────────────────────────────────────
-    + (v.sinPedir.length
-      ? tablaCols('Clientes que dejaron de pedir',
-          ['Cliente', 'Hace', 'Compraba'],
-          v.sinPedir.map((c) => [
-            esc(c.nombre),
-            `<span style="color:${c.dias >= 14 ? ROJO : NARANJA}">${c.dias} d</span>`,
-            c.unidades > 0 ? `${N(c.unidades)} u` : '—',
-          ]),
-          'A hoy. Ordenados por tiempo sin pedir; lo que compraban es en las últimas 8 semanas.')
-      : '');
+    // ── Lo que ya NO va acá: los clientes que dejaron de pedir ──────────────────────
+    //
+    // Estuvo un día. Marcos lo sacó (10-dic-2026) y tiene razón: a quién llamar es una
+    // decisión de esta semana, no de fin de mes. El informe mensual se lee el 2 o el 3, y
+    // un cliente que dejó de pedir el 8 ya lleva tres semanas sin que nadie lo llame — para
+    // cuando aparece acá, el aviso llega tarde. Vive en el reporte semanal, que sale lunes
+    // y jueves, que es la frecuencia a la que se puede hacer algo.
+    + '';
   return envoltorio(`Ventas — ${d.label}`, 'Informe de ventas', cuerpo, url);
 }
 

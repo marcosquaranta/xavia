@@ -1132,12 +1132,18 @@ export async function obtenerDatosReporteSemanal(): Promise<ReporteSemanalData> 
     // La gravedad sale de las dos cosas juntas, no de una: los días sin pedir y lo que
     // compraba. Perder a alguien que movía 3.000 unidades es otra cosa que perder a uno
     // que movía 60, y que haga tres semanas no es lo mismo que que haga una.
-    const sinPedir = clientesSinPedir(ventas, clientes, hastaHoy);
+    //
+    // Y van solo los de MÁS DE UNA SEMANA (pedido de Marcos, 10-dic-2026). El cálculo de
+    // base entra a los 7 días, que para un cliente que pide dos veces por semana es una
+    // sola vez que no pidió: puede ser un feriado, un stock que le sobró o que pidió el
+    // jueves en vez del martes. Nombrarlo igual llena la lista de clientes que la semana
+    // que viene van a estar pidiendo de nuevo, y es así como se deja de leer el bloque
+    // entero. Pasada la semana ya no es una salteada: dejó de pedir.
+    const DIAS_MINIMO_SEMANAL = 7;
+    const sinPedir = clientesSinPedir(ventas, clientes, hastaHoy).filter((c) => c.dias > DIAS_MINIMO_SEMANAL);
     for (const c of sinPedir.slice(0, 8)) {
       const grande = c.unidadesUltimas8Semanas >= 500;
-      const tono: TonoDestacado = (c.dias >= 14 || (c.dias >= 10 && grande)) ? 'malo'
-        : (c.dias >= 7 || grande) ? 'aviso'
-        : 'neutro';
+      const tono: TonoDestacado = (c.dias >= 14 || (c.dias >= 10 && grande)) ? 'malo' : 'aviso';
       alertasVenta.push({
         area: 'ventas',
         id: `sin-pedir-${c.id_control}`,

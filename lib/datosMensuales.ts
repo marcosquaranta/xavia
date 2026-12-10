@@ -8,7 +8,6 @@ import { cicloMesPromedio } from './estadisticas';
 import { evolucionVentaPorArticulo, evolucionVentaPorCliente, resumenMesActual, evolucionPrecioPromedio } from './estadisticasVentas';
 import { evolucionEnsaladas, tiposDeEnsalada } from './ensaladas';
 import { saldoPorCliente } from './cajones';
-import { clientesSinPedir } from './clientesSinPedir';
 import { tablaProductividad } from './productividadTabla';
 import { calcularCapacidadProductiva, resumenCiclosPorCultivoYNave } from './capacidadProductiva';
 import { calcularEERR, lineaDeCategoria } from './eerr';
@@ -65,7 +64,6 @@ export interface DatosMes {
     ensaladas: { total: number; varPct: number | null; clientes: number; porTipo: { label: string; cantidad: number }[] };
     cajonesEnLaCalle: number;
     cajonesPorCliente: { nombre: string; saldo: number; dias: number | null }[];
-    sinPedir: { nombre: string; dias: number; unidades: number }[];
   };
   // Stocks y usos salieron del informe de operaciones: son de Franco, no de Marcelo. Un
   // informe que mezcla dos responsables se lee a medias — cada uno saltea la mitad que no
@@ -189,15 +187,15 @@ export async function datosDelMes(anio: number, mes: number): Promise<DatosMes> 
   const ensAct: any = iEns >= 0 ? evoEns[iEns] : null;
   const ensAnt: any = iEns > 0 ? evoEns[iEns - 1] : null;
 
-  // Cajones y clientes que dejaron de pedir: se leen A HOY y no al cierre del mes. Un
-  // cajón que sigue afuera sigue afuera, y a quién llamar es una decisión de esta semana.
-  // Por eso usan `ventas` enteras y no `ventasRep`, que está recortada al mes del informe:
-  // con el recorte, a todos los clientes les contaba los días desde el último día del mes.
+  // Los cajones se leen A HOY y no al cierre del mes: uno que sigue afuera sigue afuera.
+  // Por eso usa `ventas` enteras y no `ventasRep`, que está recortada al mes del informe.
+  //
+  // Los clientes que dejaron de pedir estuvieron acá un día y los sacó Marcos
+  // (10-dic-2026): a quién llamar es una decisión de esta semana, no de fin de mes. Están
+  // en el reporte semanal, que sale lunes y jueves.
   const saldosCaj = saldoPorCliente(cajonesMovs, clientes, hoy)
     .filter((c) => c.saldo > 0)
     .sort((a, b) => (b.diasSinMovimiento ?? -1) - (a.diasSinMovimiento ?? -1) || b.saldo - a.saldo);
-  const sinPedirMes = clientesSinPedir(ventas, clientes, hoy.toISOString().slice(0, 10))
-    .sort((a, b) => b.dias - a.dias || b.unidadesUltimas8Semanas - a.unidadesUltimas8Semanas);
 
   // ── Operaciones ───────────────────────────────────────────────────────────────────
   const ocup = [...ocupacionMensualPorCultivo(ocupHistRows, ubicaciones, 3, refDate)].reverse().find((m) => m.total.pct !== null) ?? null;
@@ -391,9 +389,6 @@ export async function datosDelMes(anio: number, mes: number): Promise<DatosMes> 
       cajonesEnLaCalle: saldosCaj.reduce((a, c) => a + c.saldo, 0),
       cajonesPorCliente: saldosCaj.slice(0, 8).map((c) => ({
         nombre: c.nombre, saldo: Math.round(c.saldo), dias: c.diasSinMovimiento ?? null,
-      })),
-      sinPedir: sinPedirMes.slice(0, 8).map((c) => ({
-        nombre: c.nombre, dias: c.dias, unidades: Math.round(c.unidadesUltimas8Semanas),
       })),
     },
     stocks: { camara: camaraStock, costoPorRubro, desvios, revisados: filasUso.length },
