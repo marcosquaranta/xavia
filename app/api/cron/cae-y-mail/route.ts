@@ -58,6 +58,32 @@ export const maxDuration = 300;
 //  · `ver=1` muestra qué haría —qué facturas y a qué direcciones— sin tocar nada.
 //  · El mail va SOLO a la dirección de la ficha del cliente. Si no tiene, no se manda y se
 //    informa: mandar la factura de un cliente a la casilla de otro es peor que no mandarla.
+// ══ ESTE BARRIDO YA NO LE ESCRIBE A NINGÚN CLIENTE ═════════════════════════════════
+//
+// Marcos, 10-dic-2026: "no sé qué pasa con esas NC pero no mandes más nada a los clientes,
+// que estamos mandando cualquier cosa".
+//
+// Tenía razón y el motivo estaba acá adentro. Una nota de crédito emitida directo en Xubio
+// no tiene fila en nuestra hoja, así que el envío no se podía anotar: al día siguiente este
+// barrido la veía igual de pendiente y se la volvía a mandar al cliente, todos los días
+// mientras entrara en la ventana. Eso ya se arregló, pero el arreglo no cambia lo de fondo:
+// este cron decide SOLO a quién le escribe, a partir de lo que encuentra en Xubio, y eso
+// incluye comprobantes que la app nunca vio. Un error acá no se descubre mirando la app:
+// se descubre cuando se queja un cliente.
+//
+// Entonces el barrido se queda con lo que sí es suyo y nadie discute: pedir el CAE —una
+// factura sin CAE no existe para AFIP, y cuanto más se acumula, peor, porque la numeración
+// correlativa deja de permitir autorizar una vieja— y avisar. El mail al cliente sale al
+// emitir (lib/facturacionEmitir.ts), que es cuando hay alguien que apretó el botón y sabe
+// qué está mandando.
+//
+// Lo que se pierde: si el envío del momento de emitir falla, ya no hay nadie que lo
+// reintente solo. Por eso el comprobante queda listado en el aviso diario como "sin mail",
+// y se manda a mano con `?numero=A-00002-00001055&mailA=` o desde Xubio.
+const NUNCA_ESCRIBIR_AL_CLIENTE = true;
+
+const BASE_APP = 'https://xavia-self.vercel.app';
+
 const DIAS_ATRAS = 10;
 
 // Hasta cuántas por corrida. Es un tope de seguridad: si algún día se acumularan cien, es
@@ -189,6 +215,10 @@ export async function GET(req: NextRequest) {
     // barrido acaba de registrar. Van en el aviso porque es un dato que se pierde: son
     // comprobantes que la app no conocía.
     const huerfanas: string[] = [];
+    // Comprobantes a los que este barrido les sacó el CAE y NO les mandó nada al cliente.
+    const sinEnviar: string[] = [];
+    // Comprobantes de hoy que existen en Xubio y no en los registros de la app.
+    const fueraDeLaApp: string[] = [];
     for (const p of plan) {
       if (!p.transaccionid) { errores.push(`${p.numero}: sin transaccionid, no se puede autorizar.`); continue; }
 
@@ -202,7 +232,9 @@ export async function GET(req: NextRequest) {
       // El mail va DESPUÉS del CAE y solo si el CAE salió: mandarle al cliente un PDF sin
       // autorizar es mandarle algo que no es una factura.
       // `mailA` es la prueba a una direccion nuestra: pisa las del cliente, no se suma.
-      const destinos = mailA ? [mailA] : p.mails;
+      // Al cliente, nunca. `mailA=` sigue andando: es una dirección NUESTRA, escrita a mano
+      // en la llamada, y es la única forma de probar el envío sin usar a un cliente.
+      const destinos = mailA ? [mailA] : (NUNCA_ESCRIBIR_AL_CLIENTE ? [] : p.mails);
       const destino = destinos.join(', ');
       let mail: { ok: boolean; error?: string } = { ok: false, error: 'no se intentó' };
       if (!sinMail && destinos.length) {
@@ -215,8 +247,12 @@ export async function GET(req: NextRequest) {
         if (!mail.ok) errores.push(`${p.numero} (${p.cliente}): CAE OK pero el mail falló — ${mail.error}`);
         // Llegó a unas y a otras no: no es un fracaso, pero hay que saber a cuál falta.
         else if ((mail as any).error) errores.push(`${p.numero} (${p.cliente}): ${(mail as any).error}`);
-      } else if (!sinMail && !destinos.length) {
+      } else if (!sinMail && !destinos.length && !NUNCA_ESCRIBIR_AL_CLIENTE) {
         errores.push(`${p.numero} (${p.cliente}): CAE OK pero el cliente no tiene mail cargado.`);
+      } else if (!sinMail && NUNCA_ESCRIBIR_AL_CLIENTE && p.mails.length) {
+        // No es un error: es lo que ahora hace a propósito. Pero tiene que verse, porque es
+        // un comprobante que el cliente NO recibió y alguien tiene que decidir qué hacer.
+        sinEnviar.push(`${p.numero} — ${p.cliente}${p.esNC ? ' (NC)' : ''}`);
       }
 
       // Queda anotado el envío: si no, esta misma red de seguridad vuelve a mandar la
@@ -284,18 +320,61 @@ export async function GET(req: NextRequest) {
     // —facturas y notas— que son los mismos que escribe la emisión, no de una cuenta
     // aparte: si saliera de otro lado, podrían no coincidir.
     const esDeHoy = (f: any) => String(f || '').slice(0, 10) === hoy;
+    // El transaccionid por número, para poder linkear cada comprobante a su pantalla. Sale
+    // de lo que Xubio ya devolvió en esta misma corrida: nuestras hojas no lo guardan todas
+    // —FacturasEmitidas no tiene la columna— y pedirlo de nuevo sería otra vuelta a la API.
+    const idPorNumero = new Map<string, number>(
+      comps.map((c: any) => [claveNum(c?.numeroDocumento), Number(c?.transaccionid) || 0]),
+    );
+    // El importe que Xubio dice, que es el que le llegó al cliente: con IVA. El de nuestra
+    // hoja es el que la app calculó, y en un cliente A son dos números distintos.
+    const importePorNumero = new Map<string, number>(
+      comps.map((c: any) => [claveNum(c?.numeroDocumento), Math.round(Math.abs(Number(c?.importetotal) || 0))]),
+    );
     const facturadoHoy = [
       ...emitidas.filter((e) => esDeHoy(e.fecha_emision)).map((e) => ({
         numero: String(e.numero || ''), cliente: String(e.cliente || ''),
         fecha: String(e.fecha_venta || hoy), esNC: false,
-        mail: String(e.mail_enviado || ''), importe: 0,
+        mail: String(e.mail_enviado || ''),
+        importe: importePorNumero.get(claveNum(e.numero)) || 0,
       })),
       ...notas.filter((n) => esDeHoy((n as any).fecha_carga)).map((n) => ({
         numero: String(n.numero_nc || ''), cliente: String(n.cliente || ''),
         fecha: String(n.fecha || hoy), esNC: true,
-        mail: String((n as any).mail_enviado || ''), importe: Math.round(Number(n.importe) || 0),
+        mail: String((n as any).mail_enviado || ''),
+        importe: importePorNumero.get(claveNum(n.numero_nc)) || Math.round(Number(n.importe) || 0),
       })),
     ];
+    // ── Y lo que se emitió hoy directo en Xubio ──────────────────────────────────────
+    //
+    // Los dos registros de arriba son los de la app: solo saben de lo que salió por la app.
+    // Un comprobante hecho a mano en Xubio no está en ninguno — y son justamente los que
+    // nadie va a ver, porque no dejan rastro de este lado. Como la lista es para saber qué
+    // se mandó, la fuente tiene que ser Xubio, que es donde existen todos.
+    const yaListado = new Set(facturadoHoy.map((h) => claveNum(h.numero)));
+    for (const c of comps as any[]) {
+      if (String(c?.fecha || '').slice(0, 10) !== hoy) continue;
+      const nro = String(c?.numeroDocumento || '');
+      if (!nro || yaListado.has(claveNum(nro))) continue;
+      yaListado.add(claveNum(nro));
+      facturadoHoy.push({
+        numero: nro, cliente: String(c?.cliente?.nombre || ''), fecha: hoy,
+        esNC: Number(c?.tipo) === 3 || esNotaDeCredito.has(claveNum(nro)),
+        // Vacío de verdad: la app no tiene registro de que se haya enviado. Decir "no se
+        // le envió" sería afirmar algo que no sabemos — pudo mandarse desde Xubio a mano.
+        mail: '', importe: Math.round(Math.abs(Number(c?.importetotal) || 0)),
+      });
+      fueraDeLaApp.push(nro);
+    }
+    facturadoHoy.sort((a, b) => Number(a.esNC) - Number(b.esNC) || a.numero.localeCompare(b.numero));
+
+    // Cada comprobante, linkeado a su detalle. Marcos, 10-dic-2026: "dejame hacer click en
+    // cada una para ver qué tiene". Sin el id no hay link: se muestra el número pelado en
+    // vez de un link roto.
+    const linkDe = (numero: string) => {
+      const id = idPorNumero.get(claveNum(numero)) || 0;
+      return id ? `${BASE_APP}/facturacion/comprobante/${id}` : '';
+    };
     // Lo que este barrido destrabó ya está en `hechos`: si un comprobante de hoy aparece en
     // los dos lados, se marca y no se lista dos veces.
     const destrabadoHoy = new Set(hechos.map((h) => claveNum(h.numero)));
@@ -338,12 +417,39 @@ export async function GET(req: NextRequest) {
               <div style="font-size:14px;font-weight:800;color:#b91c1c;margin-bottom:6px">${errores.length} para mirar</div>
               <ul style="margin:0;padding-left:18px;font-size:12.5px;color:#7f1d1d;line-height:1.6">${errores.map((e) => `<li>${e}</li>`).join('')}</ul>
             </div>` : ''}
-            ${facturadoHoy.length ? `<p style="margin:0 0 6px;font-size:13px;color:#374151">Facturado hoy:</p>
-            <ul style="margin:0 0 12px;padding-left:18px;font-size:12.5px;color:#374151;line-height:1.6">
-              ${facturadoHoy.map((h) => `<li>${h.esNC ? '<strong>NC</strong> ' : ''}${h.numero} — ${h.cliente}${h.importe ? ` · ${fmt$(h.importe)}` : ''}${
-                h.mail ? ` → ${h.mail}` : ' <span style="color:#b45309">(sin mail registrado)</span>'
-              }${destrabadoHoy.has(claveNum(h.numero)) ? ' <span style="color:#9ca3af">· lo destrabó este barrido</span>' : ''}</li>`).join('')}
-            </ul>` : '<p style="margin:0 0 12px;font-size:13px;color:#6b7280">Hoy no se emitió ningún comprobante.</p>'}
+            ${facturadoHoy.length ? `<p style="margin:0 0 6px;font-size:13px;color:#374151">
+              <strong>Comprobantes del día — ${facturadoHoy.length}.</strong> Tocá el número para ver qué tiene adentro.
+            </p>
+            <table role="presentation" cellpadding="0" cellspacing="0" border="0" style="width:100%;border-collapse:collapse;font-size:12.5px;margin:0 0 14px">
+              ${facturadoHoy.map((h) => {
+                const url = linkDe(h.numero);
+                const etiqueta = h.esNC
+                  ? `<span style="background:#fef2f2;color:#b91c1c;font-weight:800;padding:1px 5px;border-radius:4px;font-size:11px">NC</span> `
+                  : '';
+                return `<tr>
+                  <td style="padding:5px 4px;border-bottom:1px solid #f3f4f6;white-space:nowrap">
+                    ${etiqueta}${url
+                      ? `<a href="${url}" style="color:#1d4ed8;font-weight:700;text-decoration:none">${h.numero}</a>`
+                      : `<strong>${h.numero}</strong>`}
+                  </td>
+                  <td style="padding:5px 4px;border-bottom:1px solid #f3f4f6">${h.cliente}</td>
+                  <td style="padding:5px 4px;border-bottom:1px solid #f3f4f6;text-align:right;font-weight:700;white-space:nowrap">${h.importe ? fmt$(h.importe) : '—'}</td>
+                  <td style="padding:5px 4px;border-bottom:1px solid #f3f4f6;font-size:11.5px;color:${h.mail ? '#6b7280' : '#b45309'}">
+                    ${h.mail
+                      ? `enviado a ${h.mail}`
+                      : (fueraDeLaApp.includes(h.numero)
+                        ? '<span style="color:#9ca3af">emitida fuera de la app — sin registro de envío</span>'
+                        : 'no se le envió')}
+                    ${destrabadoHoy.has(claveNum(h.numero)) ? '<span style="color:#9ca3af"> · lo destrabó el barrido</span>' : ''}
+                  </td>
+                </tr>`;
+              }).join('')}
+            </table>` : '<p style="margin:0 0 12px;font-size:13px;color:#6b7280">Hoy no se emitió ningún comprobante.</p>'}
+            ${sinEnviar.length ? `<p style="margin:0 0 12px;font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:8px 10px;line-height:1.55">
+              Este barrido sacó el CAE de ${sinEnviar.length} comprobante(s) y <strong>no le mandó nada al cliente</strong>,
+              que es lo que ahora hace a propósito: el mail sale al emitir, no acá. Si alguno hay que mandarlo, se manda a mano.
+              ${sinEnviar.join(' · ')}.
+            </p>` : ''}
             ${huerfanas.length ? `<p style="margin:0 0 12px;font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:8px 10px;line-height:1.55">
               ${huerfanas.length} nota(s) de crédito estaban emitidas en Xubio y no en la app, así que su envío no se podía anotar
               y se le volvían a mandar al cliente todos los días. Quedaron registradas: ${huerfanas.join(' · ')}.
