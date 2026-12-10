@@ -9,7 +9,8 @@ import { direccionesDeMail } from '@/lib/recordatoriosCobro';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { destinatariosDe } from '@/lib/avisosConfig';
 import { HOJA_CAE, type FacturaEmitida } from '@/lib/caePendientes';
-import { leerNotas, HOJA_NOTAS } from '@/lib/notaCredito';
+import { leerNotas, HOJA_NOTAS, HEADERS_NOTAS } from '@/lib/notaCredito';
+import { appendRowObj, asegurarHoja } from '@/lib/sheets';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -184,6 +185,10 @@ export async function GET(req: NextRequest) {
 
     const hechos: any[] = [];
     const errores: string[] = [];
+    // Notas de crédito que estaban emitidas en Xubio y no en nuestra hoja, y que este
+    // barrido acaba de registrar. Van en el aviso porque es un dato que se pierde: son
+    // comprobantes que la app no conocía.
+    const huerfanas: string[] = [];
     for (const p of plan) {
       if (!p.transaccionid) { errores.push(`${p.numero}: sin transaccionid, no se puede autorizar.`); continue; }
 
@@ -222,15 +227,80 @@ export async function GET(req: NextRequest) {
         // de lo que es.
         // A quién llegó de verdad, que con varias direcciones no es siempre a todas.
         const llegoA = ((mail as any).enviados?.length ? (mail as any).enviados : destinos).join(', ');
-        if (p.esNC) await updateRow(HOJA_NOTAS, 'numero_nc', p.numero, { cae: cae.cae, mail_enviado: llegoA }).catch(() => false);
-        else await registrarEmitidas([{ cliente: p.cliente, numero: p.numero, cae: cae.cae, fechaVenta: p.fecha, mailEnviado: llegoA }]);
+        if (p.esNC) {
+          // ── Por qué hay que mirar si la fila existía ───────────────────────────────
+          //
+          // `updateRow` devuelve false cuando no encuentra la fila, y hasta hoy ese false
+          // se descartaba. Una nota de crédito emitida DIRECTO EN XUBIO —no desde la app—
+          // no tiene fila en esta hoja, así que el envío no se podía anotar en ningún
+          // lado: al día siguiente el barrido la veía igual de "sin enviar" y se la volvía
+          // a mandar al cliente. Y al otro. Mientras entrara en los 10 días que mira.
+          //
+          // Pasó de verdad: el 10-dic-2026 este barrido "destrabó" seis —A-00002-00000072,
+          // 75, 76, 79, 80 y 81— que son exactamente las seis que no están en la hoja.
+          //
+          // Entonces, si no había fila, se crea con lo que Xubio ya nos dio. Queda anotado
+          // el envío (que era el problema) y de paso la nota deja de ser huérfana. Los
+          // campos que solo conoce la app —contra qué factura, el id_control, el neto— van
+          // vacíos: inventarlos sería peor que no tenerlos.
+          const anotada = await updateRow(HOJA_NOTAS, 'numero_nc', p.numero, { cae: cae.cae, mail_enviado: llegoA }).catch(() => false);
+          if (!anotada) {
+            try {
+              await asegurarHoja(HOJA_NOTAS, HEADERS_NOTAS);
+              await appendRowObj(HOJA_NOTAS, {
+                numero_nc: p.numero, numero_factura: '', id_control: '', cliente: p.cliente,
+                fecha: p.fecha, importe: p.importe, importe_neto: '',
+                cae: cae.cae, mail_enviado: llegoA, transaccionid: p.transaccionid,
+                detalle: 'Emitida fuera de la app — registrada por el barrido de CAE',
+                usuario: 'cron/cae-y-mail', fecha_carga: new Date().toISOString(), estado: 'emitida',
+              });
+              huerfanas.push(`${p.numero} (${p.cliente})`);
+            } catch (e: any) {
+              // Si ni siquiera se pudo registrar, hay que saberlo: si no, mañana se vuelve
+              // a mandar sola y nadie se entera hasta que se queja el cliente.
+              errores.push(`${p.numero} (${p.cliente}): se envió pero NO se pudo registrar el envío — ${e?.message || 'error al escribir'}. Mañana se volvería a mandar.`);
+            }
+          }
+        } else {
+          await registrarEmitidas([{ cliente: p.cliente, numero: p.numero, cae: cae.cae, fechaVenta: p.fecha, mailEnviado: llegoA }]);
+        }
       }
       hechos.push({ numero: p.numero, esNC: p.esNC, cliente: p.cliente, fecha: p.fecha, importe: p.importe, cae: cae.cae, mail: mail.ok ? destino : null, errorMail: mail.ok ? null : mail.error });
     }
 
-    // Un aviso solo si hubo algo. Lo que importa de este mail no es que anduvo: es la lista
-    // de lo que NO se pudo autorizar, que es lo único que necesita una persona.
-    if ((hechos.length || errores.length) && process.env.RESEND_API_KEY) {
+    // ── Lo que se facturó HOY, lo haya tocado este barrido o no ──────────────────────
+    //
+    // Marcos, 10-dic-2026: "raro esto, hoy se facturó a La Gallega temprano", sobre un mail
+    // que decía "0 autorizados y enviados" y "no quedó nada pendiente".
+    //
+    // Las dos frases eran ciertas y las dos se leían mal. Desde que el CAE y el mail salen
+    // al emitir (lib/facturacionEmitir.ts), este barrido es una RED DE SEGURIDAD: cuenta lo
+    // que tuvo que arreglar, y cuando todo salió bien tiene cero para contar. O sea que el
+    // día que mejor funciona todo es el día que el mail parece decir que no se facturó
+    // nada. La factura de La Gallega salió a las 8 con su CAE y su mail, y por eso no
+    // aparecía: no había nada que destrabar.
+    //
+    // Así que el mail pasa a contar el DÍA y no el barrido. Sale de los dos registros
+    // —facturas y notas— que son los mismos que escribe la emisión, no de una cuenta
+    // aparte: si saliera de otro lado, podrían no coincidir.
+    const esDeHoy = (f: any) => String(f || '').slice(0, 10) === hoy;
+    const facturadoHoy = [
+      ...emitidas.filter((e) => esDeHoy(e.fecha_emision)).map((e) => ({
+        numero: String(e.numero || ''), cliente: String(e.cliente || ''),
+        fecha: String(e.fecha_venta || hoy), esNC: false,
+        mail: String(e.mail_enviado || ''), importe: 0,
+      })),
+      ...notas.filter((n) => esDeHoy((n as any).fecha_carga)).map((n) => ({
+        numero: String(n.numero_nc || ''), cliente: String(n.cliente || ''),
+        fecha: String(n.fecha || hoy), esNC: true,
+        mail: String((n as any).mail_enviado || ''), importe: Math.round(Number(n.importe) || 0),
+      })),
+    ];
+    // Lo que este barrido destrabó ya está en `hechos`: si un comprobante de hoy aparece en
+    // los dos lados, se marca y no se lista dos veces.
+    const destrabadoHoy = new Set(hechos.map((h) => claveNum(h.numero)));
+
+    if ((hechos.length || errores.length || facturadoHoy.length) && process.env.RESEND_API_KEY) {
       const para = destinatariosDe('email_cuentas_por_cobrar', config as any);
       // ── Las últimas 24 horas arriba ───────────────────────────────────────────────
       //
@@ -253,9 +323,12 @@ export async function GET(req: NextRequest) {
         body: JSON.stringify({
           from: 'Xavia App <ventas@xavia.com.ar>',
           to: para,
+          // El asunto cuenta el día, que es lo que se quiere saber de un vistazo. Antes
+          // contaba lo que el barrido había arreglado, y "0 autorizados" el día que todo
+          // salió bien se lee como "hoy no se facturó".
           subject: errores.length
-            ? `Comprobantes: ${delDia.length} autorizados y ${errores.length} con problema`
-            : `Comprobantes: ${delDia.length} autorizados y enviados`,
+            ? `Comprobantes: ${facturadoHoy.length} del día y ${errores.length} con problema`
+            : `Comprobantes del día: ${facturadoHoy.length}`,
           html: `<div style="font-family:system-ui,Arial,sans-serif;color:#111;max-width:620px">
             <h2 style="margin:0 0 2px;font-size:18px">CAE y envío de comprobantes — ${hoy}</h2>
             <p style="margin:0 0 12px;font-size:11.5px;color:#9ca3af">
@@ -265,10 +338,20 @@ export async function GET(req: NextRequest) {
               <div style="font-size:14px;font-weight:800;color:#b91c1c;margin-bottom:6px">${errores.length} para mirar</div>
               <ul style="margin:0;padding-left:18px;font-size:12.5px;color:#7f1d1d;line-height:1.6">${errores.map((e) => `<li>${e}</li>`).join('')}</ul>
             </div>` : ''}
-            ${delDia.length ? `<p style="margin:0 0 6px;font-size:13px;color:#374151">Autorizadas y enviadas:</p>
+            ${facturadoHoy.length ? `<p style="margin:0 0 6px;font-size:13px;color:#374151">Facturado hoy:</p>
+            <ul style="margin:0 0 12px;padding-left:18px;font-size:12.5px;color:#374151;line-height:1.6">
+              ${facturadoHoy.map((h) => `<li>${h.esNC ? '<strong>NC</strong> ' : ''}${h.numero} — ${h.cliente}${h.importe ? ` · ${fmt$(h.importe)}` : ''}${
+                h.mail ? ` → ${h.mail}` : ' <span style="color:#b45309">(sin mail registrado)</span>'
+              }${destrabadoHoy.has(claveNum(h.numero)) ? ' <span style="color:#9ca3af">· lo destrabó este barrido</span>' : ''}</li>`).join('')}
+            </ul>` : '<p style="margin:0 0 12px;font-size:13px;color:#6b7280">Hoy no se emitió ningún comprobante.</p>'}
+            ${huerfanas.length ? `<p style="margin:0 0 12px;font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:8px 10px;line-height:1.55">
+              ${huerfanas.length} nota(s) de crédito estaban emitidas en Xubio y no en la app, así que su envío no se podía anotar
+              y se le volvían a mandar al cliente todos los días. Quedaron registradas: ${huerfanas.join(' · ')}.
+            </p>` : ''}
+            ${delDia.length ? `<p style="margin:0 0 6px;font-size:13px;color:#374151">Lo que destrabó este barrido:</p>
             <ul style="margin:0;padding-left:18px;font-size:12.5px;color:#374151;line-height:1.6">
               ${delDia.map((h) => `<li><strong style="color:#111">${fmtDia(h.fecha)}</strong> · ${h.esNC ? '<strong>NC</strong> ' : ''}${h.numero} — ${h.cliente} · ${fmt$(h.importe)}${h.mail ? ` → ${h.mail}` : ' <span style="color:#b45309">(sin mail)</span>'}</li>`).join('')}
-            </ul>` : '<p style="margin:0;font-size:13px;color:#6b7280">No quedó nada pendiente de ayer ni de hoy.</p>'}
+            </ul>` : ''}
             ${viejos.length ? `<p style="margin:12px 0 0;font-size:11.5px;color:#9ca3af;line-height:1.55">
               Además se destrabaron ${viejos.length} de días anteriores, que estaban sin autorizar o sin enviar:
               ${viejos.map((h) => `${fmtDia(h.fecha)} ${h.numero}`).join(' · ')}.
