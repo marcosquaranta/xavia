@@ -15,6 +15,7 @@ import { notasDelCliente } from '@/lib/notasHuerfanas';
 import { cubrirConCobrosDeXubio, cierresDeCobrosApp, type CierreFactura } from '@/lib/facturasCliente';
 import { comprobantesParaMirar, cobranzasParaMirar } from '@/lib/xubioLectura';
 import { leerEdiciones, imputacionesManuales } from '@/lib/cobranzasEdit';
+import { HOJA_BANDEJA, type ItemBandeja } from '@/lib/bandejaCobranzas';
 import { leerAjustes, ajustesPorFactura } from '@/lib/ajusteFactura';
 import { correccionesPorFactura, totalesDeNotasEnXubio, importeAReclamar, explicarCorreccion } from '@/lib/correccionesFactura';
 import { leerNotas } from '@/lib/notaCredito';
@@ -47,6 +48,7 @@ export async function GET(req: NextRequest) {
 
     const hoy = fechaArgentinaHoy();
     const desde = sumarDias(hoy, -dias);
+    const bandejaFilas = await readSheet<ItemBandeja>(HOJA_BANDEJA).catch(() => [] as ItemBandeja[]);
     const [comps, cobros, reclamos, cobranzas, saldadasFilas, edicionesRaw, ajustesRaw, notasRaw] = await Promise.all([
       comprobantesParaMirar(desde, hoy),
       readSheet<CobroRegistrado>(HOJA_COBROS).catch(() => [] as CobroRegistrado[]),
@@ -77,6 +79,32 @@ export async function GET(req: NextRequest) {
     // cuenta: traerlo serían una consulta más a Xubio en el camino que se recorre cada vez
     // que alguien abre una fila, y el cobro ya se puede abrir para verla.
     const porCobroApp = cierresDeCobrosApp(cobros, claveComprobante);
+
+    // ── El comprobante de pago que originó cada cobro ────────────────────────────────
+    //
+    // Marcos, 10-dic-2026: "cuando se asigna un cobro a un comprobante, se pueda ver ese
+    // comprobante de pago en las cobranzas".
+    //
+    // La factura dice "cobrada el 12/11 por $X" y eso es lo que la app ANOTÓ. El respaldo
+    // —la transferencia que mandó el cliente, el comprobante del banco— está en el aviso de
+    // la bandeja que se confirmó para registrar ese cobro, con su adjunto. Hasta ahora no
+    // había forma de llegar de una a la otra: quien dudaba de un cobro tenía que buscar el
+    // aviso a ojo en la bandeja, entre todos los del cliente, por importe y fecha.
+    //
+    // El puente es `id_cobro`: la bandeja lo guarda al confirmar. El adjunto no se guarda
+    // (se vuelve a pedir a Resend por email_id, ver /api/cobranzas/adjunto), así que acá va
+    // solo la referencia.
+    const avisoPorCobro = new Map<string, { idItem: string; adjuntos: string[]; fecha: string; remitente: string }>();
+    for (const b of bandejaFilas) {
+      const idCobro = String((b as any).id_cobro || '').trim();
+      if (!idCobro || avisoPorCobro.has(idCobro)) continue;
+      avisoPorCobro.set(idCobro, {
+        idItem: String(b.id_item || ''),
+        adjuntos: String((b as any).adjuntos || '').split(',').map((x) => x.trim()).filter(Boolean),
+        fecha: String(b.fecha || '').slice(0, 10),
+        remitente: String((b as any).remitente || ''),
+      });
+    }
     const cierreDe = (kf: string): CierreFactura | undefined => {
       const imp = imputadas.porFactura.get(kf);
       if (imp) {
@@ -216,6 +244,11 @@ export async function GET(req: NextRequest) {
           // Y POR QUÉ figura cerrada. Mismo criterio que la precarga de la pantalla: si los
           // dos caminos lo explicaran distinto, la misma factura tendría dos historias.
           cerradaPor: cierreDe(claveComprobante(f.numero)),
+          // El aviso de pago que respalda el cobro que la cerró, cuando lo hay.
+          avisoDePago: (() => {
+            const c = cierreDe(claveComprobante(f.numero));
+            return c?.idCobro ? avisoPorCobro.get(c.idCobro) || null : null;
+          })(),
         })),
         cobradoTotal,
       ).map((f) => ({ ...f, reclamadaEl: reclamadas.get(f.numero) || '' })),

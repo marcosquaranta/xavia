@@ -45,6 +45,11 @@ interface FacturaCliente {
   numero: string; fecha: string; importe: number;
   yaCobrada: boolean;
   cubierta?: boolean;
+  // Por qué figura cerrada, con fecha, importe, recibo y quién lo cargó. Lo arma el
+  // endpoint de facturas (ver cierresDeCobrosApp).
+  cerradaPor?: { via: string; fecha: string; detalle: string; idCobro?: string; transaccionid?: string };
+  // El aviso de pago que respalda ese cobro: el mail del cliente con su comprobante.
+  avisoDePago?: { idItem: string; adjuntos: string[]; fecha: string; remitente: string } | null;
   // El cobro de Xubio al que está imputada, cuando lo está. Permite decir a cuál, que es
   // lo que sigue a "imputada".
   imputadaA?: string;
@@ -542,7 +547,8 @@ export default function RegistrarCobro({ clientes, cobros, cuentasIniciales = []
                       // tildar — el aviso alcanza, el candado sobra.
                       const soloDeducida = cerrada && !f.yaCobrada && !f.imputadaManual && !f.saldadaManual;
                       return (
-                        <label key={f.numero}
+                        <div key={f.numero}>
+                        <label
                           style={{
                             display: 'flex', alignItems: 'center', gap: '8px', padding: '5px 9px',
                             borderBottom: '1px solid #f3f4f6', cursor: 'pointer', fontSize: '12px',
@@ -619,7 +625,46 @@ export default function RegistrarCobro({ clientes, cobros, cuentasIniciales = []
                                 : 'cubierta'}
                             </span>
                           )}
+                          {/* ── Cómo se cobró, a la vista ─────────────────────────────
+                              Marcos, 10-dic-2026: "dejame ver en los comprobantes pagos a
+                              la hora de seleccionar a qué factura se pagó, cómo se cobraron,
+                              qué día, etc".
+
+                              Estaba todo en el `title` del cartelito gris: un tooltip que
+                              hay que descubrir pasando el mouse por encima de dos palabras.
+                              Al que está imputando un cobro le hace falta justamente eso
+                              para decidir, así que va escrito. */}
                         </label>
+                        {cerrada && (f.cerradaPor?.detalle || f.avisoDePago) && (
+                          <div style={{
+                            padding: '0 9px 6px 31px', fontSize: '10.5px', color: '#6b7280',
+                            background: '#fafafa', borderBottom: '1px solid #f3f4f6', lineHeight: 1.5,
+                          }}>
+                            {f.cerradaPor?.detalle}
+                            {f.avisoDePago && (
+                              <>
+                                {' '}
+                                {/* El respaldo: el mail con el que el cliente avisó el pago.
+                                    El adjunto no está guardado —se vuelve a pedir a Resend
+                                    por el id del mail— así que el link puede fallar si ya no
+                                    lo tiene; el endpoint lo dice con todas las letras. */}
+                                <a href={`/api/cobranzas/adjunto?item=${encodeURIComponent(f.avisoDePago.idItem)}&n=0`}
+                                  target="_blank" rel="noreferrer"
+                                  onClick={(e) => e.stopPropagation()}
+                                  style={{ color: '#1d4ed8', fontWeight: 700, textDecoration: 'underline' }}>
+                                  ver el comprobante de pago
+                                </a>
+                                {f.avisoDePago.adjuntos.length > 0 && (
+                                  <span style={{ color: '#9ca3af' }}> ({f.avisoDePago.adjuntos[0]})</span>
+                                )}
+                                {f.avisoDePago.remitente && (
+                                  <span style={{ color: '#9ca3af' }}> · lo avisó {f.avisoDePago.remitente}</span>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
                       );
                     })}
                   </div>

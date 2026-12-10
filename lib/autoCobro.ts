@@ -294,6 +294,14 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
     if (remitente && excluidos.some((x) => remitente.includes(x))) {
       rechazar('el remitente está excluido del registro automático'); continue;
     }
+    // Un aviso marcado como posible duplicado no se registra solo. La marca la pone la
+    // entrada del mail (ver lib/bandejaMail.ts) cuando ya hay otro aviso del mismo cliente
+    // por el mismo importe en la misma semana. Puede ser un pago real repetido, pero eso lo
+    // decide una persona: el costo de equivocarse acá es cargar en Xubio plata que nunca
+    // entró, y eso no se ve hasta que alguien concilia el banco.
+    if (/posible duplicado/i.test(String(it.nota || '')) || /POSIBLE DUPLICADO/.test(String(it.descripcion || ''))) {
+      rechazar('está marcado como posible duplicado de otro aviso: confirmalo o descartalo a mano'); continue;
+    }
     // ── Por qué la confianza de la IA ya no frena esto ────────────────────────────────
     //
     // Pedía `confianza alta` ADEMÁS de que las cuentas cerraran, y eso dejaba sin registrar

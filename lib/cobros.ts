@@ -50,6 +50,64 @@ import { appendRowObj, asegurarHoja, asegurarColumna, asegurarColumnas, readShee
 import { crearCobranza, getClientesXubio, matchClienteXubio, getCircuitosContables, circuitoPorDefecto, getCobranzas, getCuentas, diagnosticoCircuitos, datosMonedaDeCobranzas, plantillaInstrumento, type DatosMoneda } from './xubio';
 import { fechaArgentinaHoy } from './ocupacion';
 import { MEDIOS_PAGO, type ClienteVenta } from './types';
+import { claveComprobante } from './comprobantes';
+import { leerSaldadas, numerosSaldados } from './facturasSaldadas';
+import { leerEdiciones, imputacionesManuales } from './cobranzasEdit';
+import { cierresDeCobrosApp } from './facturasCliente';
+
+// ══ Una factura ya cobrada no se puede volver a cobrar ═════════════════════════════════
+//
+// Marcos, 10-dic-2026: "cuando quiero marcar como cobrado nuevamente un comprobante que ya
+// está cobrado, no me lo dejes hacer, porque si no hago como que el cliente transfirió dos
+// veces y eso es irreal. En todo caso descartaré el aviso de pago y listo".
+//
+// La pantalla de registrar un cobro ya deshabilitaba el tilde, pero el candado estaba SOLO
+// ahí. La bandeja de avisos de pago, el auto-cobro y cualquier llamada a la API entran por
+// este mismo camino sin pasar por esa pantalla, así que el candado no existía donde importa.
+//
+// Y lo que se rompe no es un número de la app: se carga una cobranza en Xubio por plata que
+// nunca entró. El cliente queda con saldo a favor, la factura que SÍ está impaga queda
+// tapada por el sobrante, y eso no se ve en ningún lado hasta que alguien concilia el banco.
+//
+// Qué bloquea y qué no: las tres marcas que son HECHOS —la app registró el cobro, alguien
+// lo imputó a mano, alguien la dio por saldada—. "Cubierta" no bloquea: esa la dedujo la app
+// repartiendo los cobros de Xubio de la más vieja a la más nueva, y puede estar equivocada.
+// Trabar por una deducción le sacaría a la persona que sabe la verdad la única forma de
+// corregirla.
+export interface FacturaYaCobrada { numero: string; detalle: string }
+
+export async function facturasYaCobradas(numeros: string[]): Promise<FacturaYaCobrada[]> {
+  const claves = numeros.map((n) => claveComprobante(n)).filter(Boolean);
+  if (!claves.length) return [];
+  const [cobros, saldadasFilas, ediciones] = await Promise.all([
+    readSheet<CobroRegistrado>(HOJA_COBROS).catch(() => [] as CobroRegistrado[]),
+    leerSaldadas().catch(() => []),
+    leerEdiciones().catch(() => []),
+  ]);
+  const porCobro = cierresDeCobrosApp(cobros, claveComprobante);
+  const saldadas = numerosSaldados(saldadasFilas as any);
+  const imputadas = imputacionesManuales(ediciones as any, claveComprobante);
+
+  const out: FacturaYaCobrada[] = [];
+  for (const numero of numeros) {
+    const k = claveComprobante(numero);
+    if (!k) continue;
+    const c = porCobro.get(k);
+    if (c) { out.push({ numero, detalle: c.detalle }); continue; }
+    const imp = imputadas.porFactura.get(k);
+    if (imp) {
+      out.push({
+        numero,
+        detalle: `Ya está imputada a mano a un cobro de Xubio${imp.transaccionid ? ` (movimiento ${imp.transaccionid})` : ''}.`,
+      });
+      continue;
+    }
+    if (saldadas.has(k)) {
+      out.push({ numero, detalle: 'Alguien la dio por saldada a mano, sin movimiento en Xubio.' });
+    }
+  }
+  return out;
+}
 
 // Los últimos cuatro dígitos de un comprobante: "A-00002-00000849" → "0849". Si el texto
 // no tiene la forma esperada se devuelve como vino, que es preferible a recortar a ciegas
@@ -60,6 +118,9 @@ export function cortoDeComprobante(numero: string): string {
 }
 
 export interface PedidoCobro {
+  // Solo para el cobro en partes: ya se controló que ninguna factura esté cobrada, y
+  // controlarlo de nuevo en cada parte frenaría la segunda. No lo manda ninguna pantalla.
+  yaSeControloDuplicado?: boolean;
   idControl: string;
   fecha: string;          // YYYY-MM-DD
   importe: number;
@@ -187,6 +248,22 @@ export async function registrarCobro(p: PedidoCobro): Promise<ResultadoCobro> {
   const clientes = await readSheet<ClienteVenta>('Clientes');
   const cli = clientes.find((c) => String(c.id_control) === idControl);
   if (!cli) return { ok: false, error: 'No se encontró el cliente.', status: 404 };
+
+  // Antes de Xubio: si alguna de las facturas ya está cobrada, no se registra NADA. Ni las
+  // que sí estaban abiertas — un cobro partido en dos deja la mitad de la plata sin
+  // explicación y es peor que no haberlo cargado. Ver facturasYaCobradas.
+  if (comprobantes.length && !p.yaSeControloDuplicado) {
+    const yaEstaban = await facturasYaCobradas(comprobantes).catch(() => [] as FacturaYaCobrada[]);
+    if (yaEstaban.length) {
+      return {
+        ok: false, status: 409,
+        error: `${yaEstaban.length === 1 ? 'Esta factura ya está cobrada' : 'Estas facturas ya están cobradas'}, así que el cobro no se registró: `
+          + yaEstaban.map((f) => `${f.numero} — ${f.detalle}`).join(' | ')
+          + '. Si el cliente pagó una sola vez, descartá el aviso de pago. Si de verdad transfirió dos veces,'
+          + ' registralo sin tildar esa factura y dejá la plata a cuenta.',
+      };
+    }
+  }
 
   // Con `diferido` se corta acá: lo de abajo es todo Xubio y va en la tanda diaria.
   if (p.diferido) return registrarSoloEnLaApp(p, cli);
@@ -389,6 +466,24 @@ export async function registrarCobroEnPartes(
   // factura está dada por cobrada.
   limpias.sort((a, b) => a.fecha.localeCompare(b.fecha));
 
+  // ── El control de "ya cobrada" se hace UNA vez, acá ──────────────────────────────
+  //
+  // Un cobro en partes manda la MISMA lista de facturas en cada parte: la primera las deja
+  // registradas, y a partir de ahí el control de registrarCobro las vería cobradas y
+  // frenaría la parte dos. O sea que el candado contra el doble cobro, sin esto, rompía el
+  // cobro partido — que es un cobro solo, pagado en dos fechas.
+  const comprobantesPartes = (p.comprobantes || []).map((x) => String(x).trim()).filter(Boolean);
+  if (comprobantesPartes.length) {
+    const yaEstaban = await facturasYaCobradas(comprobantesPartes).catch(() => [] as FacturaYaCobrada[]);
+    if (yaEstaban.length) {
+      return {
+        ok: false, partes: [], status: 409,
+        error: `${yaEstaban.length === 1 ? 'Esta factura ya está cobrada' : 'Estas facturas ya están cobradas'}, así que no se registró ninguna parte: `
+          + yaEstaban.map((f) => `${f.numero} — ${f.detalle}`).join(' | ') + '.',
+      };
+    }
+  }
+
   const hechas: ResultadoCobro[] = [];
   for (let i = 0; i < limpias.length; i++) {
     const parte = limpias[i];
@@ -399,6 +494,7 @@ export async function registrarCobroEnPartes(
       importe: parte.importe,
       observacion: [p.observacion, etiqueta].filter(Boolean).join(' — '),
       retencion: i === 0 ? (Number(p.retencion) || 0) : 0,
+      yaSeControloDuplicado: true,
     });
     hechas.push(r);
     // Si una parte falla, se corta y se devuelve lo que SÍ se registró. Seguir con las que

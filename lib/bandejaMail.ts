@@ -319,6 +319,43 @@ const leido = parsearAvisoPago(`${asunto}\n${texto}`);
     texto.replace(/\s+/g, ' ').slice(0, 140),
   ].filter(Boolean).join(' · ');
 
+  // ══ ¿Es el mismo pago que ya entró? ══════════════════════════════════════════════
+  //
+  // Marcos, 10-dic-2026: "si llega uno igual a uno ya imputado, no se acepte o se avise que
+  // está duplicado".
+  //
+  // El `hash` ya frena el aviso IDÉNTICO —mismo día, mismo importe, mismo texto—, que es el
+  // reenvío del mismo mail. Pero el caso que importa es otro: el cliente avisa el mismo pago
+  // dos veces con el mail escrito distinto, o lo reenvía su contadora, o el banco lo manda
+  // además del cliente. Ahí el hash es otro y el aviso entra como nuevo. Si además ya se
+  // confirmó el primero, confirmar el segundo carga en Xubio plata que nunca entró.
+  //
+  // No se rechaza: se marca. Rechazar un aviso de pago por parecido es arriesgar perder un
+  // cobro real —un cliente que paga dos facturas iguales el mismo día existe— y de eso no
+  // queda rastro en ningún lado. Marcado, la fila entra igual, se ve el parecido y el que
+  // decide es el que sabe. El candado duro está donde se puede poner sin riesgo: registrar
+  // el cobro (ver facturasYaCobradas en lib/cobros.ts).
+  const importeRedondo = Math.round(Number(importe));
+  const parecidos = previos.filter((q) => {
+    if (String(q.estado) === 'descartado') return false;
+    if (Math.abs(Math.round(Number(q.importe) || 0) - importeRedondo) > 1) return false;
+    if (!importeRedondo) return false;
+    // Mismo cliente, cuando los dos lo tienen identificado.
+    const mismoCliente = cand?.id_control && String(q.id_control || '') === String(cand.id_control);
+    if (!mismoCliente) return false;
+    // Dentro de una semana: un aviso reenviado llega tarde, pero no un mes después.
+    const d = Math.abs(Date.parse(`${String(q.fecha || '').slice(0, 10)}T12:00:00`) - Date.parse(`${String(fecha).slice(0, 10)}T12:00:00`));
+    return Number.isFinite(d) && d <= 7 * 86400000;
+  });
+  const yaConfirmado = parecidos.find((q) => String(q.estado) === 'confirmado');
+  const avisoDuplicado = yaConfirmado
+    ? `POSIBLE DUPLICADO — este mismo importe ya se cobró con el aviso ${yaConfirmado.id_item}`
+      + (String(yaConfirmado.id_cobro || '').trim() ? ` (cobro ${String(yaConfirmado.id_cobro).trim()})` : '')
+      + ` del ${String(yaConfirmado.fecha || '').slice(0, 10)}. Si el cliente pagó una sola vez, descartá este aviso.`
+    : parecidos.length
+      ? `POSIBLE DUPLICADO — hay otro aviso pendiente por el mismo importe (${parecidos[0].id_item}, ${String(parecidos[0].fecha || '').slice(0, 10)}).`
+      : '';
+
   const idItem = nuevoIdItem(previos);
   // Los ids que ya se usaron en ESTA importación. `previos` es la hoja como estaba antes
   // de empezar, así que el id recién generado no está ahí: sin esta lista, el primer pago
@@ -332,7 +369,7 @@ const leido = parsearAvisoPago(`${asunto}\n${texto}`);
     origen: args.origen || 'mail',
     fecha,
     importe: Math.round(Number(importe) * 100) / 100,
-    descripcion,
+    descripcion: avisoDuplicado ? `${avisoDuplicado} · ${descripcion}` : descripcion,
     hash,
     id_control: cand?.id_control || '',
     cliente: cand?.cliente || '',
@@ -341,6 +378,7 @@ const leido = parsearAvisoPago(`${asunto}\n${texto}`);
     id_cobro: '',
     usuario: args.usuario,
     nota: [
+      avisoDuplicado ? (yaConfirmado ? 'posible duplicado de uno ya cobrado' : 'posible duplicado') : '',
       sinImporte ? 'falta el importe' : '',
       estadoPago === 'pendiente' ? 'programado, todavía no se acreditó — no se registra solo' : '',
       cand ? `reconocido por ${cand.confianza}${leidoCon === 'ia' ? ' (IA)' : ''}` : 'sin reconocer al cliente',
