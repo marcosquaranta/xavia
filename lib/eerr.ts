@@ -286,8 +286,24 @@ export function calcularEERR(d: DatosEERR, anio: number, mes: number): EERR {
   const insumosSinAplicar = gastosMes.filter((g) => CATS_POR_STOCK.includes(g.categoria) && g.aplicado_stock !== 'SI');
   if (insumosSinAplicar.length) {
     const monto = insumosSinAplicar.reduce((a, g) => a + num(g.monto), 0);
+    // CUÁLES son, con fecha y proveedor. Franco, 9-dic-2026: "al menos revisé compras y
+    // stock, no veo que vengan de ahí, ¿tenés identificado de dónde?". El aviso tenía los
+    // cinco gastos en la mano y solo decía cuántos eran: con eso, encontrarlos es revisar
+    // la lista entera de compras del mes a ojo, que es justo lo que hizo y no dio.
+    const cuales = insumosSinAplicar
+      .slice()
+      .sort((a, b) => num(b.monto) - num(a.monto))
+      .map((g) => {
+        const f = String(g.fecha || '').split(/[T ]/)[0].slice(5).split('-').reverse().join('/');
+        const quien = String(g.proveedor || g.descripcion || '').trim();
+        return `${f} ${quien || 'sin proveedor'} $${Math.round(num(g.monto)).toLocaleString('es-AR')}`;
+      });
+    const nombradas = cuales.length <= 5
+      ? cuales.join(' · ')
+      : `${cuales.slice(0, 5).join(' · ')} y ${cuales.length - 5} más`;
     avisos.push({
-      texto: `${insumosSinAplicar.length} compra(s) de insumos por $${Math.round(monto).toLocaleString('es-AR')} sin aplicar a Stocks: esa compra no está en el costo de ningún lado.`,
+      texto: `${insumosSinAplicar.length} compra(s) de insumos por $${Math.round(monto).toLocaleString('es-AR')} sin aplicar a Stocks: esa compra no está en el costo de ningún lado.`
+        + ` Son: ${nombradas}.`,
       // Con el mes puesto. Sin el, el link abria Stocks en el mes en curso y la lista de
       // pendientes salia vacia: las compras sin aplicar son las del mes del cierre, no las
       // de hoy. (Marcos, 9-dic-2026: "no aparece ninguno, figura como todo ok".)

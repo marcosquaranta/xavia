@@ -24,6 +24,10 @@ import { fondosDelMes } from '@/lib/fondosDelMes';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { leerArticulosExtra } from '@/lib/articulosVenta';
 import { leerSaldadas, type FacturaSaldada } from '@/lib/facturasSaldadas';
+import { focosDelCierre } from '@/lib/informeCierre';
+import { MESES_CORTO_EERR } from '@/lib/eerrHistorico';
+import { saldoPorCliente } from '@/lib/cajones';
+import type { CajonMovimiento } from '@/lib/types';
 export const dynamic = 'force-dynamic';
 
 const MESES = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
@@ -132,6 +136,43 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
         }
       : null,
   }, anioPrev, mesPrev);
+
+  // ── Qué mirar de este mes ────────────────────────────────────────────────────────
+  //
+  // Las MISMAS reglas que el mail del cierre (lib/informeCierre.ts), importadas y no
+  // copiadas: son los comentarios que Marcos escribe todos los meses cuando lo lee, y si
+  // la pantalla tuviera su propia versión podría destacar una línea que el mail no.
+  //
+  // La serie son los doce meses hasta el del cierre, para la regla de sueldos sobre
+  // ventas, que se mide contra la serie y no contra el mes anterior. No cuesta lecturas:
+  // `datos` ya está en memoria.
+  const serieFocos = (() => {
+    const out: { label: string; eerr: ReturnType<typeof calcularEERR> }[] = [];
+    for (let i = 11; i >= 0; i--) {
+      const dd = new Date(anio, mes - 1 - i, 1);
+      const a = dd.getFullYear(), m = dd.getMonth() + 1;
+      const g = previsionDelMes(previsiones, a, m);
+      try {
+        const e = calcularEERR({
+          ...datos,
+          previsiones: g ? { despidos: Number(g.despidos) || 0, sac: Number(g.sac) || 0 } : null,
+        }, a, m);
+        if (e.ventas.total > 0) out.push({ label: `${MESES_CORTO_EERR[m - 1]} ${a}`, eerr: e });
+      } catch {}
+    }
+    return out;
+  })();
+  const cajonesAfuera = await (async () => {
+    try {
+      const movs = await readSheet<CajonMovimiento>('CajonesMovimientos');
+      return saldoPorCliente(movs, clientes).reduce((a, c) => a + Math.max(0, c.saldo), 0);
+    } catch { return null; }
+  })();
+  const focos = focosDelCierre(
+    { label: `${MESES_CORTO_EERR[mes - 1]} ${anio}`, eerr: act },
+    { label: `${MESES_CORTO_EERR[mesPrev - 1]} ${anioPrev}`, eerr: ant },
+    serieFocos, cajonesAfuera,
+  );
 
   // ── El puente entre el resultado y la caja ──
   //
@@ -271,6 +312,18 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
         {esMesActual && (
           <div className="alert-box" style={{ marginBottom: '12px', background: '#fffbeb', border: '1px solid #fde68a', color: '#92400e', fontSize: '12.5px' }}>
             El mes está en curso: los números van a seguir cambiando hasta que termine y se cargue el stock final.
+          </div>
+        )}
+
+        {focos.length > 0 && (
+          <div className="card" style={{ marginBottom: '12px', borderLeft: '4px solid #1d4ed8' }}>
+            <p className="card-title" style={{ margin: '0 0 7px', color: '#1d4ed8' }}>Qué mirar de este mes</p>
+            {focos.map((f, i) => (
+              <p key={i} style={{ margin: '0 0 7px', fontSize: '13px', lineHeight: 1.55 }}>
+                <strong style={{ color: f.malo ? '#b91c1c' : '#111827' }}>{f.titulo}.</strong>{' '}
+                <span style={{ color: '#4b5563' }}>{f.detalle}</span>
+              </p>
+            ))}
           </div>
         )}
 
