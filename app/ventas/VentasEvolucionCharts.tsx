@@ -4,7 +4,7 @@ import {
   ResponsiveContainer, BarChart, Bar, Line, LineChart, XAxis, YAxis,
   CartesianGrid, Tooltip, Legend, LabelList,
 } from 'recharts';
-import type { PuntoArticulo, EvolucionClientes, PuntoPrecio, ResumenMesActual, ClientePrecioVolumen } from '@/lib/estadisticasVentas';
+import type { PuntoArticulo, EvolucionClientes, PuntoPrecio, ClientePrecioVolumen } from '@/lib/estadisticasVentas';
 import { GR_PAQ_RUCULA, GR_PAQ_LECHUGA } from '@/lib/estadisticasVentas';
 // Los kilos del cajon: es el dato que convierte cajones en paquetes, y el que nadie se
 // acuerda de memoria. Sale de la misma constante que usa el calculo, no de un numero
@@ -476,39 +476,12 @@ export function GraficoPrecioPromedio({ datos }: { datos: PuntoPrecio[] }) {
   );
 }
 
-export function TarjetaIndicadores({ datos }: { datos: ResumenMesActual }) {
-  const items = [
-    { label: 'Unidades vendidas este mes', valor: fmtEntero(datos.unidadesMes), pie: '' },
-    { label: 'Proyección del mes', valor: fmtEntero(datos.proyeccionMes), pie: '' },
-    { label: 'Precio promedio', valor: fmtMoneda(datos.precioPromedioMes), pie: '' },
-    // Los cajones van en su propio indicador, en bultos: es la unidad en la que se carga la
-    // venta y en la que se habla con el galpón. Dentro de "unidades vendidas" están, pero
-    // convertidos a paquete-equivalente, y ahí el dato se pierde.
-    {
-      label: 'Salido en cajón', valor: `${fmtEntero(datos.cajonesMes)} cj`,
-      pie: datos.cajonesMes > 0
-        ? `${datos.pctCajones}% del volumen · 1 cj ≈ ${datos.paqPorCajon.rucula} paq de rúcula, ≈ ${datos.paqPorCajon.lechuga} de lechuga`
-        : 'sin ventas por kilo este mes',
-    },
-  ];
-  return (
-    <div style={{ ...cardStyle, padding: '12px 16px' }}>
-      <p style={{ ...titleStyle, marginBottom: '10px' }}>Indicadores <span style={{ fontWeight: 400, color: '#9ca3af' }}>· mes en curso</span></p>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: '10px' }}>
-        {items.map((it) => (
-          <div key={it.label}>
-            <p style={{ margin: '0 0 2px', fontSize: '11px', color: INK_SECUNDARIA, lineHeight: 1.3 }}>{it.label}</p>
-            <strong style={{ fontSize: '22px', color: '#111827', lineHeight: 1 }}>{it.valor}</strong>
-            {it.pie && <p style={{ margin: '3px 0 0', fontSize: '10.5px', color: INK_MUTED }}>{it.pie}</p>}
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-export default function VentasEvolucionCharts({ articulo, clienteSemanal, clienteMensual, precio, resumenMes, clientesPrecioVolumen, ultimaSuba = {}, ensaladas = [], tiposEnsalada = [] }: {
-  articulo: PuntoArticulo[]; clienteSemanal: EvolucionClientes; clienteMensual: EvolucionClientes; precio: PuntoPrecio[]; resumenMes: ResumenMesActual;
+// Los cuatro indicadores del pie —unidades del mes, proyeccion, precio promedio, salido
+// en cajon— salieron de aca el 12-dic-2026. Los tres que importan estan en el Panel, que es
+// la pantalla que se mira para eso; repetirlos al final de Ventas solo alargaba una seccion
+// que ya era larga. Por eso tampoco se recibe mas `resumenMes`.
+export default function VentasEvolucionCharts({ articulo, clienteSemanal, clienteMensual, precio, clientesPrecioVolumen, ultimaSuba = {}, ensaladas = [], tiposEnsalada = [] }: {
+  articulo: PuntoArticulo[]; clienteSemanal: EvolucionClientes; clienteMensual: EvolucionClientes; precio: PuntoPrecio[];
   clientesPrecioVolumen: ClientePrecioVolumen[];
   ultimaSuba?: Record<string, { fecha: string; diasDesde: number }>;
   // Ensaladas vendidas por mes. Acá va con la serie completa; en el panel va solo el
@@ -519,20 +492,23 @@ export default function VentasEvolucionCharts({ articulo, clienteSemanal, client
   if (!articulo.length && !clienteSemanal.meses.length && !precio.length) return null;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '14px', marginBottom: '16px' }}>
-      {/* Las ensaladas a media pantalla: es un número que se mira de reojo, no un
-          análisis. A ancho completo empujaba todo lo demás —y el formulario de carga, que
-          es para lo que se entra acá— abajo del pliegue. */}
-      {ensaladas.length > 0 && tiposEnsalada.length > 0 && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(340px,1fr))', gap: '14px' }}>
-          <EnsaladasMes datos={ensaladas} tipos={tiposEnsalada} />
-          <div />
-        </div>
-      )}
+      {/* ── Por qué los artículos van a ancho completo ────────────────────────────────
+          Rúcula y lechuga son los dos gráficos que se comparan entre sí —son el mismo
+          dato en dos cultivos— y adentro de esta tarjeta ya están en una grilla de dos
+          columnas. Cuando la tarjeta iba a media pantalla, cada columna quedaba abajo del
+          mínimo y los dos se apilaban: la sección de ventas medía tres pantallas y había
+          que scrollear para comparar dos barras.
+          (Marcos, 12-dic-2026: "quedó muy larga la sección de ventas / dejame los gráficos
+          de venta de rúcula y lechuga uno al lado del otro".) */}
+      <GraficoVentaPorArticulo datos={articulo} />
+
+      {/* Abajo, los dos que se leen de reojo: cuánto de ensaladas y quién compró. */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(340px,1fr))', gap: '14px' }}>
-        <GraficoVentaPorArticulo datos={articulo} />
+        {ensaladas.length > 0 && tiposEnsalada.length > 0
+          ? <EnsaladasMes datos={ensaladas} tipos={tiposEnsalada} />
+          : <div />}
         <GraficoVentaPorCliente semanal={clienteSemanal} mensual={clienteMensual} />
       </div>
-      <TarjetaIndicadores datos={resumenMes} />
 
       {/* ── Precio vs. volumen y evolución del precio: ahora son un vínculo ───────────
           No son datos de la carga diaria: son para decidir aumentos, y esa decisión se

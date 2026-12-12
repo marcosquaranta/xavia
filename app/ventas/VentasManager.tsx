@@ -428,6 +428,15 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       cargarVentasSemana();
     }catch{se(f.id_control,f.sucursal,k,'error');}
   }
+  // Lo que se dice cuando el guardado quedó esperando la confirmación de segunda entrega.
+  // Tiene que decir las tres cosas: que no se guardó nada, por qué, y dónde está el botón.
+  // Un "No se pudo facturar" pelado es lo peor posible acá — parece una falla del sistema
+  // cuando en realidad la app está esperando una respuesta que nadie ve que le pidieron.
+  const AVISO_SEGUNDA_TXT = 'A este cliente ya se le facturó ese día, así que no se guardó nada todavía. '
+    + 'Arriba de la tabla está el aviso con el botón "Es una segunda entrega — guardar aparte": '
+    + 'tocalo y se factura lo que falta, aparte de lo que ya salió.';
+  const avisoRef = useRef<HTMLDivElement|null>(null);
+
   // ── Guardar TODO antes de facturar, pidiendo permiso si hace falta ───────────────
   //
   // Los tres botones que facturan o exportan guardan primero. Hasta acá ese guardado iba
@@ -459,6 +468,10 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
         comprobantes:[...new Set(lista.flatMap((x:any)=>x.comprobantes||[]))] as string[],
         reintentar:()=>{for(const x of lista) segundasOk.current.add(x.clave);setAvisoSegunda(null);reintentar();},
       });
+      // El aviso vive arriba de la tabla y el botón que lo disparó puede estar tres
+      // pantallas más abajo, adentro de la tarjeta del cliente. Sin esto, la respuesta de
+      // la app queda fuera de la vista y parece que no hizo nada.
+      setTimeout(()=>avisoRef.current?.scrollIntoView({behavior:'smooth',block:'center'}),60);
       return false;
     }
     throw new Error((j as any).error||'Error al guardar ventas');
@@ -557,7 +570,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       // filas para una sola venta. La de cajones ya incluye las cantidades por unidad, así
       // que es la que vale — de las normales se saca a los que también están allá.
       const todasLineas = armarLineas();
-      if(!await guardarTodo(todasLineas,()=>{cargarVentas();})){setExp(false);return;}
+      if(!await guardarTodo(todasLineas,()=>{cargarVentas();})){setMsg({t:'err',s:AVISO_SEGUNDA_TXT});setExp(false);return;}
       // ── Facturar exactamente lo que se revisó ──────────────────────────────────
       //
       // La pantalla de confirmación muestra una lista, pero lo que se factura sale de la
@@ -627,7 +640,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       if(!delCliente.length){setExp(false);return {ok:false,error:'Ese cliente no tiene nada cargado.'};}
       // Se guarda TODO lo tipeado, no solo lo del cliente: si quedaran cantidades de otros
       // sin guardar y la pantalla se recarga con el acuse, se perderían.
-      if(!await guardarTodo(todas,()=>{facturarCliente(idControl);})){setExp(false);return {ok:false};}
+      if(!await guardarTodo(todas,()=>{facturarCliente(idControl);})){setExp(false);return {ok:false,error:AVISO_SEGUNDA_TXT};}
       const r=await fetch('/api/ventas/cargar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,esperado:delCliente,soloCliente:String(idControl),soloCargar:true})});
       const j=await r.json();
       if(!r.ok)throw new Error(j.error);
@@ -658,7 +671,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       // Mismo cuidado que al cargar: el cliente que está en las dos listas se manda una
       // sola vez, desde la de cajones, que ya lleva también las cantidades por unidad.
       const todasLineas = armarLineas();
-      if(!await guardarTodo(todasLineas,()=>{exportar();})){setExp(false);return;}
+      if(!await guardarTodo(todasLineas,()=>{exportar();})){setMsg({t:'err',s:AVISO_SEGUNDA_TXT});setExp(false);return;}
       const r=await fetch('/api/ventas/exportar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,fechasCliente:fc,correlaA:Number(correlaA),correlaB:Number(correlaB),enviarEmail})});
       const j=await r.json();if(!r.ok)throw new Error(j.error);
       const bytes=Uint8Array.from(atob(j.file),c=>c.charCodeAt(0));
@@ -1199,7 +1212,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
           factura dos veces) o una segunda entrega real. Por eso se pregunta en vez de
           decidir, y el camino que no hace nada es el que está primero. */}
       {avisoSegunda&&(
-        <div style={{padding:'12px 14px',borderRadius:'8px',marginBottom:'10px',background:'#fffbeb',border:'2px solid #d97706'}}>
+        <div ref={avisoRef} style={{padding:'12px 14px',borderRadius:'8px',marginBottom:'10px',background:'#fffbeb',border:'2px solid #d97706'}}>
           <p style={{margin:0,fontSize:'14px',fontWeight:800,color:'#92400e'}}>
             ⚠ A {avisoSegunda.cliente}{avisoSegunda.sucursal?` (${avisoSegunda.sucursal})`:''} ya se le facturó el {fecha}
           </p>

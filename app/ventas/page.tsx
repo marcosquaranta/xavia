@@ -232,7 +232,7 @@ export default async function VentasPage({ searchParams }: { searchParams: { fec
             y abajo de doce meses de evolución no lo vería nadie. */}
         <ProyeccionCosechaVenta p={proyeccionSemanaQueViene(ventas, lotes, variedades, new Date())} />
 
-        <VentasEvolucionCharts articulo={evolArticulo} clienteSemanal={evolClienteSemanal} clienteMensual={evolClienteMensual} precio={evolPrecio} resumenMes={resumenMes} clientesPrecioVolumen={clientesPrecioVolumen} ultimaSuba={ultimaSuba} ensaladas={evolEnsaladas} tiposEnsalada={tiposEnsaladaVentas} />
+        <VentasEvolucionCharts articulo={evolArticulo} clienteSemanal={evolClienteSemanal} clienteMensual={evolClienteMensual} precio={evolPrecio} clientesPrecioVolumen={clientesPrecioVolumen} ultimaSuba={ultimaSuba} ensaladas={evolEnsaladas} tiposEnsalada={tiposEnsaladaVentas} />
         <div className="card">
           <VentasManager articulosExtra={articulosExtra} clientes={clientes.filter(c=>c.activo==='SI')} precios={precios} frecuencias={frecuencias} stats={calcStats(ventas)} pedidosFijos={pedidosFijos.filter(p=>p.activo==='SI')} initialFecha={searchParams.fecha} />
           <XubioResumen />
