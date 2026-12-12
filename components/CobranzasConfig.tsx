@@ -174,6 +174,14 @@ export function ClientesRecordatorio({ clientes }: { clientes: ClienteFila[] }) 
 
   return (
     <div>
+      {/* ── Mandarles a todos de una ───────────────────────────────────────────────
+          Estaba escrito hace rato (ProbarRecordatorios) y no estaba puesto en ninguna
+          pantalla: el único camino era cliente por cliente, con una confirmación cada
+          uno. (Marcos, 12-dic-2026: "dejame un botón para enviarle recordatorio a
+          todos".) Va arriba de la tabla, con el "ver qué se mandaría" al lado, que es
+          el que hay que apretar primero. */}
+      <ProbarRecordatorios />
+
       {apagados > 0 && (
         <p style={{ margin: '0 0 8px', fontSize: '11.5px' }}>
           <button type="button" onClick={() => setVerTodos((v) => !v)}

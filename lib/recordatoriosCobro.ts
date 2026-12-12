@@ -88,6 +88,20 @@ export const COL_ANTIGUEDAD_HASTA = 'recordatorio_antiguedad_hasta'; // hasta cu
 export { direccionesDeMail } from './direccionesMail';
 
 export const ANTIGUEDAD_DEFAULT = 7;
+
+// ── Piso duro: una factura de ayer no se reclama nunca ──────────────────────────────
+//
+// `recordatorio_antiguedad_dias` quedó en 1 en trece clientes (Heroica, Pacheco, Pablito,
+// Select Food, Refinería, La Esperanza, NAF, Redil, Locos X el Fuego, Villegas, Yunga y
+// los dos Heroica). Con 1, la corrida reclama TODO lo impago hasta la factura de ayer
+// inclusive, que es lo que se vio al mandarlo a mano: un estado de cuenta que le pide al
+// cliente la mercadería que le entregamos el día anterior.
+//
+// Un 1 no es un plazo de pago, es un campo sin configurar. El plazo real es el del cliente
+// —La Gallega 14, Dar 13— y hasta que estén cargados, el piso evita el reclamo absurdo.
+// No se toca el valor en la planilla: el día que alguien ponga el plazo de verdad, manda
+// el suyo. Esto solo levanta los que están por debajo de lo que puede ser un plazo real.
+export const ANTIGUEDAD_MINIMA = 7;
 export const ANTIGUEDAD_HASTA_DEFAULT = 14;
 
 // La ventana mínima vive en lib/cobranzasVentana.ts (sin imports) porque también la usa
@@ -169,7 +183,7 @@ export function clientesConRecordatorio(clientes: ClienteVenta[]): { activos: Cl
     const email = destinos.join(', ');
     const ant = Number((c as any)[COL_ANTIGUEDAD]);
     const antHasta = Number((c as any)[COL_ANTIGUEDAD_HASTA]);
-    const desde = ant > 0 ? ant : ANTIGUEDAD_DEFAULT;
+    const desde = Math.max(ant > 0 ? ant : ANTIGUEDAD_DEFAULT, ANTIGUEDAD_MINIMA);
     // Si el "hasta" quedó mal cargado (vacío, o menor que el desde) se usa desde + 7: una
     // ventana invertida no reclamaría nada nunca, y eso es peor que un default razonable.
     activos.push({
@@ -699,6 +713,24 @@ export async function correrRecordatoriosCobro(
     base.comprometidas = comprometidas;
 
     let seq = previos.reduce((acc, r) => Math.max(acc, parseInt(String(r.id_recordatorio).replace(/\D/g, ''), 10) || 0), 0);
+
+    // ── Por qué esto ya no escribe la planilla adentro del loop ──────────────────────
+    //
+    // Antes cada cliente eran DOS viajes en serie: mandar el mail y después escribir una
+    // fila en la hoja. Con quince clientes son treinta idas y vueltas una atrás de la otra,
+    // y la pantalla se queda en "Enviando…" casi un minuto. (Marcos, 12-dic-2026: "fijate
+    // pq tarda tanto en enviarse".)
+    //
+    // El append de la hoja es el caro y el que no hace falta hacer de a uno: se junta todo
+    // y se escribe en UNA sola llamada al final, igual que ya se hacía con los omitidos.
+    // Los mails siguen de a uno a propósito: el proveedor limita los envíos por segundo y
+    // mandarlos todos juntos haría rebotar los últimos, que es peor que tardar.
+    //
+    // El orden importa: primero los mails, después el registro. Si la función se cortara en
+    // el medio quedarían mails mandados sin registrar, y el que corre de nuevo los manda
+    // dos veces. Por eso el registro va igual aunque algún mail falle —abajo no hay ningún
+    // return en el medio— y por eso no se escribe antes de mandar.
+    const aRegistrar: any[] = [];
     for (const envio of envios) {
       const numeros = envio.facturas.map((f) => f.numero).join(', ');
       base.detalle.push({ cliente: envio.cliente.nombre, email: envio.cliente.email, comprobantes: numeros, total: envio.total });
@@ -712,7 +744,7 @@ export async function correrRecordatoriosCobro(
         texto: cuerpoRecordatorioTexto(envio, datosPago),
       });
       seq++;
-      await appendRowObj(HOJA_RECORDATORIOS, {
+      aRegistrar.push({
         id_recordatorio: `RC-${String(seq).padStart(5, '0')}`,
         fecha_envio: new Date().toISOString(),
         id_control: envio.cliente.id_control,
@@ -727,6 +759,14 @@ export async function correrRecordatoriosCobro(
       });
       if (r.ok) base.enviados++;
       else base.errores.push(`${envio.cliente.nombre}: ${r.error}`);
+    }
+    if (aRegistrar.length) {
+      // Si esto falla, los mails YA salieron: no puede tirar el error para arriba y
+      // dejarlo como "no se envió nada", porque la próxima corrida los mandaría de nuevo.
+      try { await appendRowsObj(HOJA_RECORDATORIOS, aRegistrar); }
+      catch (e: any) {
+        base.errores.push(`Los mails salieron pero no se pudieron registrar en la planilla (${e?.message || 'error'}). No vuelvas a correrlo hoy: se reclamaría dos veces.`);
+      }
     }
 
     // Los que NO recibieron recordatorio, con el motivo, en la misma hoja que los enviados:

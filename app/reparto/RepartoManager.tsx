@@ -88,6 +88,9 @@ const COLOR_NEUTRO: ColorSucursal = { barra: '#9ca3af', chipFondo: '#f3f4f6', ch
 export default function RepartoManager({ nombre, esAdmin }: { nombre: string; esAdmin: boolean }) {
   const [entregas, setEntregas] = useState<Entrega[]>([]);
   const [etiquetas, setEtiquetas] = useState<Record<string, string>>({});
+  // Solo los artículos vigentes se ofrecen para agregar a mano. 'etiquetas' trae también
+  // los dados de baja, porque tiene que poder nombrar una venta vieja.
+  const [activos, setActivos] = useState<string[]>([]);
   const [fecha, setFecha] = useState('');
   // ── Volver un día atrás ───────────────────────────────────────────────────────────
   //
@@ -126,6 +129,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
       if (!r.ok) throw new Error(j?.error || 'No se pudo abrir la lista.');
       setEntregas(j.entregas || []);
       setEtiquetas(j.etiquetas || {});
+      setActivos(Array.isArray(j.activos) ? j.activos : []);
       setFecha(j.fecha || '');
     } catch (e: any) {
       setError(e?.message || 'No se pudo abrir la lista. Fijate que tengas señal y volvé a probar.');
@@ -280,9 +284,13 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
 
   // ══ Una entrega ═══════════════════════════════════════════════════════════════════
   if (detalle) {
-    const resumen = detalle.lineas
-      .map((l) => `${borrador[`${l.id_venta}||${l.key}`] ?? l.pedido} ${etiquetas[l.key] || l.key}`)
-      .join(' · ');
+    const resumen = [
+      ...detalle.lineas.map((l) => `${borrador[`${l.id_venta}||${l.key}`] ?? l.pedido} ${etiquetas[l.key] || l.key}`),
+      // Lo agregado a mano entra en el resumen de arriba igual que lo demás: si no, el
+      // repartidor confirma viendo un total que no es el que esta dejando.
+      ...sumados.filter((k) => (borrador[`||${k}`] ?? 0) > 0)
+        .map((k) => `${borrador[`||${k}`]} ${etiquetas[k] || k}`),
+    ].join(' · ');
     return (
       <div style={{ minHeight: '100vh', background: '#f3f4f6' }}>
         <div style={{ background: '#111827', color: 'white', padding: '14px 16px' }}>
@@ -339,6 +347,84 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
               </div>
             );
           })}
+
+          {/* ── Lo que entregaste y no estaba cargado ──────────────────────────────────
+              El caso real: se olvidaron de cargar las ensaladas y se entregan igual. Hasta
+              acá el repartidor solo podía corregir para abajo lo que ya figuraba, así que
+              esa mercadería salía del galpón y no quedaba en ningún lado.
+              (Marcos, 12-dic-2026: "si se olvidaron de cargar ensaladas y se están
+              entregando".)
+
+              El servidor ya sabía recibirlo —una línea con `id_venta` vacío es "esto no
+              estaba pedido", y con eso emite la factura por la diferencia—; lo que faltaba
+              era la forma de decirlo desde el celular.
+
+              Va DESPUÉS de las cantidades y ANTES de los cajones, y arranca cerrado: el
+              99% de las veces no hay nada que agregar, y un desplegable abierto en una
+              pantalla que se usa de pie es un renglón más para pasar de largo. */}
+          {(() => {
+            const yaEstan = new Set(detalle.lineas.map((l) => l.key));
+            const disponibles = activos
+              .filter((k) => !yaEstan.has(k) && !sumados.includes(k))
+              .sort((a, b) => (etiquetas[a] || a).localeCompare(etiquetas[b] || b, 'es'));
+            return (
+              <>
+                {sumados.map((k) => {
+                  const bk = `||${k}`;
+                  const val = borrador[bk] ?? 0;
+                  return (
+                    <div key={bk} style={{
+                      background: '#eff6ff', border: '2px solid #93c5fd',
+                      borderRadius: '12px', padding: '11px 13px', display: 'flex', alignItems: 'center', gap: '10px',
+                    }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: '15.5px', fontWeight: 700, color: '#111827' }}>{etiquetas[k] || k}</div>
+                        <div style={{ fontSize: '12px', color: '#1d4ed8', marginTop: '2px', fontWeight: 600 }}>
+                          no estaba cargado · lo sumás vos
+                        </div>
+                      </div>
+                      <button type="button" aria-label={`Menos ${etiquetas[k] || k}`}
+                        onClick={() => {
+                          // En cero se saca el renglón entero: dejarlo en cero y mandarlo
+                          // sería decir "de esto entregué nada", que no es lo mismo que
+                          // "me equivoqué al agregarlo".
+                          if (val <= 1) { setSumados((xs) => xs.filter((x) => x !== k)); return; }
+                          setBorrador((b) => ({ ...b, [bk]: val - 1 }));
+                        }}
+                        style={botonPaso}>−</button>
+                      <span style={{ minWidth: '42px', textAlign: 'center', fontSize: '24px', fontWeight: 800, color: '#1d4ed8' }}>{val}</span>
+                      <button type="button" aria-label={`Más ${etiquetas[k] || k}`}
+                        onClick={() => setBorrador((b) => ({ ...b, [bk]: (b[bk] ?? 0) + 1 }))}
+                        style={botonPaso}>+</button>
+                    </div>
+                  );
+                })}
+
+                {disponibles.length > 0 && (
+                  <details style={{ background: 'white', border: '1px dashed #cbd5e1', borderRadius: '12px', padding: '10px 13px' }}>
+                    <summary style={{ fontSize: '14.5px', fontWeight: 700, color: '#1d4ed8', cursor: 'pointer', listStyle: 'none' }}>
+                      + Entregué algo que no está en la lista
+                    </summary>
+                    <p style={{ margin: '8px 0 10px', fontSize: '12px', color: '#6b7280', lineHeight: 1.45 }}>
+                      Tocá el artículo y poné cuánto dejaste. Se factura aparte.
+                    </p>
+                    <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                      {disponibles.map((k) => (
+                        <button key={k} type="button"
+                          onClick={() => { setSumados((xs) => [...xs, k]); setBorrador((b) => ({ ...b, [`||${k}`]: 1 })); }}
+                          style={{
+                            fontSize: '14px', fontWeight: 700, padding: '10px 14px', background: '#eff6ff',
+                            color: '#1d4ed8', border: '1px solid #93c5fd', borderRadius: '10px', cursor: 'pointer',
+                          }}>
+                          {etiquetas[k] || k}
+                        </button>
+                      ))}
+                    </div>
+                  </details>
+                )}
+              </>
+            );
+          })()}
 
           {/* Los dos lados del movimiento de cajones. Antes solo se preguntaba lo que volvía,
               así que el saldo del cliente solo podía bajar: los que se le dejaban se cargaban

@@ -8,7 +8,7 @@ import { entregasDelDia } from '@/lib/entregas';
 import { leerEntregas } from '@/lib/entregasServer';
 import { saldoPorCliente } from '@/lib/cajones';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
-import { LABELS_LARGOS } from '@/lib/articulos';
+import { LABELS_LARGOS, KEYS_ACTIVAS } from '@/lib/articulos';
 import { leerArticulosExtra } from '@/lib/articulosVenta';
 
 export const dynamic = 'force-dynamic';
@@ -55,10 +55,17 @@ export async function GET(req: NextRequest) {
     const etiquetas: Record<string, string> = { ...LABELS_LARGOS };
     for (const a of extras) if (a?.key) etiquetas[a.key] = a.label || a.key;
 
+    // Los que el repartidor puede AGREGAR a mano cuando entregó algo que no estaba
+    // cargado. Son los activos, no todas las etiquetas:  incluye artículos
+    // dados de baja para poder mostrar el nombre de una venta vieja, y ofrecer uno
+    // discontinuado para cargar de cero es un renglon mas para equivocarse.
+    const activos = [...KEYS_ACTIVAS, ...extras.map((a: any) => a?.key).filter(Boolean)];
+
     return NextResponse.json({
       fecha,
       entregas: lista.map((e) => ({ ...e, cajonesAfuera: saldos.get(e.id_control) || 0 })),
       etiquetas,
+      activos,
     });
   } catch (err: any) {
     console.error('[api/reparto/dia]', err);

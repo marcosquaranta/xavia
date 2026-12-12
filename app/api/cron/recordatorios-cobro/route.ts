@@ -3,7 +3,11 @@ import { isAdmin } from '@/lib/auth';
 import { correrRecordatoriosCobro } from '@/lib/recordatoriosCobro';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+// 300 y no 60 por el mismo motivo que el cierre de entregas: esto manda un mail por
+// cliente, en serie, y antes escribia ademas una fila en la planilla por cada uno. Si se
+// pasa del limite, Vercel mata la funcion con parte de los mails ya mandados y sin
+// registrar, y la corrida siguiente los manda de nuevo.
+export const maxDuration = 300;
 
 // Recordatorios de cobro semanales (ver lib/recordatoriosCobro.ts). Lo dispara Vercel Cron
 // los lunes con las facturas de la semana; un admin también puede correrlo a mano desde
