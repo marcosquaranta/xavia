@@ -5,9 +5,11 @@ import { leerVentasConIdsUnicos } from '@/lib/ventasIds';
 import type { ClienteVenta, PrecioVenta, ConfigItem, VentaDia } from '@/lib/types';
 import { clavesDeVenta, tieneCantidad } from '@/lib/clavesVenta';
 import {
-  sinConfirmarAlCierre, atrasadasSinFacturar, DIAS_ARRASTRE_CIERRE,
+  sinConfirmarAlCierre, atrasadasSinFacturar, DIAS_ARRASTRE_CIERRE, trabadasEnPendiente,
   diferenciasDe, patronesPedidoViejo, soloDia, etiquetaMotivo, type Entrega,
 } from '@/lib/entregas';
+import { getComprobantes } from '@/lib/xubio';
+import { nombreClienteComprobante } from '@/lib/recordatoriosCobro';
 import { leerEntregas } from '@/lib/entregasServer';
 import { emitirPendientes } from '@/lib/facturacionEmitir';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
@@ -17,7 +19,20 @@ import { LABELS_LARGOS } from '@/lib/articulos';
 import { nombreClienteVisible } from '@/lib/clientes';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+// ── Por qué 300 y no 60 ────────────────────────────────────────────────────────────
+//
+// Esto emite facturas en serie, y cada una es una llamada a Xubio para emitir, otra para el
+// CAE y otra para el mail. Con seis clientes pendientes se pasa del minuto sin esfuerzo, y
+// al pasarse Vercel MATA la función a mitad de la cola. Lo que queda es lo peor de los dos
+// mundos: las filas ya quedaron marcadas 'PENDIENTE' —eso se escribe de una, antes de
+// emitir— y las que no llegaron a emitirse se quedan así para siempre, porque la red de
+// seguridad saltea todo lo que tenga algo escrito en `exportado`.
+//
+// Pasó el 11-dic-2026: las ventas del 10 se cargaron 23:07, el cierre del 11 las tomó,
+// emitió La Reina y las dos de La Esperanza, y se cortó antes de Pacheco y CARNES SRL. Al
+// otro día el aviso de "ventas sin facturar" las reclamó —con razón— y hubo que facturarlas
+// a mano. 300 es el máximo que admite el plan.
+export const maxDuration = 300;
 
 const BASE = 'https://xavia-self.vercel.app';
 
@@ -58,6 +73,66 @@ export async function GET(req: NextRequest) {
       clavesDeVenta(),
       readSheet<ConfigItem>('Configuracion').catch(() => [] as ConfigItem[]),
     ]);
+
+    // ── 0. Rescatar lo que quedó trabado en PENDIENTE ────────────────────────────────
+    //
+    // Antes que nada, porque de esto depende qué cuenta como pendiente más abajo. Una fila
+    // marcada 'PENDIENTE' de un día anterior es una emisión que se cortó por la mitad (ver
+    // trabadasEnPendiente). Hay dos casos y se resuelven al revés:
+    //
+    //   · La factura SÍ se emitió en Xubio y lo que faltó fue escribir el número. Se busca
+    //     el comprobante de ese cliente en esa fecha y se escribe. No se emite nada.
+    //   · No hay comprobante. Entonces la fila se devuelve a vacío para que el barrido de
+    //     abajo la tome como cualquier otra venta sin facturar.
+    //
+    // Cruzar contra Xubio antes de decidir no es prolijidad: emitir cuando el comprobante
+    // ya existía le manda al cliente una factura duplicada, y deshacer eso es una nota de
+    // crédito y una conversación.
+    const trabadas = trabadasEnPendiente(ventas, hoy);
+    const rescatadas: { numero: string; cliente: string; fecha: string }[] = [];
+    const devueltasALaCola: string[] = [];
+    if (trabadas.length && !soloVer) {
+      const fechas = trabadas.map((t) => t.fecha).sort();
+      const comps = await getComprobantes(fechas[0], hoy).catch(() => [] as any[]);
+      const norm = (x: any) => String(x || '').trim().toUpperCase()
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ');
+      const nombrePorId = new Map(clientes.map((c) => [String(c.id_control), norm(c.nombre_xubio || c.nombre_display)]));
+      const filas = new Map(ventas.map((v) => [String(v.id_venta), v]));
+      // Un comprobante por cliente y fecha. Si hay varios del mismo día —dos sucursales—
+      // se van tomando de a uno para no escribir el mismo número en las dos filas.
+      const disponibles = new Map<string, string[]>();
+      for (const c of comps as any[]) {
+        if (Number(c?.tipo) !== 1) continue;
+        const k = `${String(c?.fecha || '').slice(0, 10)}__${norm(nombreClienteComprobante(c))}`;
+        if (!disponibles.has(k)) disponibles.set(k, []);
+        disponibles.get(k)!.push(String(c?.numeroDocumento || ''));
+      }
+      // Los números que las OTRAS filas ya tienen escritos no se pueden reasignar.
+      const yaUsados = new Set(ventas.map((v) => String(v.exportado || '').trim()).filter((x) => x && x !== 'PENDIENTE'));
+      const updatesTrabadas: any[] = [];
+      for (const t of trabadas) {
+        const k = `${t.fecha}__${nombrePorId.get(t.id_control) || ''}`;
+        const libres = (disponibles.get(k) || []).filter((n) => n && !yaUsados.has(n));
+        const numero = libres[0];
+        if (numero) {
+          yaUsados.add(numero);
+          updatesTrabadas.push({ keyValue: t.id_venta, fila: filaDe(filas.get(t.id_venta)), updates: { exportado: numero } });
+          rescatadas.push({ numero, cliente: t.id_control, fecha: t.fecha });
+          // Tambien en memoria: el barrido de abajo usa este mismo array para saber que
+          // clientes ya tienen factura ese dia. Sin esto, una segunda fila del mismo
+          // cliente y la misma fecha saldria facturada de nuevo en esta misma corrida.
+          const fr = filas.get(t.id_venta);
+          if (fr) (fr as any).exportado = numero;
+        } else {
+          updatesTrabadas.push({ keyValue: t.id_venta, fila: filaDe(filas.get(t.id_venta)), updates: { exportado: '' } });
+          devueltasALaCola.push(`${t.id_control} ${t.fecha}`);
+          // Que el barrido de abajo la vea vacía en esta misma corrida.
+          const fv = filas.get(t.id_venta);
+          if (fv) (fv as any).exportado = '';
+        }
+      }
+      if (updatesTrabadas.length) await batchUpdateRows('Ventas', 'id_venta', updatesTrabadas);
+    }
 
     // ── 1. Facturar lo que nadie confirmó ──
     const delDia = sinConfirmarAlCierre(ventas, entregas, hoy);
@@ -144,7 +219,16 @@ export async function GET(req: NextRequest) {
       atrasadas: atrasadas.length,
       diasArrastre: DIAS_ARRASTRE_CIERRE,
       emitidas: emitidas.length,
-      errores: errores.map((e: any) => `${e.cliente || e.id_control}: ${e.error}`),
+      // Lo que estaba trabado en PENDIENTE y se resolvio en esta corrida. Va en la
+      // respuesta porque es la unica huella de una emision que se habia cortado por la
+      // mitad: si esto aparece seguido, algo esta fallando antes y hay que mirarlo.
+      rescatadas,
+      devueltasALaCola,
+      errores: [
+        ...errores.map((e: any) => `${e.cliente || e.id_control}: ${e.error}`),
+        ...rescatadas.map((r) => `Quedo trabada en PENDIENTE y ya estaba emitida en Xubio: se le escribio ${r.numero} (cliente ${r.cliente}, ${r.fecha}).`),
+        ...devueltasALaCola.map((d) => `Quedo trabada en PENDIENTE y NO estaba en Xubio: volvio a la cola para facturarse (${d}).`),
+      ],
       confirmadas: enVentana.length,
       rechazadas: rechazos.length,
       conDiferencia: recientes.length,

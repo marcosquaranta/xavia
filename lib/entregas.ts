@@ -403,6 +403,44 @@ export function atrasadasSinFacturar(
   return [...out.values()];
 }
 
+// ══ Las que quedaron a mitad de camino ═════════════════════════════════════════════════
+//
+// `exportado = 'PENDIENTE'` quiere decir "se mandó a facturar". Si la emisión se corta —la
+// función se pasa del tiempo, Xubio no contesta, sale un deploy en el medio— la fila queda
+// con esa marca y NADIE la vuelve a mirar: `atrasadasSinFacturar` saltea todo lo que tenga
+// algo escrito en `exportado`, y el aviso de ventas sin facturar también. La venta queda
+// entregada, sin factura, y sin nadie que avise.
+//
+// Pasó el 11-dic-2026 con La Esperanza Sur del 10/12: la factura SÍ se emitió en Xubio
+// (A-00002-00001074) y lo que no llegó a escribirse fue el número en la fila. Dos días
+// después seguía figurando pendiente.
+//
+// Por eso esto NO emite: devuelve la lista para que alguien —o el cierre, cruzando contra
+// Xubio— decida. La diferencia importa: si el comprobante ya existe allá, lo que falta es
+// escribir el número; si no existe, hay que emitir. Hacer lo segundo cuando correspondía lo
+// primero le manda al cliente una factura duplicada, que es el error más caro de los dos.
+//
+// Solo mira días ANTERIORES: una fila en PENDIENTE de hoy puede estar emitiéndose en este
+// mismo momento.
+export function trabadasEnPendiente(
+  ventas: VentaDia[], hoy: string, dias = DIAS_ARRASTRE_CIERRE,
+): { id_control: string; sucursal: string; fecha: string; id_venta: string }[] {
+  const dia = soloDia(hoy);
+  const desde = new Date(new Date(dia + 'T12:00:00').getTime() - dias * 86400000)
+    .toISOString().slice(0, 10);
+  const out: { id_control: string; sucursal: string; fecha: string; id_venta: string }[] = [];
+  for (const v of ventas) {
+    const f = soloDia(v.fecha);
+    if (!f || f >= dia || f < desde) continue;
+    if (String(v.exportado || '').trim().toUpperCase() !== 'PENDIENTE') continue;
+    out.push({
+      id_control: String(v.id_control), sucursal: String(v.sucursal || ''),
+      fecha: f, id_venta: String(v.id_venta),
+    });
+  }
+  return out;
+}
+
 export function nuevoIdEntrega(fecha: string): string {
   return `ENT-${soloDia(fecha).replace(/-/g, '')}-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
 }
