@@ -72,6 +72,10 @@ export default function VentasPorCliente({
   onConfirmar: (idControl: string) => Promise<{ ok: boolean; error?: string }>;
   trabajando?: boolean;
 }) {
+  // El dia de Argentina. El navegador puede estar en cualquier zona —y lo esta, si alguien
+  // viaja— y el dia de la venta es el de aca. Argentina no tiene horario de verano, asi que
+  // el offset es siempre -3. Mismo criterio que VentasManager.
+  const esDeHoy = fecha === new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10);
   const [abierto, setAbierto] = useState<string | null>(null);
   const [buscar, setBuscar] = useState('');
   const [errorDe, setErrorDe] = useState<Record<string, string>>({});
@@ -319,10 +323,16 @@ export default function VentasPorCliente({
                     <strong style={{ fontSize: '13.5px', color: c.importe > 0 ? '#166534' : '#9ca3af' }}>
                       {c.importe > 0 ? fmt$(c.importe) : 'Sin cargar'}
                     </strong>
-                    {/* Guardar NO factura: deja la venta cargada. Se factura todo junto al
-                        final. Decirlo acá evita la pregunta de si ya salió. */}
+                    {/* Qué hace Confirmar, que NO es lo mismo según el día.
+                        En la venta de HOY deja la venta cargada, y la factura sale cuando
+                        el reparto confirma el remito o a las 14. En una venta de un día
+                        pasado emite ahí mismo, porque no hay ningún reparto que esperar.
+                        El cartel decía siempre "se emite en AFIP": en la carga del día eso
+                        no es cierto, y hace creer que ya salió algo que todavía no salió. */}
                     <span style={{ fontSize: '10.5px', color: '#9ca3af' }}>
-                      Confirmar <strong>factura este cliente</strong> en Xubio. Se emite en AFIP y no se deshace.
+                      {esDeHoy
+                        ? <>Confirmar <strong>guarda la venta</strong>. La factura sale cuando el reparto confirme la entrega, o a las 14.</>
+                        : <>Confirmar <strong>factura este cliente</strong> en Xubio. Se emite en AFIP y no se deshace.</>}
                     </span>
                     {/* ── Confirmar ───────────────────────────────────────────────────
                         Confirmar FACTURA este cliente, ahí mismo. Antes se cargaba todo el

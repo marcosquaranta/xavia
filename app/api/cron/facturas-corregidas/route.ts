@@ -45,6 +45,17 @@ export async function GET(req: NextRequest) {
     // la otra mitad de la misma pregunta —que se hizo con las facturas corregidas— y
     // separarlas en dos avisos obligaria a cruzar dos mails para contestarla.
     const extras = await readSheet<FacturaPorCorreccion>(HOJA_FACT_CORRECCION).catch(() => []);
+    // La fecha de la VENTA que cada factura cubre. Una nota de crédito sola no dice nada
+    // —"NC A-00002-00000073 por $149.153"—; dicha contra la entrega que corrige sí: "sobre
+    // la factura del 25/11". Es la mitad de la pregunta "qué pasó"; la otra mitad son las
+    // cantidades, que ya están guardadas en el detalle de la nota.
+    const emitidas = await readSheet<{ numero: string; fecha_venta: string }>('FacturasEmitidas').catch(() => []);
+    const fechaDeFactura = new Map<string, string>();
+    for (const e of emitidas) {
+      const num = String(e?.numero || '').trim();
+      const f = String(e?.fecha_venta || '').split(/[T ]/)[0];
+      if (num && f && !fechaDeFactura.has(num)) fechaDeFactura.set(num, f);
+    }
 
     const sinAvisar = <T extends { avisado?: string }>(filas: T[]) =>
       filas.filter((f) => String(f?.avisado || '').trim().toUpperCase() !== 'SI');
@@ -70,6 +81,19 @@ export async function GET(req: NextRequest) {
 
     const $ = (n: any) => '$' + Math.round(Number(n) || 0).toLocaleString('es-AR');
     const fmtDia = (f: any) => { const [y, m, d] = String(f || '').split('-'); return d ? `${d}/${m}` : String(f || ''); };
+    const soloDia = (f: any) => String(f || '').split(/[T ]/)[0];
+
+    // Lo que la nota de crédito acredita, en unidades. `detalle` se guarda desde que se
+    // emite la primera NC desde la app, con el formato "3 POSPAQ · 2 LECHCRE" (ver
+    // lib/notaCredito.ts). Las que se emitieron FUERA de la app no lo tienen: ahí se dice
+    // eso, que es la respuesta correcta a "qué pasó" y no un renglón en blanco.
+    const detalleNC = (n: NotaCreditoRegistrada) => {
+      const d = String(n.detalle || '').trim();
+      if (d) return d;
+      return String(n.numero_factura || '').trim()
+        ? ''
+        : '<em>emitida fuera de la app — no quedó registrado qué lleva ni sobre qué factura</em>';
+    };
 
     const filaAjuste = (a: AjusteFactura) => {
       const dif = (Number(a.importe_xubio) || 0) - (Number(a.importe_app) || 0);
@@ -130,17 +154,28 @@ export async function GET(req: NextRequest) {
           <p style="margin:0 0 6px;font-size:12px;color:#6b7280">Estas sí entraron en Xubio: la factura quedó corregida de los dos lados.</p>
           <table style="border-collapse:collapse;width:100%;font-size:12.5px">
             <thead><tr style="background:#f5f5f5">
+              <th style="padding:5px 8px;text-align:left">Cuándo</th>
               <th style="padding:5px 8px;text-align:left">NC</th>
               <th style="padding:5px 8px;text-align:left">Sobre la factura</th>
               <th style="padding:5px 8px;text-align:left">Cliente</th>
               <th style="padding:5px 8px;text-align:right">Importe</th>
             </tr></thead>
             <tbody>${nuevasNotas.map((n) => `<tr>
+              <td style="padding:5px 8px;border-bottom:1px solid #f3f4f6;color:#6b7280;white-space:nowrap">${fmtDia(soloDia(n.fecha))}</td>
               <td style="padding:5px 8px;border-bottom:1px solid #f3f4f6;font-family:ui-monospace,monospace;font-size:11.5px">${n.numero_nc}</td>
-              <td style="padding:5px 8px;border-bottom:1px solid #f3f4f6;font-family:ui-monospace,monospace;font-size:11.5px">${n.numero_factura}</td>
+              <td style="padding:5px 8px;border-bottom:1px solid #f3f4f6;font-family:ui-monospace,monospace;font-size:11.5px">${
+                n.numero_factura
+                  ? `${n.numero_factura}${fechaDeFactura.get(String(n.numero_factura).trim())
+                      ? `<span style="font-family:inherit;color:#9ca3af"> · venta del ${fmtDia(fechaDeFactura.get(String(n.numero_factura).trim()))}</span>` : ''}`
+                  : '<span style="font-family:inherit;color:#b45309">no quedó anotada</span>'}</td>
               <td style="padding:5px 8px;border-bottom:1px solid #f3f4f6">${n.cliente || ''}</td>
               <td style="padding:5px 8px;border-bottom:1px solid #f3f4f6;text-align:right;font-weight:700">${$(n.importe)}</td>
-            </tr>`).join('')}</tbody>
+            </tr>
+            ${/* Qué lleva adentro la nota. Es el dato que contesta la única pregunta que
+                  importa —qué se le devolvió a este cliente y por qué— y estaba guardado
+                  desde siempre en la hoja, sin salir en ningún lado. (Marcos, 12-dic-2026:
+                  "poneme qué cantidades de qué y qué fechas... para saber qué pasó".) */''}
+            ${detalleNC(n) ? `<tr><td></td><td colspan="4" style="padding:0 8px 6px 8px;font-size:11px;color:#6b7280">${detalleNC(n)}</td></tr>` : ''}`).join('')}</tbody>
           </table>` : ''}
 
         ${nuevasExtras.length ? `

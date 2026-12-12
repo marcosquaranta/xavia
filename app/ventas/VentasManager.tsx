@@ -641,14 +641,36 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       // Se guarda TODO lo tipeado, no solo lo del cliente: si quedaran cantidades de otros
       // sin guardar y la pantalla se recarga con el acuse, se perderían.
       if(!await guardarTodo(todas,()=>{facturarCliente(idControl);})){setExp(false);return {ok:false,error:AVISO_SEGUNDA_TXT};}
-      const r=await fetch('/api/ventas/cargar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,esperado:delCliente,soloCliente:String(idControl),soloCargar:true})});
+      // ── Por qué una venta de un día pasado SÍ se emite acá ──────────────────────
+      //
+      // `soloCargar` deja la venta en la cola y la factura sale cuando el reparto confirma
+      // el remito, o a las 14 si nadie la tocó. Eso es correcto para la venta de HOY: la
+      // mercadería todavía no salió y el repartidor puede corregirla en la puerta del
+      // cliente.
+      //
+      // Para un día pasado no hay nada que esperar. La entrega ya ocurrió, no viene ningún
+      // reparto a confirmarla, y "cargar y esperar" solo estaciona la venta hasta el
+      // barrido del otro día. El que apretó el botón está mirando una venta de ayer y
+      // quiere la factura: dejarlo sin emitir y sin decir nada es lo que pasó con La Reina
+      // del 11-dic-2026 — se guardó bien y no salió nada, sin error y sin explicación.
+      const esDeHoy = fecha === hoyArg();
+      const r=await fetch('/api/ventas/cargar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,esperado:delCliente,soloCliente:String(idControl),soloCargar:esDeHoy})});
       const j=await r.json();
       if(!r.ok)throw new Error(j.error);
       if(j.acuse) setAcuse(j.acuse);
       const nErr=(j.errores||[]).length;
+      const emitidas=(j.emitidas||[]) as any[];
+      const alCargar=(j.facturadosAlCargar||[]) as string[];
       setResumenCarga(nErr>0
         ? `${(j.errores||[]).map((e:any)=>`• ${e.cliente}: ${e.error}`).join('\n')}`
-        : `✓ ${resumenCarga(delCliente, ARTS_UNIDAD)}`);
+        // Decir SIEMPRE si salió la factura o no. Un "✓" a secas se lee como "ya está
+        // facturado", y en la carga del día no lo está: queda esperando al reparto.
+        : `✓ ${resumenCarga(delCliente, ARTS_UNIDAD)}`
+          + (emitidas.length
+            ? `\n\nFacturado y enviado al cliente:\n${emitidas.map((e:any)=>`• ${e.cliente}: ${e.numero}`).join('\n')}`
+            : alCargar.length
+              ? `\n\nFacturado y enviado al cliente:\n${alCargar.map((x)=>`• ${x}`).join('\n')}`
+              : '\n\nQueda cargada, todavía SIN facturar. La factura sale cuando el reparto confirme la entrega, o a las 14 si nadie la toca.'));
       // Solo se limpia lo de ESE cliente: lo que haya tipeado para otros sigue ahí.
       const suyas=new Set(filas.filter(f=>String(f.id_control)===String(idControl)).map(f=>`${f.id_control}__${f.sucursal}`));
       setCtds(p=>Object.fromEntries(Object.entries(p).filter(([k])=>!suyas.has(k))) as any);
