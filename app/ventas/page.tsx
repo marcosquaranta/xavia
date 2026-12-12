@@ -21,7 +21,9 @@ import { leerDescartesPermanentes, sinDescartadasSiempre } from '@/lib/alertasDe
 import { clavesDeVenta } from '@/lib/clavesVenta';
 import { leerComprobantesCache } from '@/lib/xubioCache';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
-import type { CajonMovimiento } from '@/lib/types';
+import type { CajonMovimiento, Variedad } from '@/lib/types';
+import { proyeccionSemanaQueViene } from '@/lib/proyeccionStock';
+import ProyeccionCosechaVenta from '@/components/ProyeccionCosechaVenta';
 export const dynamic = 'force-dynamic';
 
 function safeD(s: any): Date | null {
@@ -72,6 +74,7 @@ export default async function VentasPage({ searchParams }: { searchParams: { fec
   let historicas: VentaHistorica[] = [];
   let pedidosFijos: PedidoFijo[] = [];
   let lotes: Lote[] = [];
+  let variedades: Variedad[] = [];
   // Los artículos dados de alta desde Admin → Artículos de venta. Van a la pantalla de carga
   // junto con los del código.
   let articulosExtra: Articulo[] = [];
@@ -81,13 +84,16 @@ export default async function VentasPage({ searchParams }: { searchParams: { fec
   let movimientosCajones: CajonMovimiento[] = [];
   let err: string | null = null;
   try {
-    [clientes, precios, ventas, historicas, pedidosFijos, lotes] = await Promise.all([
+    [clientes, precios, ventas, historicas, pedidosFijos, lotes, variedades] = await Promise.all([
       readSheet<ClienteVenta>('Clientes'), readSheet<PrecioVenta>('Precios'), readSheet<VentaDia>('Ventas'),
       readSheet<VentaHistorica>('VentasHistoricas').catch(() => []),
       readSheet<PedidoFijo>('PedidosFijos').catch(() => []),
       // Solo para estimar el peso real de las plantas y poder convertir las ventas por kg
       // a unidades-equivalente en el gráfico de clientes.
       readSheet<Lote>('Lotes').catch(() => []),
+      // Para la proyección de cosecha de la semana que viene: el ciclo real de cada
+      // variedad es lo que dice cuándo sale cada lote.
+      readSheet<Variedad>('Variedades').catch(() => []),
     ]);
     articulosExtra = await leerArticulosExtra();
     movimientosCajones = await readSheet<CajonMovimiento>('CajonesMovimientos').catch(() => []);
@@ -215,6 +221,17 @@ export default async function VentasPage({ searchParams }: { searchParams: { fec
           repetidas={alertaRepetidas}
           facturasDobles={alertaFacturasDobles}
         />
+        {/* ── Lo que sale la semana que viene contra lo que se vende ─────────────────
+            Vivía en Stocks (Marcos, 12-dic-2026: "esa sección está en stocks y corresponde
+            a ventas"). Toca el stock de cámara, sí, pero la pregunta que contesta es de
+            ventas: si lo que sale de las naves no se va a poder vender, la diferencia
+            termina en la cámara, y cuando eso se ve en el stock acumulado ya es tarde
+            porque la planta ya está en el tubo.
+
+            Va ARRIBA de los gráficos: es lo único de esta pantalla que mira para adelante,
+            y abajo de doce meses de evolución no lo vería nadie. */}
+        <ProyeccionCosechaVenta p={proyeccionSemanaQueViene(ventas, lotes, variedades, new Date())} />
+
         <VentasEvolucionCharts articulo={evolArticulo} clienteSemanal={evolClienteSemanal} clienteMensual={evolClienteMensual} precio={evolPrecio} resumenMes={resumenMes} clientesPrecioVolumen={clientesPrecioVolumen} ultimaSuba={ultimaSuba} ensaladas={evolEnsaladas} tiposEnsalada={tiposEnsaladaVentas} />
         <div className="card">
           <VentasManager articulosExtra={articulosExtra} clientes={clientes.filter(c=>c.activo==='SI')} precios={precios} frecuencias={frecuencias} stats={calcStats(ventas)} pedidosFijos={pedidosFijos.filter(p=>p.activo==='SI')} initialFecha={searchParams.fecha} />

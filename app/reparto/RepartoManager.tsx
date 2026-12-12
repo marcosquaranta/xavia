@@ -103,6 +103,11 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
   const [error, setError] = useState('');
   const [abierta, setAbierta] = useState<string | null>(null);
   const [borrador, setBorrador] = useState<Record<string, number>>({});
+  // Artículos que el repartidor SUMA a mano: estaban en el camión y en el remito del
+  // cliente, pero no en lo que se cargó acá. El caso típico son las ensaladas, que se
+  // olvidan de cargar y se entregan igual. Van con `id_venta` vacío, que es como el
+  // servidor ya distingue "esto no estaba pedido" (ver api/reparto/confirmar).
+  const [sumados, setSumados] = useState<string[]>([]);
   const [cajones, setCajones] = useState(0);
   const [dejados, setDejados] = useState(0);
   // Por que se entrego menos de lo cargado. Se pregunta solo cuando hay diferencia: si no
@@ -213,6 +218,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
 
   const abrir = (e: Entrega) => {
     setBorrador(Object.fromEntries(e.lineas.map((l) => [`${l.id_venta}||${l.key}`, l.entregado])));
+    setSumados([]);
     setCajones(e.cajones_devueltos || 0);
     setDejados(e.cajones_dejados || 0);
     setMotivo(e.motivo || '');
@@ -221,10 +227,18 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
   };
 
   const confirmar = async (e: Entrega) => {
-    const lineas = e.lineas.map((l) => ({
-      id_venta: l.id_venta, key: l.key,
-      entregado: borrador[`${l.id_venta}||${l.key}`] ?? l.pedido,
-    }));
+    const lineas = [
+      ...e.lineas.map((l) => ({
+        id_venta: l.id_venta, key: l.key,
+        entregado: borrador[`${l.id_venta}||${l.key}`] ?? l.pedido,
+      })),
+      // Los sumados a mano van al final, con id_venta vacío y lo que se haya puesto. Los
+      // que quedaron en cero no se mandan: abrir el renglón y no cargar nada es
+      // arrepentirse, no entregar cero.
+      ...sumados
+        .map((k) => ({ id_venta: '', key: k, entregado: borrador[`||${k}`] ?? 0 }))
+        .filter((l) => l.entregado > 0),
+    ];
     const payload = {
       fecha: e.fecha, id_control: e.id_control, sucursal: e.sucursal,
       lineas, cajones_dejados: dejados, cajones_devueltos: cajones, motivo, nota: '',
@@ -233,11 +247,23 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
     // confirmada sin señal se perdería sin que nadie se entere.
     const cola = leerCola(); cola[e.clave] = payload; escribirCola(cola);
     setAbierta(null);
-    const difs = lineas.filter((l, i) => l.entregado !== e.lineas[i].pedido).length;
+    // Solo las líneas que venían cargadas se comparan por índice contra `e.lineas`; las
+    // sumadas a mano son diferencia por definición y se cuentan aparte. Cuando esto
+    // recorría `lineas` entero, cada artículo agregado leía un `e.lineas[i]` que no
+    // existía y rompía la pantalla justo al confirmar.
+    const difs = e.lineas.filter((l, i) => lineas[i].entregado !== l.pedido).length
+      + (lineas.length - e.lineas.length);
     const todoCero = lineas.every((l) => l.entregado <= 0);
     setExito({ clave: e.clave, cliente: e.cliente, comprobante: '', diferencias: difs, rechazada: todoCero });
     setEntregas((prev) => prev.map((x) => x.clave === e.clave
-      ? { ...x, estado: 'validada', validado_por: nombre, validado_en: new Date().toISOString(), cajones_dejados: dejados, cajones_devueltos: cajones, motivo, lineas: x.lineas.map((l, i) => ({ ...l, entregado: lineas[i].entregado })) }
+      ? {
+          ...x, estado: 'validada', validado_por: nombre, validado_en: new Date().toISOString(),
+          cajones_dejados: dejados, cajones_devueltos: cajones, motivo,
+          lineas: [
+            ...x.lineas.map((l, i) => ({ ...l, entregado: lineas[i].entregado })),
+            ...lineas.slice(x.lineas.length).map((l) => ({ id_venta: '', key: l.key, pedido: 0, entregado: l.entregado })),
+          ],
+        }
       : x));
     const j = await enviar(e.clave, payload);
     if (j) setExito({

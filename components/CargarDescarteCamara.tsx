@@ -73,15 +73,26 @@ export default function CargarDescarteCamara({ cultivo, label, compacto = false,
     }
   }
 
+  // "Lechuga Crespa" → "Crespa". El cultivo es el dato que distingue un botón del otro;
+  // la palabra "Lechuga" la repiten dos de los cuatro y no distingue nada.
+  const corto = (l: string) => String(l || '')
+    .replace(/^Lechuga\s+/i, '')
+    .replace(/^Hoja de\s+/i, '')
+    .trim();
+
   if (!abierto) {
     return (
-      // ── Por qué el nombre del cultivo NO va en el botón compacto ──────────────────
+      // ── El cultivo SÍ va en el botón, con el nombre corto ────────────────────────
       //
-      // "🗑️ Cargar descarte · Lechuga Crespa" con `nowrap` mide unos 230px que no pueden
-      // achicarse. Adentro de una tarjeta de una grilla, eso le pone un ancho MÍNIMO a la
-      // tarjeta: en un teléfono la grilla no entra, la página scrollea para el costado y
-      // todo aparece corrido y tapándose. El cultivo ya está escrito arriba en la misma
-      // tarjeta, así que repetirlo costaba la pantalla y no agregaba nada.
+      // Antes el compacto decía solo "Descarte", y los cuatro cultivos juntos quedaban como
+      // cuatro botones idénticos uno al lado del otro: no se entendía para qué tantos.
+      // (Marcos, 12-dic-2026: "no sé para qué tantos descartar".)
+      //
+      // Se había sacado porque "🗑️ Cargar descarte · Lechuga Crespa" con `nowrap` mide
+      // unos 230px que no se achican, y adentro de una grilla eso corría la pantalla en el
+      // teléfono. La solución no era sacar el nombre: era el nombre CORTO y sin `nowrap`.
+      // "Crespa" y "Roble" se entienden solos en una tarjeta que ya dice "descarte de
+      // cámara" arriba, y miden lo que mide una palabra.
       <button type="button" onClick={() => setAbierto(true)}
         title={`Cargar descarte${label ? ` de ${label}` : ''}`}
         style={{
@@ -91,7 +102,7 @@ export default function CargarDescarteCamara({ cultivo, label, compacto = false,
           // lee igual; una pantalla corrida para el costado, no.
           maxWidth: '100%',
         }}>
-        🗑️ {compacto ? 'Descarte' : `Cargar descarte${label ? ` · ${label}` : ''}`}
+        🗑️ {compacto ? (corto(label || '') || 'Descarte') : `Cargar descarte${label ? ` · ${label}` : ''}`}
       </button>
     );
   }

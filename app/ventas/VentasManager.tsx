@@ -428,6 +428,42 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       cargarVentasSemana();
     }catch{se(f.id_control,f.sucursal,k,'error');}
   }
+  // ── Guardar TODO antes de facturar, pidiendo permiso si hace falta ───────────────
+  //
+  // Los tres botones que facturan o exportan guardan primero. Hasta acá ese guardado iba
+  // sin `segundaEntrega`, así que el aviso de "a este cliente ya se le facturó esta fecha"
+  // no tenía manera de contestarse: el tilde de "es una segunda entrega" existe en el
+  // guardado automático de cada casillero, pero el botón de facturar lo ignoraba y volvía
+  // a chocar con el mismo 409. En pantalla aparecía el texto rojo entero, sin botón, y la
+  // segunda venta del día no se podía cargar de ninguna forma.
+  // (Marcos, 12-dic-2026: "quiero cargar la 2da parte de una venta, y no me deja... y eso
+  // que son otros artículos y cantidades".)
+  //
+  // Devuelve true si guardó. Si contesta false ya dejó el aviso en pantalla con el botón
+  // para reintentar: el que sigue no tiene que hacer nada más que cortar.
+  async function guardarTodo(lineas:any[], reintentar:()=>void): Promise<boolean>{
+    const r=await fetch('/api/ventas/guardar',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({fecha,id_exportacion:null,segundaEntrega:[...segundasOk.current],lineas})});
+    if(r.ok) return true;
+    const j=await r.json().catch(()=>({} as any));
+    const lista=(j as any)?.sobreFacturado;
+    if(r.status===409&&Array.isArray(lista)&&lista.length){
+      const d=lista[0];
+      setAvisoSegunda({
+        clave:d.clave,
+        // Se nombran TODOS los que chocaron, no solo el primero: con "Facturar las 3
+        // sucursales" puede haber más de uno, y autorizar uno solo para volver a chocar
+        // con el siguiente es hacerle dar la vuelta tres veces.
+        cliente:lista.length>1?`${d.cliente} y ${lista.length-1} más`:d.cliente,
+        sucursal:lista.length>1?'':d.sucursal,
+        comprobantes:[...new Set(lista.flatMap((x:any)=>x.comprobantes||[]))] as string[],
+        reintentar:()=>{for(const x of lista) segundasOk.current.add(x.clave);setAvisoSegunda(null);reintentar();},
+      });
+      return false;
+    }
+    throw new Error((j as any).error||'Error al guardar ventas');
+  }
+
   const KGK_ALL: KGK[] = ['rucula_kg','lechuga_kg_crespa','lechuga_kg_roble'];
   function qKg(id:string,suc:string,k:KGK){return ctdsKg[`${id}__${suc}`]?.[k]||'';}
   function seKg(id:string,suc:string,k:KGK,v:'idle'|'saving'|'saved'|'error'){
@@ -521,8 +557,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       // filas para una sola venta. La de cajones ya incluye las cantidades por unidad, así
       // que es la que vale — de las normales se saca a los que también están allá.
       const todasLineas = armarLineas();
-      const flushR = await fetch('/api/ventas/guardar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,id_exportacion:null,lineas:todasLineas})});
-      if(!flushR.ok){const j=await flushR.json().catch(()=>({}));throw new Error((j as any).error||'Error al guardar ventas');}
+      if(!await guardarTodo(todasLineas,()=>{cargarVentas();})){setExp(false);return;}
       // ── Facturar exactamente lo que se revisó ──────────────────────────────────
       //
       // La pantalla de confirmación muestra una lista, pero lo que se factura sale de la
@@ -592,8 +627,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       if(!delCliente.length){setExp(false);return {ok:false,error:'Ese cliente no tiene nada cargado.'};}
       // Se guarda TODO lo tipeado, no solo lo del cliente: si quedaran cantidades de otros
       // sin guardar y la pantalla se recarga con el acuse, se perderían.
-      const flushR=await fetch('/api/ventas/guardar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,id_exportacion:null,lineas:todas})});
-      if(!flushR.ok){const j=await flushR.json().catch(()=>({}));throw new Error((j as any).error||'Error al guardar la venta');}
+      if(!await guardarTodo(todas,()=>{facturarCliente(idControl);})){setExp(false);return {ok:false};}
       const r=await fetch('/api/ventas/cargar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,esperado:delCliente,soloCliente:String(idControl),soloCargar:true})});
       const j=await r.json();
       if(!r.ok)throw new Error(j.error);
@@ -624,8 +658,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       // Mismo cuidado que al cargar: el cliente que está en las dos listas se manda una
       // sola vez, desde la de cajones, que ya lleva también las cantidades por unidad.
       const todasLineas = armarLineas();
-      const flushR = await fetch('/api/ventas/guardar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,id_exportacion:null,lineas:todasLineas})});
-      if(!flushR.ok){const j=await flushR.json().catch(()=>({}));throw new Error((j as any).error||'Error al guardar ventas');}
+      if(!await guardarTodo(todasLineas,()=>{exportar();})){setExp(false);return;}
       const r=await fetch('/api/ventas/exportar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,fechasCliente:fc,correlaA:Number(correlaA),correlaB:Number(correlaB),enviarEmail})});
       const j=await r.json();if(!r.ok)throw new Error(j.error);
       const bytes=Uint8Array.from(atob(j.file),c=>c.charCodeAt(0));
