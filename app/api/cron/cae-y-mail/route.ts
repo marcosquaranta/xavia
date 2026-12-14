@@ -353,7 +353,21 @@ export async function GET(req: NextRequest) {
     // aparte: si saliera de otro lado, podrían no coincidir.
     const fmtDia = (f: string) => { const [, m, d] = String(f || '').split('-'); return d ? `${d}/${m}` : (f || '—'); };
     const fmt$ = (n: number) => '$' + Math.round(Number(n) || 0).toLocaleString('es-AR');
-    const esDeHoy = (f: any) => String(f || '').slice(0, 10) === hoy;
+    // ── Nada de lo que salió se puede perder ───────────────────────────────
+    //
+    // Este resumen listaba SOLO lo del día. Entonces un comprobante emitido después de que
+    // corriera esta tarea —alguien factura a las seis de la tarde, o un cron sale tarde—
+    // no aparecía ni hoy (todavía no existía) ni mañana (ya no era de hoy). Nunca.
+    //
+    // Marcos, 14-dic-2026: "el reporte que sea diario, con todo lo enviado". Para que
+    // "todo" sea cierto, la ventana tiene que pisarse con la del día anterior. Son dos
+    // días, y lo de ayer va marcado como de ayer: ver un comprobante dos veces es
+    // infinitamente mejor que no verlo nunca.
+    const ayerAR = new Date(Date.parse(`${hoy}T12:00:00Z`) - 86400000).toISOString().slice(0, 10);
+    const esDeHoy = (f: any) => {
+      const d = String(f || '').slice(0, 10);
+      return !!d && d >= ayerAR;
+    };
     // El transaccionid por número, para poder linkear cada comprobante a su pantalla. Sale
     // de lo que Xubio ya devolvió en esta misma corrida: nuestras hojas no lo guardan todas
     // —FacturasEmitidas no tiene la columna— y pedirlo de nuevo sería otra vuelta a la API.
@@ -368,12 +382,16 @@ export async function GET(req: NextRequest) {
     const facturadoHoy = [
       ...emitidas.filter((e) => esDeHoy(e.fecha_emision)).map((e) => ({
         numero: String(e.numero || ''), cliente: String(e.cliente || ''),
+        // `dia` es cuándo SALIÓ, que no es lo mismo que la fecha de la venta: la factura
+        // de Avalle del 11 salió el 14. Sirve para marcar lo que ya se avisó ayer.
+        dia: String(e.fecha_emision || '').slice(0, 10),
         fecha: String(e.fecha_venta || hoy), esNC: false,
         mail: String(e.mail_enviado || ''),
         importe: importePorNumero.get(claveNum(e.numero)) || 0,
       })),
       ...notas.filter((n) => esDeHoy((n as any).fecha_carga)).map((n) => ({
         numero: String(n.numero_nc || ''), cliente: String(n.cliente || ''),
+        dia: String((n as any).fecha_carga || '').slice(0, 10),
         fecha: String(n.fecha || hoy), esNC: true,
         mail: String((n as any).mail_enviado || ''),
         importe: importePorNumero.get(claveNum(n.numero_nc)) || Math.round(Number(n.importe) || 0),
@@ -387,12 +405,13 @@ export async function GET(req: NextRequest) {
     // se mandó, la fuente tiene que ser Xubio, que es donde existen todos.
     const yaListado = new Set(facturadoHoy.map((h) => claveNum(h.numero)));
     for (const c of comps as any[]) {
-      if (String(c?.fecha || '').slice(0, 10) !== hoy) continue;
+      if (!esDeHoy(c?.fecha)) continue;
       const nro = String(c?.numeroDocumento || '');
       if (!nro || yaListado.has(claveNum(nro))) continue;
       yaListado.add(claveNum(nro));
       facturadoHoy.push({
-        numero: nro, cliente: String(c?.cliente?.nombre || ''), fecha: hoy,
+        numero: nro, cliente: String(c?.cliente?.nombre || ''),
+        dia: String(c?.fecha || '').slice(0, 10), fecha: String(c?.fecha || hoy),
         esNC: Number(c?.tipo) === 3 || esNotaDeCredito.has(claveNum(nro)),
         // Vacío de verdad: la app no tiene registro de que se haya enviado. Decir "no se
         // le envió" sería afirmar algo que no sabemos — pudo mandarse desde Xubio a mano.
@@ -491,7 +510,9 @@ export async function GET(req: NextRequest) {
           html: `<div style="font-family:system-ui,Arial,sans-serif;color:#111;max-width:620px">
             <h2 style="margin:0 0 2px;font-size:18px">CAE y envío de comprobantes — ${hoy}</h2>
             <p style="margin:0 0 12px;font-size:11.5px;color:#9ca3af">
-              Las de ayer y hoy. La fecha de cada línea es la del comprobante, no la del envío.
+              Todo lo que salió a un cliente en los últimos dos días. Lo de ayer va marcado:
+              aparece de nuevo porque pudo haberse emitido después del reporte de ayer, y así
+              no se pierde nada. La fecha de cada línea es la del comprobante, no la del envío.
             </p>
             ${errores.length ? `<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:12px 14px;margin-bottom:14px">
               <div style="font-size:14px;font-weight:800;color:#b91c1c;margin-bottom:6px">${errores.length} para mirar</div>
@@ -514,6 +535,9 @@ export async function GET(req: NextRequest) {
                       ? `<a href="${url}" style="color:#1d4ed8;font-weight:700;text-decoration:none;font-size:13px">${h.numero}</a>`
                       : `<strong style="font-size:13px">${h.numero}</strong>`}
                     <span style="color:#374151"> — ${h.cliente}</span>
+                    ${(h as any).dia && (h as any).dia < hoy
+                      ? `<span style="color:#9ca3af;font-size:11px"> · salió ayer</span>`
+                      : ''}
                     <strong style="float:right">${h.importe ? fmt$(h.importe) : '—'}</strong>
                   </td>
                 </tr>
