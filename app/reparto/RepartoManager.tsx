@@ -117,7 +117,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
   // la hay, no hay nada que explicar y un campo mas es una traba.
   const [motivo, setMotivo] = useState<MotivoEntrega | ''>('');
   const [envios, setEnvios] = useState<Record<string, Envio>>({});
-  const [exito, setExito] = useState<{ clave: string; cliente: string; comprobante: string; diferencias: number; rechazada?: boolean; diferido?: boolean; notaCredito?: string; facturaExtra?: string; aviso?: string } | null>(null);
+  const [exito, setExito] = useState<{ clave: string; cliente: string; comprobante: string; diferencias: number; rechazada?: boolean; diferido?: boolean; notaCredito?: string; facturaExtra?: string; notaPendiente?: boolean; aviso?: string } | null>(null);
 
   const cargar = useCallback(async (atras?: boolean) => {
     setCargando(true); setError('');
@@ -274,6 +274,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
       clave: e.clave, cliente: e.cliente, comprobante: j.comprobante || '', diferencias: difs,
       rechazada: j.estado === 'rechazada', diferido: !!j.diferido,
       notaCredito: j.nota_credito || '', facturaExtra: j.factura_extra || '',
+      notaPendiente: !!j.nota_pendiente,
       // Si la diferencia no se pudo cerrar con un comprobante hay que decirlo acá y no
       // sólo en un log: el que confirmó es el único que sabe qué pasó de verdad.
       aviso: j.estado === 'ya_facturada' ? (j.error || '') : '',
@@ -592,6 +593,8 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
               ? 'Guardada en el celular — todavía no llegó a la app.'
               : exito.rechazada
                 ? 'No se entregó nada y no se hizo factura.'
+                : exito.notaPendiente
+                  ? 'Ya estaba facturada. Quedó anotada la diferencia y administración la revisa antes de hacerle la nota de crédito al cliente. Está todo bien.'
                 : exito.notaCredito
                   ? `Ya estaba facturada: se le hizo la nota de crédito ${exito.notaCredito} por la diferencia.`
                   : exito.facturaExtra
@@ -601,7 +604,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
                   : exito.diferido
                     ? 'A este cliente se le factura mañana a las 8, como está pedido. Está todo bien.'
                     : 'Administración la va a facturar.'}
-            {exito.diferencias > 0 && !exito.notaCredito && !exito.facturaExtra ? ' Avisamos de la diferencia.' : ''}
+            {exito.diferencias > 0 && !exito.notaCredito && !exito.facturaExtra && !exito.notaPendiente ? ' Avisamos de la diferencia.' : ''}
           </div>
           {exito.aviso && (
             <div style={{ marginTop: '8px', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '9px', padding: '10px 12px', fontSize: '12.5px', color: '#92400e', lineHeight: 1.5 }}>

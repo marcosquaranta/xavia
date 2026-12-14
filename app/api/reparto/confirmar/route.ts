@@ -7,7 +7,8 @@ import { clavesDeVenta } from '@/lib/clavesVenta';
 import { entregasDelDia, claveEntrega, nuevoIdEntrega, diferenciasDe, soloDia, esMotivo, type LineaEntrega, type Entrega, type MotivoEntrega } from '@/lib/entregas';
 import { leerEntregas, guardarEntrega, marcarComprobante } from '@/lib/entregasServer';
 import { emitirPendientes, esperaLaManana } from '@/lib/facturacionEmitir';
-import { emitirNCPorCorreccion, ORIGEN_NC } from '@/lib/notaCredito';
+import { encolarNota, avisarPendientes } from '@/lib/notasPendientes';
+import { mailParaNotaCredito } from '@/lib/remitos';
 import { emitirFacturaPorCorreccion } from '@/lib/facturaCorreccion';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 
@@ -47,6 +48,14 @@ const HEADERS_CAJONES = ['id_movimiento', 'fecha', 'id_control', 'nombre_cliente
 // en AFIP, así que esto es lo único que un rol `usuario` puede hacer que mueve plata. El
 // resto de la plata sigue siendo solo de admin. El día que se quiera cerrar, se vuelve a
 // pedir el rol `reparto` acá y en los dos endpoints, y nada más cambia.
+// Lo que faltó, en castellano, para que el aviso y la pantalla digan de qué se trata sin
+// que haya que ir a buscar la venta. El mismo formato que usa la nota de crédito.
+function resumenBajas(difs: { key: string; delta: number }[]): string {
+  const faltantes = difs.filter((d) => d.delta < 0);
+  if (!faltantes.length) return 'Se entregó menos de lo facturado.';
+  return 'Faltó: ' + faltantes.map((d) => String(-d.delta) + ' ' + d.key).join(' · ');
+}
+
 export async function POST(req: NextRequest) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: 'no_auth' }, { status: 401 });
@@ -210,13 +219,56 @@ export async function POST(req: NextRequest) {
       const altas = difs.filter((d) => d.id_venta && d.delta > 0).map((d) => ({ id_venta: d.id_venta, key: d.key, cantidad: d.delta }));
 
       let notaCredito = '', facturaExtra = '', errorComprobante = '';
+      // La nota quedó esperando el OK de administración. Para el repartidor no es un error
+      // —él hizo lo suyo— pero tampoco es "ya está".
+      let pendienteAviso = false;
       if (bajas.length && altas.length) {
         errorComprobante = 'La corrección sube y baja a la vez: no se emite nada solo. Queda para administración.';
       } else if (bajas.length) {
-        const nc = await emitirNCPorCorreccion({ numeroFactura: String(grupo.comprobante || ''), bajas, usuario: user.email, origen: ORIGEN_NC.reparto })
-          .catch((e: any) => ({ ok: false, error: e?.message || 'error' } as any));
-        if (nc.ok) notaCredito = String((nc as any).numeroNC || '');
-        else errorComprobante = String((nc as any).error || 'no se pudo emitir la nota de crédito');
+        // ── La nota de crédito ya no sale sola ──────────────────────────────
+        //
+        // Hasta el 14-dic-2026 acá se emitía, se autorizaba y se le mandaba al cliente sin
+        // que nadie la mirara. Ese día Compras de DAVID ROSENTAL pidió por escrito que
+        // dejaran de llegarles notas de crédito que no piden, y Marcos pidió la compuerta:
+        // que avise y que no salga nada hasta que él apriete.
+        //
+        // Queda anotado el pedido con TODO lo que hace falta para emitirla después: las
+        // bajas y cómo quedan las ventas. Reconstruir eso más tarde sería adivinar lo que
+        // el repartidor dijo.
+        //
+        // Las cantidades de la venta NO se tocan todavía: la venta tiene que seguir
+        // coincidiendo con la factura mientras la diferencia no esté cerrada con un
+        // comprobante. Es la misma regla de antes, con el comprobante llegando más tarde.
+        const upsVenta: { id_venta: string; updates: Record<string, any> }[] = [];
+        const porVentaPend = new Map<string, Record<string, any>>();
+        for (const l of lineas) {
+          if (!l.id_venta) continue;
+          const upd = porVentaPend.get(l.id_venta) || {};
+          upd[l.key] = l.entregado;
+          porVentaPend.set(l.id_venta, upd);
+        }
+        for (const [idVenta, upd] of porVentaPend) upsVenta.push({ id_venta: idVenta, updates: upd });
+
+        const idPedido = await encolarNota({
+          tipo: 'emitir',
+          numero_factura: String(grupo.comprobante || ''),
+          id_control: String(idControl),
+          cliente: String(grupo.cliente || ''),
+          detalle: resumenBajas(difs),
+          payload: { bajas, ventas: upsVenta },
+          mails: mailParaNotaCredito(clientes.find((c) => String(c.id_control) === String(idControl))).emails,
+          pedido_por: user.email,
+        });
+        if (idPedido) {
+          notaCredito = '';
+          pendienteAviso = true;
+          await avisarPendientes([{
+            cliente: String(grupo.cliente || ''), detalle: resumenBajas(difs),
+            numero_factura: String(grupo.comprobante || ''), importe: '', tipo: 'emitir',
+          }]);
+        } else {
+          errorComprobante = 'No se pudo anotar la diferencia para que administración la apruebe. Avisá a administración.';
+        }
       } else if (altas.length) {
         const f = await emitirFacturaPorCorreccion({ numeroOriginal: String(grupo.comprobante || ''), altas, usuario: user.email })
           .catch((e: any) => ({ ok: false, error: e?.message || 'error' } as any));
@@ -231,7 +283,9 @@ export async function POST(req: NextRequest) {
       //
       // `exportado` no se toca en ningún caso: esa venta es de esa factura, y la nota de
       // crédito o la factura extra son comprobantes aparte.
-      if ((notaCredito || facturaExtra) && difs.length) {
+      // Solo la factura extra: la nota de crédito pasó a la cola de aprobación, y la venta
+      // se actualiza recién cuando la nota se emite de verdad (ver el resolver).
+      if (facturaExtra && difs.length) {
         const porVentaFact = new Map<string, Record<string, any>>();
         for (const l of lineas) {
           if (!l.id_venta) continue;
@@ -249,6 +303,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         ok: true, estado: 'ya_facturada', comprobante: grupo.comprobante,
         nota_credito: notaCredito, factura_extra: facturaExtra,
+        nota_pendiente: pendienteAviso,
         error: errorComprobante,
         diferencias: difs,
       });

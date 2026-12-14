@@ -10,6 +10,7 @@ import { calcularPlan, tareasDelDia, siembraDelDia, parseReparto, REPARTO_DEFAUL
 import { calcularCapacidad, diasCicloDefault, trasplantesAgrupados, cosechasAgrupadas, type GrupoLotes } from '@/lib/planificacionServer';
 import { evolucionVentaPorArticulo, resumenMesActual } from '@/lib/estadisticasVentas';
 import { generarAlertas, motivoAlertaCosecha, alertasStockBajo, type MotivoAlertaCosecha } from '@/lib/alertasPanel';
+import { leerPendientes } from '@/lib/notasPendientes';
 import { leerDescartes, sinDescartadas } from '@/lib/alertasDescartadas';
 import DescartarAlerta from '@/components/DescartarAlerta';
 import { calcularDriversMes } from '@/lib/usoTeorico';
@@ -296,6 +297,31 @@ export default async function PanelPage() {
       ...sinDescartadas(alertasStockPanel, descartesPanel, hoy.getFullYear(), hoy.getMonth() + 1).map(a => ({ ...a, href: '/stocks' })),
     ];
   } catch {}
+
+  // ── Notas de crédito esperando el OK ────────────────────────────────────
+  //
+  // Desde que ninguna nota de crédito sale sola (ver lib/notasPendientes.ts), si nadie
+  // aprueba no pasa nada: el cliente sigue viendo la factura entera y el repartidor ya
+  // confirmó que dejó menos. El mail avisa, pero un mail se pierde — acá queda a la
+  // vista todos los días hasta que se resuelva.
+  //
+  // Solo para admin: solo un admin puede aprobarlas, y al resto le sería una alerta que
+  // no puede sacar.
+  if (user.rol === 'admin') {
+    try {
+      const esperando = (await leerPendientes()).filter((n) => String(n.estado || 'pendiente').trim() === 'pendiente');
+      if (esperando.length) {
+        alertas = [...alertas, {
+          tipo: 'warn' as const,
+          msg: esperando.length === 1
+            ? `Hay una nota de crédito esperando tu aprobación (${esperando[0].cliente}). Al cliente todavía no le llegó nada.`
+            : `Hay ${esperando.length} notas de crédito esperando tu aprobación. A los clientes todavía no les llegó nada.`,
+          href: '/notas-pendientes',
+          categoria: 'general' as const,
+        }];
+      }
+    } catch {}
+  }
 
 
   // Producto viejo en cámara. El stock de cámara ya se muestra abajo, pero el número que

@@ -17,6 +17,12 @@ export interface AvisoConfigurable {
 
 export const AVISOS: AvisoConfigurable[] = [
   {
+    clave: 'email_notas_pendientes',
+    titulo: 'Notas de crédito esperando aprobación',
+    descripcion: 'En el momento. Cada vez que el reparto o el barrido de Xubio dejan una nota de crédito anotada para aprobar. Hasta que alguien la apruebe, al cliente no le llega nada.',
+    porDefecto: ['marcos.quaranta@gmail.com'],
+  },
+  {
     clave: 'email_clientes_sin_pedir',
     titulo: 'Clientes que dejaron de pedir',
     descripcion: 'Lunes y jueves. Los clientes que hace más de 6 días que no cargan un pedido (y menos de 20), ordenados por cuánto compraban.',

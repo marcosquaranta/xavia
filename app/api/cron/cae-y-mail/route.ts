@@ -10,6 +10,7 @@ import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { destinatariosDe } from '@/lib/avisosConfig';
 import { HOJA_CAE, type FacturaEmitida } from '@/lib/caePendientes';
 import { leerNotas, HOJA_NOTAS, HEADERS_NOTAS, ORIGEN_NC } from '@/lib/notaCredito';
+import { encolarNota, leerPendientes, yaAnotada, avisarPendientes } from '@/lib/notasPendientes';
 import { appendRowObj, asegurarHoja } from '@/lib/sheets';
 
 export const dynamic = 'force-dynamic';
@@ -207,8 +208,52 @@ export async function GET(req: NextRequest) {
     // Comprobantes a los que este barrido les sacó el CAE y NO les mandó nada al cliente.
     // Comprobantes de hoy que existen en Xubio y no en los registros de la app.
     const fueraDeLaApp: string[] = [];
+    // Notas que este barrido dejó anotadas para que administración las apruebe.
+    const enEspera: string[] = [];
+    // ── Las notas de crédito ya no se mandan solas ─────────────────────────
+    //
+    // Este barrido existe para que no quede un comprobante sin CAE ni sin enviar. Con las
+    // notas de crédito eso se volvió en contra: una nota emitida DIRECTO EN XUBIO —que la
+    // app no pidió ni conoce— entraba igual, se autorizaba y se le mandaba al cliente.
+    //
+    // El 14-dic-2026 Compras de DAVID ROSENTAL escribió: "notamos que se están mandando
+    // notas de créditos de facturas que ya están pagas al correo de pagos — por favor no
+    // enviar notas de créditos que no se solicitan". Las dos que recibieron
+    // (A-00002-00000075 y 76) salieron por acá.
+    //
+    // Ahora se anotan y se avisa. El CAE tampoco se pide: pedirlo sería hacer el acto
+    // fiscal que justamente hay que aprobar.
+    //
+    // Las FACTURAS siguen igual. La compuerta es solo para las notas de crédito, que son
+    // las que le llegan al cliente sin que las haya pedido.
+    const yaEnCola = await leerPendientes();
+    const recienAnotadas: { cliente: string; detalle: string; numero_factura: string; importe: any; tipo: string }[] = [];
+
     for (const p of plan) {
       if (!p.transaccionid) { errores.push(`${p.numero}: sin transaccionid, no se puede autorizar.`); continue; }
+
+      if (p.esNC) {
+        // Ya anotada: no se vuelve a encolar la misma todas las noches, ni reaparece una
+        // que alguien ya decidió no mandar.
+        if (yaAnotada(yaEnCola, p.numero, p.transaccionid)) continue;
+        const idPedido = await encolarNota({
+          tipo: 'enviar',
+          numero_nc: p.numero,
+          cliente: p.cliente,
+          importe: p.importe,
+          detalle: 'Emitida directo en Xubio, no desde la app',
+          transaccionid: p.transaccionid,
+          mails: p.mails,
+          pedido_por: 'cron/cae-y-mail',
+        });
+        if (idPedido) {
+          recienAnotadas.push({ cliente: p.cliente, detalle: 'Emitida directo en Xubio, no desde la app', numero_factura: '', importe: p.importe, tipo: 'enviar' });
+          enEspera.push(`${p.numero} (${p.cliente}) — anotada para aprobar; al cliente no se le mandó nada.`);
+        } else {
+          errores.push(`${p.numero} (${p.cliente}): no se pudo anotar para aprobar.`);
+        }
+        continue;
+      }
 
       // Si ya lo tiene —caso de una prueba puntual— no se vuelve a pedir: pedir un CAE dos
       // veces es pedirle a AFIP que autorice algo que ya autorizó.
@@ -286,6 +331,10 @@ export async function GET(req: NextRequest) {
       }
       hechos.push({ numero: p.numero, esNC: p.esNC, cliente: p.cliente, fecha: p.fecha, importe: p.importe, cae: cae.cae, mail: mail.ok ? destino : null, errorMail: mail.ok ? null : mail.error });
     }
+
+    // Un aviso por corrida, con todas juntas: una nota encontrada de madrugada no puede
+    // esperar al resumen de la mañana, y seis avisos sueltos no los lee nadie.
+    await avisarPendientes(recienAnotadas);
 
     // ── Lo que se facturó HOY, lo haya tocado este barrido o no ──────────────────────
     //
@@ -493,6 +542,10 @@ export async function GET(req: NextRequest) {
               El detalle se muestra de los primeros ${TOPE_DETALLE}. El resto está en su link.
             </p>` : ''}` : '<p style="margin:0 0 12px;font-size:13px;color:#6b7280">Hoy no se emitió ningún comprobante.</p>'}
 
+            ${enEspera.length ? `<p style="margin:0 0 12px;font-size:12.5px;color:#1e3a8a;background:#eff6ff;border:1px solid #bfdbfe;border-radius:8px;padding:9px 11px;line-height:1.55">
+              <strong>${enEspera.length} nota(s) de crédito esperan tu aprobación.</strong> Este barrido NO les pidió el CAE
+              ni se las mandó al cliente: desde el 14-dic-2026 ninguna nota sale sola.<br>${enEspera.join('<br>')}
+            </p>` : ''}
             ${huerfanas.length ? `<p style="margin:0 0 12px;font-size:12px;color:#92400e;background:#fffbeb;border:1px solid #fde68a;border-radius:8px;padding:8px 10px;line-height:1.55">
               ${huerfanas.length} nota(s) de crédito estaban emitidas en Xubio y no en la app, así que su envío no se podía anotar
               y se le volvían a mandar al cliente todos los días. Quedaron registradas: ${huerfanas.join(' · ')}.
