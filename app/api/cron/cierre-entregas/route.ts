@@ -63,6 +63,17 @@ export async function GET(req: NextRequest) {
   // sin emitir comprobantes en AFIP.
   const soloVer = new URL(req.url).searchParams.get('ver') === '1';
 
+    // ── La segunda ronda ──────────────────────────────────────────────────
+    //
+    // Idea de Marcos (14-dic-2026): si la corrida de las 14 deja algo afuera por tiempo,
+    // que pase otra atrás y lo levante, en vez de esperar al día siguiente.
+    //
+    // Es la misma función con el resumen apagado: el mail del cierre sale una sola vez al
+    // día, y dos mails iguales a las 14 y a las 14:15 serían ruido que se aprende a
+    // ignorar. Esta ronda factura y se calla; si algo falla, aparece en el resumen de
+    // mañana y en el aviso de ventas sin facturar.
+    const segundaRonda = req.nextUrl.searchParams.get('solo') === 'facturar';
+
   try {
     const hoy = fechaArgentinaHoy();
     const [ventas, clientes, precios, entregas, claves, config] = await Promise.all([
@@ -176,10 +187,28 @@ export async function GET(req: NextRequest) {
       const POR_TANDA = 3;
 
       const filas = new Map(ventas.map((v) => [String(v.id_venta), v]));
-      for (let i = 0; i < pendientes.length; i += POR_TANDA) {
-        const tanda = pendientes.slice(i, i + POR_TANDA);
+
+      // ── Nunca dos rondas sobre la misma venta ────────────────────────────
+      //
+      // Los crons de Vercel no salen puntuales: se los ha visto arrancar 40 minutos tarde
+      // (la factura de La Gallega del 10-dic salió 11:41 para un cron de las 11:00). O sea
+      // que la ronda de las 14:15 puede empezar con la de las 14 todavía corriendo.
+      //
+      // Si las dos miran el mismo cliente y la misma fecha, las dos le emiten factura. Eso
+      // es exactamente el duplicado que todo esto viene a evitar, así que la regla es
+      // simple: un par cliente+fecha que YA tiene alguna fila en 'PENDIENTE' no se toca.
+      // O lo está emitiendo la otra ronda, o quedó trabado y lo resuelve el rescate de
+      // arriba mañana. En los dos casos, meter mano acá solo puede empeorarlo.
+      const yaEnVuelo = new Set(
+        ventas.filter((v) => String(v.exportado || '').trim().toUpperCase() === 'PENDIENTE')
+          .map((v) => `${String(v.id_control)}||${soloDia(v.fecha)}`),
+      );
+      const aFacturar = pendientes.filter((p) => !yaEnVuelo.has(`${p.id_control}||${p.fecha}`));
+
+      for (let i = 0; i < aFacturar.length; i += POR_TANDA) {
+        const tanda = aFacturar.slice(i, i + POR_TANDA);
         if (Date.now() - INICIO > PRESUPUESTO_MS) {
-          sinTiempo = pendientes.slice(i).map((p) => `${nombreClienteVisible(clientes.find((c) => String(c.id_control) === String(p.id_control)) as any) || p.id_control}${p.sucursal ? ` (${p.sucursal})` : ''} · ${p.fecha}`);
+          sinTiempo = aFacturar.slice(i).map((p) => `${nombreClienteVisible(clientes.find((c) => String(c.id_control) === String(p.id_control)) as any) || p.id_control}${p.sucursal ? ` (${p.sucursal})` : ''} · ${p.fecha}`);
           break;
         }
         // La clave lleva la FECHA además del cliente y la sucursal: sin eso, marcar lo
@@ -283,6 +312,8 @@ export async function GET(req: NextRequest) {
       totalPlata,
     };
     if (soloVer) return NextResponse.json({ ok: true, simulacion: true, ...resumen });
+    // La segunda ronda facturo y se calla. El resumen del dia ya salio a las 14.
+    if (segundaRonda) return NextResponse.json({ ok: true, segundaRonda: true, enviado: false, ...resumen });
 
     // Sale cuando hubo reparto: alguien confirmó algo, o se facturó solo a las 14. Un día
     // sin nada de eso —un domingo, un feriado— no genera mail.

@@ -13,6 +13,10 @@
       "schedule": "0 17 * * *"
     },
     {
+      "path": "/api/cron/cierre-entregas?solo=facturar",
+      "schedule": "15 17 * * *"
+    },
+    {
       "path": "/api/reportes/semanal",
       "schedule": "0 12 * * 5"
     },
