@@ -21,7 +21,7 @@ export async function GET() {
     // no cierra nada: la pantalla es una cortina, la API es la puerta.
   if (user.rol !== 'admin') return NextResponse.json({ error: 'Solo un administrador puede ver o cambiar esto.' }, { status: 403 });
   try {
-    const [ventas, clientes, config, cat, notasNC, correcciones] = await Promise.all([
+    const [ventas, clientes, config, cat, notasNC, correcciones, emitidas] = await Promise.all([
       readSheet<VentaDia>('Ventas'),
       readSheet<ClienteVenta>('Clientes'),
       readSheet<ConfigItem>('Config'),
@@ -38,6 +38,8 @@ export async function GET() {
       // comprobante que la app emite y después no puede mostrar es un agujero.
       readSheet<NotaCreditoRegistrada>(HOJA_NOTAS).catch(() => [] as NotaCreditoRegistrada[]),
       readSheet<FacturaPorCorreccion>(HOJA_FACT_CORRECCION).catch(() => [] as FacturaPorCorreccion[]),
+      // Para completar el CAE que falta en las otras dos hojas. Ver `caeDe` más abajo.
+      readSheet<{ numero: string; cae: string }>('FacturasEmitidas').catch(() => [] as { numero: string; cae: string }[]),
     ]);
 
     const clienteMap = mapaNombresClientes(clientes);
@@ -209,6 +211,26 @@ export async function GET() {
     //
     // Las anuladas se muestran igual, tachadas. Sacarlas de la lista sería volver al
     // problema de origen: algo que la app emitió y después no se puede mirar.
+    // ── El CAE vive en otra hoja y por eso parecía no existir ────────────────────────
+    //
+    // Xubio no devuelve el CAE en el mismo momento en que emite: lo asigna después, y
+    // quien lo sale a buscar es el barrido de las 15 (cron/cae-y-mail), que lo escribe en
+    // FacturasEmitidas. La hoja de facturas por corrección se escribe en el instante de
+    // emitir, así que su columna `cae` queda vacía para siempre aunque el comprobante SÍ
+    // tenga CAE y ya se le haya mandado al cliente.
+    //
+    // Sin esto la pantalla decía "sin CAE" de una factura perfectamente válida —pasó con
+    // la A-00002-00001083 de La Reina, que tiene CAE 86507581233981 desde el 12-dic— y una
+    // alarma falsa sobre AFIP es peor que no avisar nada: la próxima no se mira.
+    const caePorNumero = new Map<string, string>();
+    for (const e of emitidas || []) {
+      const num = String(e?.numero || '').trim();
+      const cae = String(e?.cae || '').trim();
+      if (num && cae && !caePorNumero.has(num)) caePorNumero.set(num, cae);
+    }
+    const caeDe = (numero: any, propio: any) =>
+      String(propio || '').trim() || caePorNumero.get(String(numero || '').trim()) || '';
+
     const soloDiaISO = (f: any) => String(f || '').split(/[T ]/)[0];
     const cuando = (f: any, alta: any) => soloDiaISO(f) || soloDiaISO(alta);
     const notas = (notasNC || []).map((n) => ({
@@ -219,7 +241,7 @@ export async function GET() {
       fecha: cuando(n.fecha, n.fecha_carga),
       fecha_carga: String(n.fecha_carga || ''),
       importe: Number(n.importe) || 0,
-      cae: String(n.cae || ''),
+      cae: caeDe(n.numero_nc, n.cae),
       // La clave que distingue una fila de otra con el mismo número: el id de la
       // transacción de Xubio. Hay tres filas con el número A-00002-00000073 y sin esto no
       // hay manera de tocar una sin tocar las otras dos.
@@ -239,7 +261,7 @@ export async function GET() {
       fecha: cuando(f.fecha, f.fecha_carga),
       fecha_carga: String(f.fecha_carga || ''),
       importe: Number(f.importe) || 0,
-      cae: String(f.cae || ''),
+      cae: caeDe(f.numero_nuevo, f.cae),
       transaccionid: String(f.transaccionid || ''),
       detalle: String(f.detalle || ''),
       usuario: String(f.usuario || ''),
