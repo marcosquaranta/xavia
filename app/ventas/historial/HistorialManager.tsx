@@ -36,6 +36,23 @@ interface EntradaPend {
   arrastre?: boolean;
 }
 interface ArticuloCol { key: string; label: string }
+// Un comprobante emitido para corregir una factura ya emitida: nota de crédito cuando la
+// corrección resta, factura nueva cuando suma. Las dos caras de la misma pregunta.
+interface Correctivo {
+  tipo: 'nc' | 'correccion';
+  numero: string;
+  numero_factura: string;
+  cliente: string;
+  fecha: string;
+  fecha_carga: string;
+  importe: number;
+  cae: string;
+  // Lo que distingue una fila de otra con el MISMO número. Hay tres A-00002-00000073.
+  transaccionid: string;
+  detalle: string;
+  usuario: string;
+  estado: string;
+}
 
 const fmt = (n: number) => Math.round(n).toLocaleString('es-AR');
 const fmtKg = (n: number) => n > 0 ? `${n.toFixed(1)} kg` : '—';
@@ -930,6 +947,9 @@ export default function HistorialManager() {
   // La raya entre "espera al reparto" y "quedó sin facturar", tal como la trazó el
   // servidor. Se guarda para poder explicarla con la misma hora con la que se decidió.
   const [cierre, setCierre] = useState<{ hoy: string; hora: number; horaCierre: number } | null>(null);
+  const [correctivos, setCorrectivos] = useState<Correctivo[]>([]);
+  const [quitando, setQuitando] = useState<string | null>(null);
+  const [msgNC, setMsgNC] = useState<string | null>(null);
   // Qué grupo se está emitiendo: la clave de la fila, o 'espera'/'faltan' para el botón
   // general de cada lista.
   const [facturando, setFacturando] = useState<string | null>(null);
@@ -949,6 +969,32 @@ export default function HistorialManager() {
   const [avisoFactura, setAvisoFactura] = useState<string | null>(null);
   const [buscandoFactura, setBuscandoFactura] = useState(false);
 
+  // Sacar de la cuenta un comprobante que no corresponde. NO toca Xubio: marca la fila de
+  // la app como anulada, que es la marca que ya miran todas las pantallas de cobranzas.
+  async function quitarCorrectivo(c: Correctivo, deshacer: boolean) {
+    const clave = `${c.numero}__${c.transaccionid}`;
+    if (!deshacer && !confirm(
+      `Sacar ${c.numero} (${c.cliente}, $${Math.round(c.importe).toLocaleString('es-AR')}) de la cuenta del cliente.\n\n`
+      + 'Esto NO anula nada en Xubio ni en AFIP: solo deja de descontarse en la app. Si el comprobante sigue emitido en Xubio, hay que anularlo ahí también.',
+    )) return;
+    setQuitando(clave);
+    setMsgNC(null);
+    try {
+      const r = await fetch('/api/ventas/correctivo-quitar', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tipo: c.tipo, numero: c.numero, transaccionid: c.transaccionid, deshacer }),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error || 'No se pudo.');
+      setMsgNC(j.mensaje || 'Listo.');
+      cargar();
+    } catch (e: any) {
+      setMsgNC(e.message);
+    } finally {
+      setQuitando(null);
+    }
+  }
+
   function cargar() {
     setLoading(true);
     fetch('/api/ventas/historial').then(r => r.json()).then(j => {
@@ -956,6 +1002,7 @@ export default function HistorialManager() {
       setPendientes(j.pendientes || []);
       setArticulos(j.articulos || []);
       setCierre(j.cierre || null);
+      setCorrectivos(j.correctivos || []);
     }).catch(() => {}).finally(() => setLoading(false));
   }
   useEffect(() => { cargar(); }, []);
@@ -1401,6 +1448,75 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
 
         </>);
       })()}
+      {/* ── 2b. Lo que se emitió para corregir una factura ya emitida ───────────────────
+          Las notas de crédito se emiten desde esta pantalla, salen en un mail al día
+          siguiente, y hasta acá no se podían volver a ver en ningún lado. El 13-dic-2026
+          Marcos quiso sacar una NC repetida que ya había borrado en Xubio y no tenía dónde.
+          Un comprobante que la app emite y después no puede mostrar es un agujero. */}
+      {correctivos.length > 0 && (
+        <div style={{ marginBottom: '24px' }}>
+          <p className="card-title" style={{ margin: 0 }}>🧾 Notas de crédito y facturas por corrección</p>
+          <p className="card-sub">
+            Lo que se emitió para corregir una factura que ya estaba emitida: cuando la corrección resta sale
+            una <strong>nota de crédito</strong>, cuando suma sale una <strong>factura nueva</strong> por la diferencia.
+            «Sacar de la cuenta» no anula nada en Xubio ni en AFIP — solo deja de descontarse acá, para cuando salió
+            algo repetido y ya se anuló del otro lado.
+          </p>
+          {msgNC && (
+            <p style={{ fontSize: '12.5px', color: '#374151', margin: '0 0 8px', padding: '7px 10px', background: '#f9fafb', border: '1px solid #e5e7eb', borderRadius: '6px' }}>{msgNC}</p>
+          )}
+          <div style={{ overflowX: 'auto' }}>
+            <table style={{ fontSize: '13px', width: '100%' }}>
+              <thead><tr style={{ background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                <th style={{ textAlign: 'left', padding: '6px 10px' }}>Fecha</th>
+                <th style={{ textAlign: 'left', padding: '6px 10px' }}>Comprobante</th>
+                <th style={{ textAlign: 'left', padding: '6px 10px' }}>Sobre la factura</th>
+                <th style={{ textAlign: 'left', padding: '6px 10px' }}>Cliente</th>
+                <th style={{ textAlign: 'left', padding: '6px 10px' }}>Qué lleva</th>
+                <th style={{ textAlign: 'right', padding: '6px 10px' }}>Importe</th>
+                <th style={{ padding: '6px 10px' }}></th>
+              </tr></thead>
+              <tbody>
+                {correctivos.map((c) => {
+                  const anulada = String(c.estado) === 'anulada';
+                  const clave = `${c.numero}__${c.transaccionid}`;
+                  return (
+                    <tr key={clave + c.tipo} style={{ borderBottom: '1px solid #f3f4f6', opacity: anulada ? 0.5 : 1 }}>
+                      <td style={{ padding: '7px 10px', color: '#6b7280', whiteSpace: 'nowrap' }}>{c.fecha}</td>
+                      <td style={{ padding: '7px 10px', fontFamily: 'ui-monospace, monospace', fontSize: '11.5px', textDecoration: anulada ? 'line-through' : 'none' }}>
+                        <span style={{ color: c.tipo === 'nc' ? '#166534' : '#1e40af' }}>{c.numero}</span>
+                        <span style={{ display: 'block', fontFamily: 'inherit', fontSize: '10.5px', color: '#9ca3af' }}>
+                          {c.tipo === 'nc' ? 'nota de crédito' : 'factura por lo que se agregó'}
+                          {anulada ? ' · sacada de la cuenta' : ''}
+                          {!anulada && !c.cae ? ' · sin CAE' : ''}
+                        </span>
+                      </td>
+                      <td style={{ padding: '7px 10px', fontFamily: 'ui-monospace, monospace', fontSize: '11.5px', color: '#6b7280' }}>
+                        {c.numero_factura || <span style={{ fontFamily: 'inherit', color: '#b45309' }}>no quedó anotada</span>}
+                      </td>
+                      <td style={{ padding: '7px 10px' }}>{c.cliente}</td>
+                      <td style={{ padding: '7px 10px', fontSize: '11.5px', color: '#6b7280' }}>
+                        {c.detalle || '—'}
+                        {c.usuario ? <span style={{ display: 'block', fontSize: '10.5px', color: '#c3c7cd' }}>{c.usuario}</span> : null}
+                      </td>
+                      <td style={{ padding: '7px 10px', textAlign: 'right', fontWeight: 700, color: c.tipo === 'nc' ? '#166534' : '#1e40af' }}>
+                        {c.tipo === 'nc' ? '−' : '+'}${fmt(Math.abs(c.importe))}
+                      </td>
+                      <td style={{ padding: '7px 10px', textAlign: 'right' }}>
+                        <button onClick={() => quitarCorrectivo(c, anulada)} disabled={quitando === clave}
+                          style={{ background: 'white', border: `1px solid ${anulada ? '#bfdbfe' : '#fca5a5'}`, borderRadius: '6px', padding: '4px 10px', fontSize: '11px', cursor: 'pointer', color: anulada ? '#1e40af' : '#dc2626', whiteSpace: 'nowrap' }}>
+                          {quitando === clave ? '…' : anulada ? 'Volver a contar' : 'Sacar de la cuenta'}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
       {/* ── 3. Facturado: el archivo ── */}
       <div>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '8px', marginBottom: '2px' }}>

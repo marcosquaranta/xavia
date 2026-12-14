@@ -34,7 +34,7 @@
     },
     {
       "path": "/api/cron/facturas-corregidas",
-      "schedule": "0 13 * * *"
+      "schedule": "0 10 * * *"
     },
     {
       "path": "/api/cron/cobros-a-xubio",

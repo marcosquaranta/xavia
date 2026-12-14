@@ -11,6 +11,8 @@ import {
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { esperaLaManana } from '@/lib/facturacionEmitir';
 import { DIAS_ARRASTRE_CIERRE } from '@/lib/entregas';
+import { HOJA_NOTAS, type NotaCreditoRegistrada } from '@/lib/notaCredito';
+import { HOJA_FACT_CORRECCION, type FacturaPorCorreccion } from '@/lib/facturaCorreccion';
 
 export async function GET() {
   const user = await getCurrentUser();
@@ -19,7 +21,7 @@ export async function GET() {
     // no cierra nada: la pantalla es una cortina, la API es la puerta.
   if (user.rol !== 'admin') return NextResponse.json({ error: 'Solo un administrador puede ver o cambiar esto.' }, { status: 403 });
   try {
-    const [ventas, clientes, config, cat] = await Promise.all([
+    const [ventas, clientes, config, cat, notasNC, correcciones] = await Promise.all([
       readSheet<VentaDia>('Ventas'),
       readSheet<ClienteVenta>('Clientes'),
       readSheet<ConfigItem>('Config'),
@@ -27,6 +29,15 @@ export async function GET() {
       // pantalla solo conoce los que están escritos en el código y los microgreens no
       // existen para ella.
       catalogoDeVenta(),
+      // ── Las notas de crédito y las facturas por corrección, en la misma pantalla ──────
+      //
+      // Hasta acá esta pantalla mostraba lo que se facturó y lo que no, y las notas de
+      // crédito no estaban en ningún lado: se emitían desde acá, salían en un mail al día
+      // siguiente, y después no se podían ni ver ni corregir. El 13-dic-2026 Marcos quiso
+      // sacar una NC repetida que ya había borrado en Xubio y no tenía dónde. Un
+      // comprobante que la app emite y después no puede mostrar es un agujero.
+      readSheet<NotaCreditoRegistrada>(HOJA_NOTAS).catch(() => [] as NotaCreditoRegistrada[]),
+      readSheet<FacturaPorCorreccion>(HOJA_FACT_CORRECCION).catch(() => [] as FacturaPorCorreccion[]),
     ]);
 
     const clienteMap = mapaNombresClientes(clientes);
@@ -131,7 +142,14 @@ export async function GET() {
     // Los clientes a los que se les factura a la mañana siguiente, a propósito. La pregunta
     // la responde la misma función que usa el emisor: si acá se leyera la columna a mano, el
     // día que cambie la regla la pantalla diría una cosa y la facturación haría otra.
-    const difiere = new Set(clientes.filter((c) => esperaLaManana(c)).map((c) => c.id_control));
+    //
+    // `String(...)` no es decoración. La planilla se lee con UNFORMATTED_VALUE, así que un
+    // id_control que es todo dígitos vuelve como NÚMERO (3), y del otro lado la clave del
+    // pendiente se arma con String(v.id_control) ("3"). Un Set de números nunca contesta
+    // que sí a una clave de texto: `difiere` quedaba lleno y `difiere.has('3')` daba false
+    // siempre, así que TODA venta de un cliente diferido caía en "sin facturar". Las dos
+    // puntas de una comparación se normalizan en el mismo lugar o no se comparan.
+    const difiere = new Set(clientes.filter((c) => esperaLaManana(c)).map((c) => String(c.id_control)));
 
     // ¿A esta venta de un cliente diferido todavía no le llegó su pasada de las 8?
     // La hora va acá y no escrita en dos lugares: es la misma que corre el cron.
@@ -183,10 +201,55 @@ export async function GET() {
       ...todosPend.filter((p) => p.espera).slice(0, 80),
     ];
 
+    // ── Lo emitido para corregir una factura ya emitida ──────────────────────────────
+    //
+    // Las dos caras de la misma cosa: cuando la corrección resta sale una nota de crédito,
+    // cuando suma sale una factura nueva. Van juntas y ordenadas por cuándo se emitieron,
+    // porque la pregunta que contestan es una sola: "¿qué comprobante salió ayer y por qué?".
+    //
+    // Las anuladas se muestran igual, tachadas. Sacarlas de la lista sería volver al
+    // problema de origen: algo que la app emitió y después no se puede mirar.
+    const soloDiaISO = (f: any) => String(f || '').split(/[T ]/)[0];
+    const cuando = (f: any, alta: any) => soloDiaISO(f) || soloDiaISO(alta);
+    const notas = (notasNC || []).map((n) => ({
+      tipo: 'nc' as const,
+      numero: String(n.numero_nc || ''),
+      numero_factura: String(n.numero_factura || ''),
+      cliente: String(n.cliente || ''),
+      fecha: cuando(n.fecha, n.fecha_carga),
+      fecha_carga: String(n.fecha_carga || ''),
+      importe: Number(n.importe) || 0,
+      cae: String(n.cae || ''),
+      // La clave que distingue una fila de otra con el mismo número: el id de la
+      // transacción de Xubio. Hay tres filas con el número A-00002-00000073 y sin esto no
+      // hay manera de tocar una sin tocar las otras dos.
+      transaccionid: String(n.transaccionid || ''),
+      detalle: String(n.detalle || ''),
+      usuario: String(n.usuario || ''),
+      estado: String(n.estado || 'emitida'),
+    }));
+    const extras = (correcciones || []).map((f) => ({
+      tipo: 'correccion' as const,
+      numero: String(f.numero_nuevo || ''),
+      numero_factura: String(f.numero_original || ''),
+      cliente: String(f.cliente || ''),
+      fecha: cuando(f.fecha, f.fecha_carga),
+      fecha_carga: String(f.fecha_carga || ''),
+      importe: Number(f.importe) || 0,
+      cae: String(f.cae || ''),
+      transaccionid: String(f.transaccionid || ''),
+      detalle: String(f.detalle || ''),
+      usuario: String(f.usuario || ''),
+      estado: String(f.estado || 'emitida'),
+    }));
+    const correctivos = [...notas, ...extras]
+      .sort((a, b) => String(b.fecha_carga || b.fecha).localeCompare(String(a.fecha_carga || a.fecha)))
+      .slice(0, 120);
+
     const lastA = Number(config.find(c => c.clave === 'last_factura_a')?.valor || 665);
     const lastB = Number(config.find(c => c.clave === 'last_factura_b')?.valor || 575);
     return NextResponse.json({
-      exportaciones, pendientes: pendientesArr, lastA, lastB,
+      exportaciones, pendientes: pendientesArr, correctivos, lastA, lastB,
       // Para que la pantalla pueda explicar la raya con las mismas palabras que la usó.
       cierre: { hoy: hoyAR, hora: horaAR, horaCierre: HORA_CIERRE_ENTREGAS },
       // Las columnas que la pantalla tiene que saber dibujar, con su etiqueta. Los artículos

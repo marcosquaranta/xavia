@@ -65,14 +65,38 @@ export async function GET(req: NextRequest) {
     const nuevasNotas = sinAvisar(notas).filter((n) => String(n.estado || '') !== 'anulada');
     const nuevasExtras = sinAvisar(extras as any).filter((f: any) => String(f.estado || '') !== 'anulada') as FacturaPorCorreccion[];
 
+    // ── Dos notas de crédito por la misma cosa ────────────────────────────────────
+    //
+    // El 12-dic-2026 salieron A-82 y A-83 a Refinería: misma factura, mismo importe
+    // ($112.710), 52 segundos de diferencia. El celular del repartidor reenvía la
+    // confirmación si la primera no contestó, y emitir una NC es lento, así que las dos
+    // vieron la misma diferencia. El cliente quedó con $112.710 de crédito que no existe.
+    //
+    // El reenvío ya está frenado en app/api/reparto/confirmar. Esto es la otra mitad: un
+    // control que mira el resultado y no el camino, porque un duplicado puede llegar por
+    // donde todavía no miramos. Va sobre TODAS las notas, no solo las nuevas, y el aviso
+    // se repite todos los días hasta que una de las dos se anule: no es una noticia, es
+    // plata mal contada que sigue mal contada mañana.
+    const porFacturaImporte = new Map<string, NotaCreditoRegistrada[]>();
+    for (const n of notas) {
+      if (String(n.estado || '') === 'anulada') continue;
+      const f = String(n.numero_factura || '').trim();
+      const imp = Math.round(Number(n.importe) || 0);
+      if (!f || !imp) continue;
+      const k = `${f}__${imp}`;
+      if (!porFacturaImporte.has(k)) porFacturaImporte.set(k, []);
+      porFacturaImporte.get(k)!.push(n);
+    }
+    const duplicadas = [...porFacturaImporte.values()].filter((g) => g.length > 1);
+
     const resumen = {
       ajustes: nuevosAjustes.length,
       notas: nuevasNotas.length,
       diferencia: nuevosAjustes.reduce((a, x) => a + (Number(x.importe_xubio) || 0) - (Number(x.importe_app) || 0), 0),
     };
 
-    if (soloVer) return NextResponse.json({ ok: true, ...resumen, extras: nuevasExtras.length, nuevosAjustes, nuevasNotas, nuevasExtras });
-    if (!nuevosAjustes.length && !nuevasNotas.length && !nuevasExtras.length) {
+    if (soloVer) return NextResponse.json({ ok: true, ...resumen, extras: nuevasExtras.length, duplicadas, nuevosAjustes, nuevasNotas, nuevasExtras });
+    if (!nuevosAjustes.length && !nuevasNotas.length && !nuevasExtras.length && !duplicadas.length) {
       return NextResponse.json({ ok: true, enviado: false, motivo: 'no hay facturas corregidas sin avisar' });
     }
     if (!process.env.RESEND_API_KEY) return NextResponse.json({ ok: false, error: 'RESEND_API_KEY no configurada' }, { status: 500 });
@@ -119,11 +143,31 @@ export async function GET(req: NextRequest) {
     // nada que hacer se leía igual que uno donde sí. Ahora el color y la primera línea
     // dicen cuál de los dos es antes de leer las tablas.
     const hayPendiente = nuevosAjustes.length > 0;
-    const color = hayPendiente ? '#92400e' : '#166534';
+    const color = duplicadas.length ? '#991b1b' : hayPendiente ? '#92400e' : '#166534';
+
+    const bloqueDuplicadas = duplicadas.length ? `
+      <div style="margin:0 0 16px;padding:12px 14px;border:2px solid #fca5a5;border-radius:8px;background:#fef2f2">
+        <p style="margin:0 0 6px;font-size:14px;font-weight:800;color:#991b1b">
+          ${duplicadas.length === 1 ? 'Una factura tiene dos notas de crédito iguales' : `${duplicadas.length} facturas tienen notas de crédito repetidas`}
+        </p>
+        <p style="margin:0 0 8px;font-size:12.5px;color:#991b1b;line-height:1.55">
+          Mismo importe sobre la misma factura: al cliente se le está acreditando dos veces lo mismo.
+          Hay que anular una en Xubio y después sacarla de la cuenta desde el historial.
+          <strong>Este aviso vuelve todos los días hasta que una quede anulada.</strong>
+        </p>
+        ${duplicadas.map((g) => `
+          <p style="margin:8px 0 0;font-size:12.5px;color:#111">
+            <strong>${g[0].cliente || ''}</strong> · sobre ${g[0].numero_factura} · ${$(g[0].importe)} cada una
+            <span style="display:block;font-family:ui-monospace,monospace;font-size:11.5px;color:#6b7280">
+              ${g.map((n) => `${n.numero_nc} (${String(n.fecha_carga || '').slice(11, 19) || fmtDia(soloDia(n.fecha))})`).join(' · ')}
+            </span>
+          </p>`).join('')}
+      </div>` : '';
 
     const html = `
       <div style="font-family:system-ui,Arial,sans-serif;color:#111;max-width:700px">
         <h2 style="margin:0 0 4px;font-size:18px;color:${color}">Facturas corregidas después de emitidas</h2>
+        ${bloqueDuplicadas}
         <p style="margin:0 0 14px;font-size:13px;line-height:1.55;color:${hayPendiente ? '#92400e' : '#166534'}">
           ${hayPendiente
             ? 'Hay <strong>una diferencia abierta</strong>: el comprobante de Xubio dice un importe y la app reclama otro. Mirá la primera tabla.'
@@ -212,6 +256,7 @@ export async function GET(req: NextRequest) {
 
     const cuantas = (n: number, uno: string, varios: string) => `${n} ${n === 1 ? uno : varios}`;
     const partesAsunto = [
+      duplicadas.length ? `⚠ ${cuantas(duplicadas.length, 'nota de crédito repetida', 'facturas con notas de crédito repetidas')}` : '',
       nuevosAjustes.length ? `${cuantas(nuevosAjustes.length, 'factura corregida', 'facturas corregidas')} sin nota de crédito` : '',
       nuevasNotas.length ? cuantas(nuevasNotas.length, 'nota de crédito emitida', 'notas de crédito emitidas') : '',
       nuevasExtras.length ? `${cuantas(nuevasExtras.length, 'factura nueva', 'facturas nuevas')} por corrección que sumó` : '',
