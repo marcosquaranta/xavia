@@ -10,6 +10,7 @@ import { verificarEnXubio, facturadoAntes } from '@/lib/acuseFacturacion';
 import { getComprobantes, getClientesXubio } from '@/lib/xubio';
 import { mailDelCliente } from '@/lib/remitos';
 import { destinatariosDe } from '@/lib/avisosConfig';
+import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { LABELS_LARGOS } from '@/lib/articulos';
 import { leerArticulosExtra } from '@/lib/articulosVenta';
 
@@ -37,8 +38,22 @@ export async function POST(req: NextRequest) {
     // la verificación de `esperado` —que es la que ataja una fila de otro cliente o una
     // cantidad que no se guardó— y no emite nada.
     // `ensayo`: con soloCargar, dice qué se facturaría al cargar y no emite nada.
-    const { fecha, esperado, soloCliente, permitirDuplicados, soloCargar, ensayo } = await req.json();
+    const { fecha, esperado, soloCliente, permitirDuplicados, soloCargar: soloCargarPedido, ensayo } = await req.json();
     if (!fecha) return NextResponse.json({ error: 'fecha requerida' }, { status: 400 });
+
+    // ── Una venta que todavía no se entregó no se factura, la pida quien la pida ──────
+    //
+    // El 13-dic-2026 salieron en AFIP tres facturas de ventas con fecha 14/12 —Poly, La
+    // Esperanza y Dar— porque la pantalla mandó `soloCargar: false` para una fecha futura.
+    // Y salieron fechadas 13/12, porque `fechaDeFactura` no deja poner fechas futuras: una
+    // entrega que no ocurrió, facturada, y con la fecha equivocada.
+    //
+    // El freno va acá y no solo en la pantalla. Una pantalla se puede equivocar —se
+    // equivocó— y cuando el error es "emitir en AFIP" no alcanza con que un solo lugar lo
+    // piense bien. Acá el pedido se ignora, no se rechaza: la venta igual se guarda y sale
+    // sola cuando le toque, que es lo que correspondía desde el principio.
+    const esFutura = String(fecha) > fechaArgentinaHoy();
+    const soloCargar = soloCargarPedido || esFutura;
 
     const ventas = await leerVentasConIdsUnicos();
     const soloDia = (v: any) => String(v || '').split(/[T ]/)[0];

@@ -75,7 +75,11 @@ export default function VentasPorCliente({
   // El dia de Argentina. El navegador puede estar en cualquier zona —y lo esta, si alguien
   // viaja— y el dia de la venta es el de aca. Argentina no tiene horario de verano, asi que
   // el offset es siempre -3. Mismo criterio que VentasManager.
-  const esDeHoy = fecha === new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10);
+  // ¿La fecha de esta venta YA PASÓ? Solo entonces el botón factura; hoy y mañana
+  // precargan. La pregunta no es "¿es de hoy?": una venta cargada para mañana tampoco es
+  // de hoy, y emitirla sería facturar una entrega que no ocurrió (pasó el 13-dic-2026).
+  // Argentina no tiene horario de verano, así que el offset es siempre -3.
+  const yaPaso = fecha < new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10);
   const [abierto, setAbierto] = useState<string | null>(null);
   const [buscar, setBuscar] = useState('');
   const [errorDe, setErrorDe] = useState<Record<string, string>>({});
@@ -330,7 +334,7 @@ export default function VentasPorCliente({
                         El cartel decía siempre "se emite en AFIP": en la carga del día eso
                         no es cierto, y hace creer que ya salió algo que todavía no salió. */}
                     <span style={{ fontSize: '10.5px', color: '#9ca3af' }}>
-                      {esDeHoy
+                      {!yaPaso
                         ? <>Confirmar <strong>guarda la venta</strong>. La factura sale cuando el reparto confirme la entrega, o a las 14.</>
                         : <>Confirmar <strong>factura este cliente</strong> en Xubio. Se emite en AFIP y no se deshace.</>}
                     </span>
@@ -370,12 +374,27 @@ export default function VentasPorCliente({
                               border: 'none', borderRadius: '7px', padding: '7px 15px', fontSize: '12.5px', fontWeight: 700,
                               cursor: tieneAlgo && !trabajando ? 'pointer' : 'not-allowed',
                             }}>
-                            {/* Un cliente de varias sucursales se factura entero: el botón
-                                tiene que decirlo. "Confirmar" a secas, estando parado en una
-                                sucursal, se lee como que factura solo esa. */}
-                            {trabajando ? 'Facturando…'
-                              : sucursalesDe(f.id_control).length > 1 ? `Facturar las ${sucursalesDe(f.id_control).length} sucursales`
-                              : 'Confirmar'}
+                            {/* ── Precargar no es facturar, y el botón tiene que decir cuál
+                                de las dos cosas hace ──────────────────────────────────────
+                                En la venta de HOY esto PRECARGA: guarda la venta y la deja
+                                esperando su hora —la confirmación del reparto, el cierre de
+                                las 14, o la pasada de las 8 de los diferidos—. No emite
+                                nada. Decía "Facturar" igual, y entonces la venta de La
+                                Gallega quedaba precargada mientras el botón había dicho que
+                                la facturaba. (Marcos, 13-dic-2026: "en el formulario de
+                                carga de ventas no pongamos más facturar, sino precargar.
+                                Así queda clara la diferencia".)
+
+                                En una fecha pasada sí emite ahí mismo, porque no hay ningún
+                                reparto que esperar, y ahí el botón dice "Facturar".
+
+                                Un cliente de varias sucursales va entero, y el botón lo
+                                dice: "Precargar" a secas, estando parado en una sucursal, se
+                                lee como que va solo esa. */}
+                            {trabajando ? (!yaPaso ? 'Precargando…' : 'Facturando…')
+                              : sucursalesDe(f.id_control).length > 1
+                                ? `${!yaPaso ? 'Precargar' : 'Facturar'} las ${sucursalesDe(f.id_control).length} sucursales`
+                                : !yaPaso ? 'Precargar' : 'Facturar'}
                           </button>
                         </span>
                       );

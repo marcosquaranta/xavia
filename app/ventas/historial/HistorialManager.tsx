@@ -1306,10 +1306,58 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
         };
 
         return (<>
-        {/* ── No facturado: lo que hay que mirar ── */}
-        <div style={{ marginBottom: '24px' }}>
+        {/* ══ Las tres secciones ═══════════════════════════════════════════════════════
+            La pantalla contesta una sola pregunta —¿dónde está cada venta?— y hay
+            exactamente tres respuestas:
+
+              1. PRECARGADO. Está guardada y la factura sale sola cuando llegue su hora: la
+                 confirmación del reparto, el cierre de las 14, o la pasada de las 8 de los
+                 clientes diferidos. No hay nada que hacer.
+              2. SIN FACTURAR. Su hora pasó y no salió. Es la única que pide algo.
+              3. FACTURADO. Ya salió, con número. Es el archivo: cientos de líneas.
+
+            Antes el orden era 2, 1, 3, y las dos primeras no se distinguían por el título.
+            (Marcos, 13-dic-2026: "me gustaría que en el historial pongamos distintas
+            secciones".) Ahora la primera es la normal, la segunda la accionable, y el
+            archivo queda al final. Cuando hay algo en la segunda se avisa arriba de todo
+            con un link, así la alarma no depende de scrollear.
+
+            El nombre importa tanto como el orden: "precargado" es la misma palabra que dice
+            el botón de la carga de ventas. Si una pantalla dice una cosa y la otra otra,
+            parecen dos estados distintos y son el mismo. */}
+        {pendFaltan.length > 0 && (
+          <a href="#sin-facturar" style={{
+            display: 'block', textDecoration: 'none', marginBottom: '14px',
+            padding: '9px 13px', borderRadius: '8px', background: '#fef2f2',
+            border: '1px solid #fca5a5', color: '#b91c1c', fontSize: '12.5px', fontWeight: 700,
+          }}>
+            ⚠ {pendFaltan.length} venta(s) sin facturar a las que ya se les pasó la hora — verlas ↓
+          </a>
+        )}
+
+        {/* ── 1. Precargado: lo normal, no hay nada que hacer ── */}
+        {pendEspera.length > 0 && (
+          <div style={{ marginBottom: '24px' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '8px', marginBottom: '2px' }}>
+              <p className="card-title" style={{ margin: 0 }}>⏳ Precargado — se factura solo</p>
+              {botonTodas('espera', pendEspera, 'Facturar ahora todo lo que está precargado, con lo que está cargado, sin esperar su hora.')}
+            </div>
+            <p className="card-sub">
+              No hay nada que hacer con estas: están guardadas y la factura sale sola cuando llegue su hora. La que
+              espera al reparto sale cuando el repartidor confirma lo que dejó, y lo que nadie confirme se factura
+              solo a las {cierre?.horaCierre ?? 14} con lo que está cargado.
+              {cierre?.hoy ? ` Son del ${cierre.hoy} o posteriores.` : ''}
+              {pendEspera.some((p) => p.diferido)
+                ? ' Las que dicen «se le factura a las 8» son de clientes cuya ficha pide eso: pueden ser de hoy o de mañana, y salen solas a esa hora.'
+                : ''}
+            </p>
+            {tablaPend(pendEspera, 'espera')}
+          </div>
+        )}
+        {/* ── 2. Sin facturar: lo único que pide algo ── */}
+        <div id="sin-facturar" style={{ marginBottom: '24px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '8px', marginBottom: '2px' }}>
-            <p className="card-title" style={{ margin: 0 }}>🕓 No facturado</p>
+            <p className="card-title" style={{ margin: 0 }}>⚠️ Sin facturar — se le pasó la hora</p>
             <div style={{ display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
               {botonTodas('faltan', pendFaltan, 'Facturar todo lo que quedó sin facturar, con lo que está cargado.')}
               {pendientes.length > 0 && (
@@ -1321,8 +1369,8 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
             </div>
           </div>
           <p className="card-sub">
-            Se les pasó el cierre de las {cierre?.horaCierre ?? 14} de su día. El cierre de mañana levanta las de los
-            últimos días; las más viejas ya no las toma nadie y hay que facturarlas o borrarlas acá.
+            Estas ya tendrían que haber salido y no salieron. El cierre de mañana levanta las de los últimos días;
+            las más viejas ya no las toma nadie y hay que facturarlas o borrarlas acá.
           </p>
           {/* El resultado de facturar o borrar va ACÁ, al lado del botón. Antes salía al pie
               de la página, debajo de cientos de líneas facturadas: se apretaba y no se veía
@@ -1351,27 +1399,9 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
             : tablaPend(pendFaltan, 'faltan')}
         </div>
 
-        {/* ── Esperando al reparto: lo normal ── */}
-        {pendEspera.length > 0 && (
-          <div style={{ marginBottom: '24px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '8px', marginBottom: '2px' }}>
-              <p className="card-title" style={{ margin: 0 }}>🚚 Esperando al reparto</p>
-              {botonTodas('espera', pendEspera, 'Facturar ahora todo lo que está esperando al reparto, con lo que está cargado, sin esperar la confirmación.')}
-            </div>
-            <p className="card-sub">
-              No hay nada que hacer con estas: la factura sale cuando el repartidor confirma lo que dejó, y lo que
-              nadie confirme se factura solo a las {cierre?.horaCierre ?? 14} con lo que está cargado.
-              {cierre?.hoy ? ` Son del ${cierre.hoy} o posteriores.` : ''}
-              {pendEspera.some((p) => p.diferido)
-                ? ' Las que dicen «se le factura a las 8» son de clientes cuya ficha pide eso: esas sí pueden ser de ayer, y salen solas mañana a la mañana.'
-                : ''}
-            </p>
-            {tablaPend(pendEspera, 'espera')}
-          </div>
-        )}
         </>);
       })()}
-      {/* ── Facturado ── */}
+      {/* ── 3. Facturado: el archivo ── */}
       <div>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '8px', marginBottom: '2px' }}>
           <div style={{ display: 'flex', alignItems: 'baseline', gap: '10px', flexWrap: 'wrap' }}>

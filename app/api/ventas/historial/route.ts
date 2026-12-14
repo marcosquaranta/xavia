@@ -133,15 +133,38 @@ export async function GET() {
     // día que cambie la regla la pantalla diría una cosa y la facturación haría otra.
     const difiere = new Set(clientes.filter((c) => esperaLaManana(c)).map((c) => c.id_control));
 
+    // ¿A esta venta de un cliente diferido todavía no le llegó su pasada de las 8?
+    // La hora va acá y no escrita en dos lugares: es la misma que corre el cron.
+    const HORA_DIFERIDOS = 8;
+    const esperaSuManana = (fecha: string, hoy: string, hora: number) => {
+      const f = String(fecha || '').split(/[T ]/)[0];
+      if (!f) return false;
+      if (f > hoy) return true;          // la venta es para mañana: su mañana no llegó
+      return hora < HORA_DIFERIDOS;      // es de hoy o de antes: espera solo hasta las 8
+    };
+
     const todosPend = [...pendientes.values()]
       .filter(tieneAlgo)
       .map((p) => ({
         ...p,
         facturadoMismoDia: facturadoPorClienteFecha.get(`${p.fecha}__${p.id_control}`) || [],
-        diferido: !p.marcada && difiere.has(p.id_control),
+        // ── Un diferido en PENDIENTE no es un error: es el estado normal ──────────
+        //
+        // Esto decía `!p.marcada && difiere.has(...)`, y por eso La Gallega salía SIEMPRE
+        // en rojo con "se mandó a facturar y Xubio no la emitió". A los clientes con
+        // comprobante_diferido la carga les marca la venta PENDIENTE a propósito —así la
+        // encuentra la pasada de las 8— así que `marcada` es exactamente lo que se espera
+        // de ellos, no una falla. Con ese `!p.marcada` adelante, la condición no se cumplía
+        // nunca y todas sus ventas caían en "No facturado".
+        //
+        // Un diferido deja de estar esperando cuando SU mañana ya pasó: la pasada de las 8
+        // emite las ventas con fecha <= hoy (ver /api/cron/facturar-diferidos), así que una
+        // venta para mañana espera, una de hoy espera hasta las 8, y una de hoy o antes que
+        // a las 8 y pico sigue en PENDIENTE sí es una falla y tiene que verse en rojo.
+        diferido: difiere.has(p.id_control) && esperaSuManana(p.fecha, hoyAR, horaAR),
         // Espera al reparto, o espera la mañana porque así está la ficha. Las dos son el
         // estado normal de una venta que todavía no se facturó, y van en la misma lista.
-        espera: esperaElReparto(p, hoyAR, horaAR) || (!p.marcada && difiere.has(p.id_control)),
+        espera: esperaElReparto(p, hoyAR, horaAR) || (difiere.has(p.id_control) && esperaSuManana(p.fecha, hoyAR, horaAR)),
         // Dentro de la ventana de arrastre la levanta sola el cierre de mañana. Se calcula
         // con la MISMA constante que usa el cron: si acá se escribiera un 7 a mano, el día
         // que cambie la ventana la pantalla seguiría prometiendo lo que ya no pasa.

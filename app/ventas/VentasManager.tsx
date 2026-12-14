@@ -653,8 +653,20 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       // barrido del otro día. El que apretó el botón está mirando una venta de ayer y
       // quiere la factura: dejarlo sin emitir y sin decir nada es lo que pasó con La Reina
       // del 11-dic-2026 — se guardó bien y no salió nada, sin error y sin explicación.
-      const esDeHoy = fecha === hoyArg();
-      const r=await fetch('/api/ventas/cargar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,esperado:delCliente,soloCliente:String(idControl),soloCargar:esDeHoy})});
+      // ── Solo un día PASADO se emite acá. Hoy y el futuro, nunca ──────────────────
+      //
+      // Esto decía `fecha === hoy`, o sea "si no es de hoy, emitila". Una venta cargada
+      // para MAÑANA tampoco es de hoy, así que entraba por la misma puerta: el 13-dic-2026
+      // se emitieron en AFIP tres facturas de ventas con fecha 14/12 que todavía no se
+      // habían entregado, y encima salieron fechadas 13/12 porque `fechaDeFactura` no deja
+      // poner fechas futuras. Facturar una entrega que no pasó, con la fecha equivocada.
+      //
+      // La pregunta correcta no es "¿es de hoy?" sino "¿ya pasó?". Un día pasado no tiene
+      // nada que esperar —la entrega ocurrió, no viene ningún reparto— y ahí sí se emite.
+      // Hoy y mañana se precargan y salen cuando les toca: el reparto, el cierre de las 14,
+      // o la pasada de las 8 de los diferidos.
+      const yaPaso = fecha < hoyArg();
+      const r=await fetch('/api/ventas/cargar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,esperado:delCliente,soloCliente:String(idControl),soloCargar:!yaPaso})});
       const j=await r.json();
       if(!r.ok)throw new Error(j.error);
       if(j.acuse) setAcuse(j.acuse);

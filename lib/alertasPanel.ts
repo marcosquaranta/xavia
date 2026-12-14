@@ -346,11 +346,19 @@ export function alertasStockBajo(
       const diasTxt = Math.max(0, Math.round(diasDeUso));
       const fmt = (n: number) => n.toLocaleString('es-AR', { maximumFractionDigits: 1 });
       const u = art.unidad_medida;
-      // Se muestra la cuenta completa, no solo el resultado — a pedido explícito, para
-      // poder revisar de un vistazo si el número raro viene de un stock inicial mal
-      // cargado, de una fórmula de uso teórico desviada, o si es real.
+      // ── Cuánta cuenta se muestra ───────────────────────────────────────────────
+      //
+      // La cuenta entera se había puesto a pedido, para poder ver si un número raro venía
+      // de un stock inicial mal cargado o si era real. Pero cuando el stock sale de un
+      // CONTEO MANUAL no hay cuenta que revisar: alguien lo contó. Ahí la línea entera
+      // sobra y solo hace que la alerta no entre en el ancho de la pantalla.
+      // (Marcos, 13-dic-2026: "sé más breve en las alertas".)
+      //
+      // Donde el número SÍ puede estar mal —el estimado desde un cierre viejo, el teórico
+      // armado con inicial + compras − uso— la cuenta se deja entera, porque es justo el
+      // caso en que hay que poder revisarla.
       const cuenta = finManual > 0
-        ? `stock final cargado ${fmt(finManual)} ${u} (conteo manual)`
+        ? `${fmt(finManual)} ${u} contados`
         : estimado
           ? `estimado desde el último cierre contado (${ultimoCierre!.mes}/${ultimoCierre!.anio}: ${fmt(numAP(ultimoCierre!.stock_final))} ${u}) = ~${fmt(stockActual)} ${u} — falta cargar el cierre del mes anterior`
           // De dónde salió el inicial, dicho: "stock inicial 0" era justamente lo que no se
@@ -363,10 +371,12 @@ export function alertasStockBajo(
       // que un artículo con 42 días de stock se leía como urgente cuando lo único que pasaba
       // era que el mínimo configurado para ese artículo es alto. El dato que decide si hay que
       // hacer algo es la comparación, no el detalle del cálculo: va primero.
-      const quedanTxt = `quedan ~${diasTxt} días y el mínimo de este artículo es ${umbralArticulo}`;
+      // "5 días (mín. 30)" dice lo mismo que la frase larga y se lee de un vistazo: el
+      // dato que decide es la comparación, y el link del título lleva a cambiar el mínimo.
+      const quedanTxt = `${diasTxt} días (mín. ${umbralArticulo})`;
       alertas.push({
         tipo: 'error',
-        msg: `${art.articulo}: ${quedanTxt} → reponer, o ajustá el mínimo · ${cuenta} · ritmo ${fmt(usoPorDia)} ${u}/día`,
+        msg: `${art.articulo} — ${quedanTxt} · ${cuenta} · ${fmt(usoPorDia)} ${u}/día`,
         // A la ficha del artículo, abierta: es donde se cambia el mínimo. Sin el link hay que
         // acordarse de que eso se configura, y dónde.
         href: `/admin/articulos?art=${encodeURIComponent(String(art.id_articulo))}`,
