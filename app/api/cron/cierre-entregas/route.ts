@@ -146,20 +146,60 @@ export async function GET(req: NextRequest) {
     const pendientes = [...delDia, ...atrasadas];
     let emitidas: any[] = [];
     let errores: any[] = [];
+    // Lo que no entró en el tiempo de esta corrida. No es un error: no se tocó, y la
+    // próxima corrida lo factura sola. Se informa igual —si aparece seguido, el problema
+    // es que la cola no entra en una corrida y hay que partirla de otra forma.
+    let sinTiempo: string[] = [];
     if (pendientes.length && !soloVer) {
-      // Pasan a la cola igual que cuando se factura desde Ventas: emitirPendientes solo
-      // mira las filas en 'PENDIENTE'. La clave lleva la FECHA además del cliente y la
-      // sucursal: sin eso, marcar lo atrasado de ayer arrastraría también la venta de hoy
-      // del mismo cliente, que todavía está esperando al reparto.
-      const claveSet = new Set(pendientes.map((p) => `${p.id_control}||${p.sucursal}||${p.fecha}`));
+      // ── Se marca de a poco, y solo lo que se va a emitir ahora ─────────────────
+      //
+      // Antes se marcaban TODAS las filas en 'PENDIENTE' de una y después se emitía una por
+      // una. El día que Vercel mata la función a mitad de la cola —y la mata, pasó el
+      // 11-dic-2026— lo que queda es lo peor posible: las que no se alcanzaron a emitir
+      // quedan marcadas igual, y todo lo que busca ventas sin facturar las saltea porque
+      // ya tienen algo escrito en `exportado`. Desaparecen.
+      //
+      // Ese día se cortó antes de Pacheco, CARNES y CARLOS AVALLE. Al otro día hubo que
+      // facturarlas a mano, y con Avalle salió peor: terminó con tres facturas por la
+      // misma entrega.
+      //
+      // Ahora se marca y se emite de a tandas chicas, y antes de cada tanda se mira el
+      // reloj. Lo que no entra en el presupuesto de tiempo NO se marca: queda con
+      // `exportado` vacío, que es la verdad —no se facturó— y lo toma sola la próxima
+      // corrida por el camino de siempre (`atrasadasSinFacturar`). Nadie tiene que
+      // rescatar nada a mano.
+      //
+      // El presupuesto es menor que el maxDuration a propósito: tiene que sobrar tiempo
+      // para contestar y para mandar el mail que avisa qué quedó afuera.
+      const INICIO = Date.now();
+      const PRESUPUESTO_MS = 230_000;
+      const POR_TANDA = 3;
+
       const filas = new Map(ventas.map((v) => [String(v.id_venta), v]));
-      const updates = ventas
-        .filter((v) => !String(v.exportado || '').trim()
-          && claveSet.has(`${String(v.id_control)}||${String(v.sucursal || '')}||${soloDia(v.fecha)}`))
-        .map((v) => ({ keyValue: String(v.id_venta), fila: filaDe(filas.get(String(v.id_venta))), updates: { exportado: 'PENDIENTE' } }));
-      if (updates.length) await batchUpdateRows('Ventas', 'id_venta', updates);
-      const r = await emitirPendientes(null, { pares: pendientes.map((p) => ({ id_control: p.id_control, fecha: p.fecha })) });
-      emitidas = r.emitidas; errores = r.errores;
+      for (let i = 0; i < pendientes.length; i += POR_TANDA) {
+        const tanda = pendientes.slice(i, i + POR_TANDA);
+        if (Date.now() - INICIO > PRESUPUESTO_MS) {
+          sinTiempo = pendientes.slice(i).map((p) => `${nombreClienteVisible(clientes.find((c) => String(c.id_control) === String(p.id_control)) as any) || p.id_control}${p.sucursal ? ` (${p.sucursal})` : ''} · ${p.fecha}`);
+          break;
+        }
+        // La clave lleva la FECHA además del cliente y la sucursal: sin eso, marcar lo
+        // atrasado de ayer arrastraría también la venta de hoy del mismo cliente, que
+        // todavía está esperando al reparto.
+        const claveSet = new Set(tanda.map((p) => `${p.id_control}||${p.sucursal}||${p.fecha}`));
+        const updates = ventas
+          .filter((v) => !String(v.exportado || '').trim()
+            && claveSet.has(`${String(v.id_control)}||${String(v.sucursal || '')}||${soloDia(v.fecha)}`))
+          .map((v) => ({ keyValue: String(v.id_venta), fila: filaDe(filas.get(String(v.id_venta))), updates: { exportado: 'PENDIENTE' } }));
+        if (updates.length) await batchUpdateRows('Ventas', 'id_venta', updates);
+        // En memoria también: si no, la tanda siguiente vuelve a ver estas filas vacías.
+        for (const u of updates) {
+          const f = filas.get(String(u.keyValue));
+          if (f) (f as any).exportado = 'PENDIENTE';
+        }
+        const r = await emitirPendientes(null, { pares: tanda.map((p) => ({ id_control: p.id_control, fecha: p.fecha })) });
+        emitidas = [...emitidas, ...r.emitidas];
+        errores = [...errores, ...r.errores];
+      }
     }
 
     // ── 2. El resumen del dia ──
@@ -224,10 +264,16 @@ export async function GET(req: NextRequest) {
       // mitad: si esto aparece seguido, algo esta fallando antes y hay que mirarlo.
       rescatadas,
       devueltasALaCola,
+      // Lo que no entró en el tiempo de esta corrida. Queda sin tocar y lo factura sola la
+      // próxima. Si aparece seguido, la cola ya no entra en una corrida.
+      sinTiempo,
       errores: [
         ...errores.map((e: any) => `${e.cliente || e.id_control}: ${e.error}`),
         ...rescatadas.map((r) => `Quedo trabada en PENDIENTE y ya estaba emitida en Xubio: se le escribio ${r.numero} (cliente ${r.cliente}, ${r.fecha}).`),
         ...devueltasALaCola.map((d) => `Quedo trabada en PENDIENTE y NO estaba en Xubio: volvio a la cola para facturarse (${d}).`),
+        ...(sinTiempo.length
+          ? [`No alcanzo el tiempo de esta corrida para ${sinTiempo.length}: ${sinTiempo.join(' · ')}. NO quedaron marcadas, asi que las factura sola la proxima corrida — o se pueden facturar ahora desde Ventas.`]
+          : []),
       ],
       confirmadas: enVentana.length,
       rechazadas: rechazos.length,
