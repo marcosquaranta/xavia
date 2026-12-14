@@ -251,6 +251,7 @@ export async function GET() {
       // Por qué salió: el repartidor, una corrección en la app, una mano, el asistente o
       // el barrido de CAE. Ver ORIGEN_NC. Las filas viejas no lo tienen.
       origen: String((n as any).origen || ''),
+      duplicada: !!(n as any).duplicada,
       estado: String(n.estado || 'emitida'),
     }));
     const extras = (correcciones || []).map((f) => ({
@@ -266,8 +267,28 @@ export async function GET() {
       detalle: String(f.detalle || ''),
       usuario: String(f.usuario || ''),
       origen: 'Una corrección le sumó mercadería a una factura ya emitida',
+      duplicada: false,
       estado: String(f.estado || 'emitida'),
     }));
+    // ── Las repetidas quedan marcadas acá, no en el mail ─────────────────────────────
+    //
+    // Dos notas vivas sobre la misma factura por el mismo importe acreditan dos veces lo
+    // mismo. El aviso diario solo las nombra mientras sean de los últimos días (si no,
+    // volvería todos los días con el enredo del 30-nov y se dejaría de leer); el lugar
+    // donde un duplicado viejo tiene que seguir viéndose es este, que es además donde se
+    // lo puede sacar de la cuenta.
+    const vecesPorFacturaImporte = new Map<string, number>();
+    for (const n of notas) {
+      if (n.estado === 'anulada') continue;
+      const k = `${n.numero_factura.trim()}__${Math.round(Number(n.importe) || 0)}`;
+      if (!n.numero_factura.trim() || !Math.round(Number(n.importe) || 0)) continue;
+      vecesPorFacturaImporte.set(k, (vecesPorFacturaImporte.get(k) || 0) + 1);
+    }
+    for (const n of notas) {
+      (n as any).duplicada = n.estado !== 'anulada'
+        && (vecesPorFacturaImporte.get(`${n.numero_factura.trim()}__${Math.round(Number(n.importe) || 0)}`) || 0) > 1;
+    }
+
     const correctivos = [...notas, ...extras]
       .sort((a, b) => String(b.fecha_carga || b.fecha).localeCompare(String(a.fecha_carga || a.fecha)))
       .slice(0, 120);

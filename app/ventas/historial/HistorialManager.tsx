@@ -53,6 +53,9 @@ interface Correctivo {
   usuario: string;
   // Por qué salió. Las filas viejas no lo tienen y no se inventa.
   origen: string;
+  // Hay otra nota viva sobre la misma factura por el mismo importe: se está acreditando
+  // dos veces lo mismo. El mail solo lo nombra mientras sea reciente; acá se ve siempre.
+  duplicada?: boolean;
   estado: string;
 }
 
@@ -1538,6 +1541,11 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
                           {anulada ? ' · sacada de la cuenta' : ''}
                           {!anulada && !c.cae ? ' · sin CAE' : ''}
                         </span>
+                        {c.duplicada && (
+                          <span style={{ display: 'inline-block', marginTop: '3px', fontFamily: 'inherit', fontSize: '10.5px', fontWeight: 700, color: '#991b1b', background: '#fef2f2', border: '1px solid #fca5a5', borderRadius: '5px', padding: '1px 6px' }}>
+                            ⚠ repetida — hay otra igual sobre la misma factura
+                          </span>
+                        )}
                       </td>
                       <td style={{ padding: '7px 10px', fontFamily: 'ui-monospace, monospace', fontSize: '11.5px', color: '#6b7280' }}>
                         {c.numero_factura || <span style={{ fontFamily: 'inherit', color: '#b45309' }}>no quedó anotada</span>}
