@@ -9,6 +9,9 @@ import { ARTICULOS } from '@/lib/articulos';
 interface EntradaExpCliente {
   id_exportacion: string; fecha: string; fecha_exportacion: string; cliente: string; id_control: string;
   sucursales?: string[];
+  // La venta quedó sin cantidades: casi siempre porque una nota de crédito acreditó la
+  // factura entera. El comprobante existe en AFIP igual y por eso se muestra.
+  sinCantidades?: boolean;
   rucula: number; lechuga: number; rucula_kg: number; lechuga_kg: number;
   // Todo lo que no son las cuatro columnas fijas: albahaca, ensaladas, microgreens y lo que
   // se dé de alta desde la app. Viene como {clave: cantidad} y solo con lo que tiene algo.
@@ -1763,6 +1766,12 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
                       <td style={{ padding: '7px 10px', fontWeight: 600, whiteSpace: 'nowrap' }}>{h.fecha}</td>
                       <td style={{ padding: '7px 10px', fontFamily: 'monospace', fontWeight: 600, whiteSpace: 'nowrap', color: faltanEnXubio.has(claveComp(h.id_exportacion)) ? '#b91c1c' : '#1e40af' }}>
                         {h.id_exportacion}
+                        {h.sinCantidades && (
+                          <span title="La venta quedó en cero, casi siempre porque una nota de crédito acreditó la factura entera. El comprobante existe igual en AFIP, por eso se muestra."
+                            style={{ display: 'block', fontFamily: 'system-ui, sans-serif', fontSize: '10px', fontWeight: 700, color: '#92400e' }}>
+                            quedó en cero
+                          </span>
+                        )}
                         {faltanEnXubio.has(claveComp(h.id_exportacion)) && (
                           <span title="Xubio no tiene esta factura en el período cotejado"
                             style={{ display: 'block', fontFamily: 'system-ui, sans-serif', fontSize: '10px', fontWeight: 700, color: '#b91c1c' }}>

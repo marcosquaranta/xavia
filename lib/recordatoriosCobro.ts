@@ -11,7 +11,7 @@ import { HOJA_COBROS } from './cobros';
 import { VENTANA_MINIMA_DIAS } from './cobranzasVentana';
 import { leerEdiciones, imputacionesManuales } from './cobranzasEdit';
 import { leerAjustes, ajustesPorFactura } from './ajusteFactura';
-import { correccionesPorFactura, importeAReclamar, type CorreccionFactura } from './correccionesFactura';
+import { correccionesPorFactura, totalesDeNotasEnXubio, importeAReclamar, type CorreccionFactura } from './correccionesFactura';
 import { leerNotas } from './notaCredito';
 import { HOJA_BANDEJA, type ItemBandeja } from './bandejaCobranzas';
 import { comprometidasDeBandeja } from './comprometidas';
@@ -238,6 +238,9 @@ export function calcularSaldos(
   // que cobrar, no lo que dice el comprobante. Si no, un cliente al que se le descontó
   // mercadería seguiría figurando en rojo por la diferencia y se le escribiría igual.
   ajustes?: Map<string, CorreccionFactura>,
+  // Las notas de crédito que YA bajaron su factura puntual en `ajustes`. Restarlas otra vez
+  // acá sería contarlas dos veces. Ver el comentario largo en `enviarRecordatorios`.
+  ncYaImputadas?: Set<string>,
 ): Map<string, number> {
   const saldo = new Map<string, number>();
   for (const c of comprobantes) {
@@ -247,11 +250,22 @@ export function calcularSaldos(
     // suma deuda: si no, la guarda de saldo seguiría viendo al cliente en rojo por una
     // factura que ya se decidió que está, y le seguiría escribiendo igual.
     if (cerradas?.has(claveComprobante(c?.numeroDocumento))) continue;
+    const esNota = Number(c?.tipo) === 3;
+    // Esta nota ya se descontó de la factura que acredita. Si además se restara del total,
+    // el cliente figuraría pagando dos veces lo mismo.
+    if (esNota && ncYaImputadas?.has(claveComprobante(c?.numeroDocumento))) continue;
     // Las notas de crédito (tipo 3) restan: si no, un cliente al que se le anuló una
     // factura figuraría debiendo algo que ya no debe.
-    const signo = Number(c?.tipo) === 3 ? -1 : 1;
+    const signo = esNota ? -1 : 1;
     const aj = Number(c?.tipo) === 1 ? ajustes?.get(claveComprobante(c?.numeroDocumento)) : undefined;
-    saldo.set(k, (saldo.get(k) || 0) + signo * importeAReclamar(Number(c?.importetotal) || 0, aj));
+    const bruto = Number(c?.importetotal) || 0;
+    saldo.set(k, (saldo.get(k) || 0) + signo * importeAReclamar(bruto, aj));
+    // Crédito que sobró: una NC por MÁS que su factura deja la factura en cero —
+    // `importeAReclamar` nunca baja de ahí— y ese excedente seguiría siendo plata a favor
+    // del cliente. Sin esto se perdía, y el cliente figuraría debiendo de más.
+    if (aj && aj.importeApp === undefined && aj.creditado > Math.round(bruto)) {
+      saldo.set(k, (saldo.get(k) || 0) - (aj.creditado - Math.round(bruto)));
+    }
   }
   return saldo;
 }
@@ -361,6 +375,17 @@ export function calcularEnvios(
       .filter((f) => {
         if (!f.numero) return false;
         const k = claveComprobante(f.numero);
+        // ── Una factura acreditada entera no se reclama ───────────────────────────
+        //
+        // `importe` ya es lo que hay que cobrar, no lo que dice el comprobante. Cuando una
+        // nota de crédito la cubre toda, eso da cero — y acá no había filtro, así que la
+        // factura salía igual en el mail al cliente, con su importe original en el total.
+        //
+        // Pasó con Redil el 14-dic-2026: la A-00002-00001027 ($69.615 del 18/11) está
+        // acreditada al 100% por la NC A-00002-00000066, la venta quedó en cero en la app,
+        // y aun así se le mandó el reclamo por los $69.615 enteros. Reclamar algo que el
+        // cliente sabe que no debe le saca autoridad a todo el resto del mail.
+        if (!(f.importe > 0)) { yaReclamadas++; return false; }
         // Lo que ya se cobró —imputado desde la app o dado por saldado a mano— no se
         // reclama nunca. Se cuenta aparte para poder decir cuántas se dejaron afuera.
         if (opciones.cobradas?.has(k) || opciones.saldadas?.has(k)) { yaReclamadas++; return false; }
@@ -679,26 +704,50 @@ export async function correrRecordatoriosCobro(
     // reclamarlo es reclamar algo que el cliente ya contestó. El compromiso caduca solo a
     // los DIAS_GRACIA_COMPROMISO, así que esto no puede tapar una factura para siempre.
     const { cubiertas } = comprometidasDeBandeja(bandeja, hoy, claveComprobante);
-    // ── Las NC también bajan lo que se reclama ────────────────────────────────────
+    // ── Las NC bajan la FACTURA que acreditan, no un total abstracto ──────────────
     //
-    // Con el agregado de que acá hay que tener cuidado: `calcularSaldos` YA resta las notas
-    // de crédito que le llegan entre los comprobantes de Xubio (tipo 3). Restar además la
-    // misma NC desde la hoja de la app la restaría dos veces y dejaría al cliente figurando
-    // pagado de más — y a ese no se le reclama nada.
+    // Esto estaba al revés y le costó un reclamo mal mandado a Redil.
     //
-    // Por eso se pasan como ya restadas las que están en los comprobantes: de la hoja de la
-    // app solo se toman las que todavía no entraron a la foto de Xubio, que son justo las
-    // de hoy. Al día siguiente entran a la foto y dejan de contarse por acá, solas.
-    const ncEnXubio = new Set<string>(
-      comprobantes.filter((c: any) => Number(c?.tipo) === 3)
+    // Antes: a `correccionesPorFactura` se le pasaban como "ya restadas" todas las notas
+    // que estuvieran en los comprobantes de Xubio, para que no se contaran dos veces —
+    // porque `calcularSaldos` las resta del total del cliente. El razonamiento es correcto
+    // para el TOTAL y falso para la LISTA: el saldo del cliente bajaba, pero la factura que
+    // la nota acredita seguía figurando por su importe entero, y el mail la reclama factura
+    // por factura. La plata se restaba en un lugar donde nadie la mira y no se restaba
+    // donde sí.
+    //
+    // Caso real (14-dic-2026): la A-00002-00001027 de Redil, $69.615, acreditada al 100%
+    // por la NC A-00002-00000066. Redil recibió el reclamo por los $69.615 enteros.
+    //
+    // Ahora: la nota baja SIEMPRE su factura, usando el importe con IVA que figura en
+    // Xubio —que es el que el cliente descuenta de verdad, ver `totalesDeNotasEnXubio`— y
+    // las que quedaron imputadas a una factura se le pasan a `calcularSaldos` para que no
+    // las vuelva a restar del total. Cada peso se cuenta una vez, y en el lugar donde se
+    // mira.
+    const ajustes = correccionesPorFactura(
+      ajustesPorFactura(await leerAjustes()), await leerNotas(), undefined,
+      totalesDeNotasEnXubio(comprobantes),
+    );
+    // Solo las imputadas a una factura que ESTÁ en esta foto de Xubio: si la factura cayó
+    // fuera de la ventana, su importe no entró al total y descontar la nota igual dejaría
+    // al cliente con un crédito que no se compensa contra nada.
+    const facturasEnFoto = new Set<string>(
+      comprobantes.filter((c: any) => Number(c?.tipo) === 1)
         .map((c: any) => claveComprobante(c?.numeroDocumento)).filter(Boolean),
     );
-    const ajustes = correccionesPorFactura(ajustesPorFactura(await leerAjustes()), await leerNotas(), ncEnXubio);
+    const ncYaImputadas = new Set<string>();
+    for (const [facturaK, corr] of ajustes) {
+      if (!facturasEnFoto.has(facturaK)) continue;
+      for (const n of corr.notas) {
+        const k = claveComprobante(n.numero);
+        if (k) ncYaImputadas.add(k);
+      }
+    }
     // Cerradas = todo lo que NOSOTROS decidimos: cobrado desde la app, imputado a mano o
     // dado por saldado. Es el mismo conjunto que decide a quién no se le reclama, así que
     // la guarda de saldo y el filtro de facturas no pueden contradecirse.
     const cerradas = new Set<string>([...saldadas, ...cobradas]);
-    const saldos = calcularSaldos(comprobantes, cerradas, ajustes);
+    const saldos = calcularSaldos(comprobantes, cerradas, ajustes, ncYaImputadas);
     // Insistir solo tiene sentido en el envío puntual: en la corrida completa reclamaría
     // de nuevo todo a todo el mundo.
     const { envios, omitidos, yaReclamadas, comprometidas } = calcularEnvios(hoy, activos, comprobantes, previos, saldos, {

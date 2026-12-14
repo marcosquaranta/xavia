@@ -128,8 +128,20 @@ export async function GET() {
       e.rucula > 0 || e.lechuga > 0 || e.rucula_kg > 0 || e.lechuga_kg > 0
       || Object.values(e.otros).some((n) => Number(n) > 0);
 
+    // ── Una factura emitida se muestra aunque haya quedado en cero ───────────────────
+    //
+    // `tieneAlgo` existe para lo PENDIENTE: una fila cargada sin cantidades es basura y no
+    // hay que mirarla. Pero del lado de lo FACTURADO el mismo filtro escondía comprobantes
+    // que existen en AFIP. Cuando una nota de crédito acredita la factura entera, la
+    // corrección deja la venta en cero y la factura desaparecía de la pantalla.
+    //
+    // Pasó con Redil (14-dic-2026): la A-00002-00001027 no estaba en el historial, y al
+    // mismo tiempo se le reclamaba al cliente por mail. Marcos: "en la cuenta que le envío
+    // al Redil está una factura que en el registro no está más". Un comprobante que existe
+    // en AFIP tiene que poder verse, sobre todo cuando quedó en cero — que es justo cuando
+    // uno necesita entender qué pasó.
     const exportaciones = [...porExpCliente.values()]
-      .filter(tieneAlgo)
+      .map((e) => ({ ...e, sinCantidades: !tieneAlgo(e) }))
       .sort((a, b) => b.fecha.localeCompare(a.fecha) || b.id_exportacion.localeCompare(a.id_exportacion) || a.cliente.localeCompare(b.cliente))
       .slice(0, 600);
 
