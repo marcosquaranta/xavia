@@ -53,6 +53,9 @@ export async function GET(req: NextRequest) {
         comprobantes: String(c.comprobantes || '').split(',').map((x) => x.trim()).filter(Boolean),
         retencion: Number(c.retencion) || 0,
         usuario: String(c.usuario || ''),
+        // Su propia fila no cuenta como cobro previo. Sin esto el reintento se veía a sí
+        // mismo y se rechazaba todos los días para siempre. Ver `facturasYaCobradas`.
+        ignorarCobro: e.id_cobro,
       }).catch((err: any) => ({ ok: false, error: err?.message || 'error' } as any));
 
       if (r.ok) {

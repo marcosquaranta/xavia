@@ -76,14 +76,29 @@ import { cierresDeCobrosApp } from './facturasCliente';
 // corregirla.
 export interface FacturaYaCobrada { numero: string; detalle: string }
 
-export async function facturasYaCobradas(numeros: string[]): Promise<FacturaYaCobrada[]> {
+// `excepto` es el id de un cobro que NO cuenta como cobro previo. Existe por una sola
+// razón y hay que entenderla antes de tocarla:
+//
+// Un cobro que espera a la tanda de la noche ya está escrito en esta hoja —a propósito: es
+// lo que hace que la factura deje de reclamarse en el acto—. Cuando la tanda lo reintenta,
+// vuelve a pasar por este control, encuentra sus PROPIAS facturas marcadas como cobradas
+// por sí mismo, y se rechaza. Y como un rechazo lo deja pendiente para mañana, mañana pasa
+// lo mismo: nunca llega a Xubio. Se mordía la cola.
+//
+// Pasó de verdad: CO-00134 (La Esperanza, $686.205, 7-dic) y CO-00135 quedaron trabados
+// desde el 11-dic con el error "Estas facturas ya están cobradas: ... — Cobro CO-00134".
+// El error se nombraba a sí mismo. En la app el cobro figuraba hecho y en Xubio no existía,
+// así que no aparecía en Cobranzas del mes y no se sabía en qué caja había entrado.
+export async function facturasYaCobradas(numeros: string[], excepto?: string): Promise<FacturaYaCobrada[]> {
   const claves = numeros.map((n) => claveComprobante(n)).filter(Boolean);
   if (!claves.length) return [];
-  const [cobros, saldadasFilas, ediciones] = await Promise.all([
+  const [cobrosTodos, saldadasFilas, ediciones] = await Promise.all([
     readSheet<CobroRegistrado>(HOJA_COBROS).catch(() => [] as CobroRegistrado[]),
     leerSaldadas().catch(() => []),
     leerEdiciones().catch(() => []),
   ]);
+  const sinEste = String(excepto || '').trim();
+  const cobros = sinEste ? cobrosTodos.filter((c) => String(c.id_cobro) !== sinEste) : cobrosTodos;
   const porCobro = cierresDeCobrosApp(cobros, claveComprobante);
   const saldadas = numerosSaldados(saldadasFilas as any);
   const imputadas = imputacionesManuales(ediciones as any, claveComprobante);
@@ -121,6 +136,9 @@ export interface PedidoCobro {
   // Solo para el cobro en partes: ya se controló que ninguna factura esté cobrada, y
   // controlarlo de nuevo en cada parte frenaría la segunda. No lo manda ninguna pantalla.
   yaSeControloDuplicado?: boolean;
+  // El id del cobro que se está reintentando: su propia fila no cuenta como cobro previo.
+  // Lo usa la tanda de la noche. Ver `facturasYaCobradas`.
+  ignorarCobro?: string;
   idControl: string;
   fecha: string;          // YYYY-MM-DD
   importe: number;
@@ -253,7 +271,7 @@ export async function registrarCobro(p: PedidoCobro): Promise<ResultadoCobro> {
   // que sí estaban abiertas — un cobro partido en dos deja la mitad de la plata sin
   // explicación y es peor que no haberlo cargado. Ver facturasYaCobradas.
   if (comprobantes.length && !p.yaSeControloDuplicado) {
-    const yaEstaban = await facturasYaCobradas(comprobantes).catch(() => [] as FacturaYaCobrada[]);
+    const yaEstaban = await facturasYaCobradas(comprobantes, p.ignorarCobro).catch(() => [] as FacturaYaCobrada[]);
     if (yaEstaban.length) {
       return {
         ok: false, status: 409,
