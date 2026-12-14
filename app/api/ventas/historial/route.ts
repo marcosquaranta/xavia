@@ -226,6 +226,9 @@ export async function GET() {
       transaccionid: String(n.transaccionid || ''),
       detalle: String(n.detalle || ''),
       usuario: String(n.usuario || ''),
+      // Por qué salió: el repartidor, una corrección en la app, una mano, el asistente o
+      // el barrido de CAE. Ver ORIGEN_NC. Las filas viejas no lo tienen.
+      origen: String((n as any).origen || ''),
       estado: String(n.estado || 'emitida'),
     }));
     const extras = (correcciones || []).map((f) => ({
@@ -240,6 +243,7 @@ export async function GET() {
       transaccionid: String(f.transaccionid || ''),
       detalle: String(f.detalle || ''),
       usuario: String(f.usuario || ''),
+      origen: 'Una corrección le sumó mercadería a una factura ya emitida',
       estado: String(f.estado || 'emitida'),
     }));
     const correctivos = [...notas, ...extras]

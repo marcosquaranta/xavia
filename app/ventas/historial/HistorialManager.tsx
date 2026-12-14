@@ -51,6 +51,8 @@ interface Correctivo {
   transaccionid: string;
   detalle: string;
   usuario: string;
+  // Por qué salió. Las filas viejas no lo tienen y no se inventa.
+  origen: string;
   estado: string;
 }
 
@@ -949,6 +951,8 @@ export default function HistorialManager() {
   const [cierre, setCierre] = useState<{ hoy: string; hora: number; horaCierre: number } | null>(null);
   const [correctivos, setCorrectivos] = useState<Correctivo[]>([]);
   const [quitando, setQuitando] = useState<string | null>(null);
+  const [buscaNC, setBuscaNC] = useState('');
+  const [verTodasNC, setVerTodasNC] = useState(false);
   const [msgNC, setMsgNC] = useState<string | null>(null);
   // Qué grupo se está emitiendo: la clave de la fila, o 'espera'/'faltan' para el botón
   // general de cada lista.
@@ -1185,6 +1189,23 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
   // Lo que se puede facturar de una: lo marcado ya está en la cola de Xubio y se reintenta
   // desde Facturación, y lo repetido se borra, no se factura.
   const facturables = (filas: EntradaPend[]) => filas.filter((p) => !p.marcada && !esRepetida(p));
+  // ── Qué notas de crédito se muestran ──────────────────────────────────────────────
+  //
+  // Por defecto la última semana: la pregunta de todos los días es "qué salió ayer", y una
+  // lista de meses la tapa. Lo viejo se busca —por cliente, por número de nota o por
+  // número de factura—, y buscar mira TODO, no solo la semana: si hubiera que tildar
+  // además "ver todas" para encontrar algo de hace un mes, el buscador mentiría.
+  const DIAS_NC = 7;
+  const desdeNC = new Date(Date.now() - DIAS_NC * 86400000).toISOString().slice(0, 10);
+  const qNC = buscaNC.trim().toLowerCase();
+  const correctivosVis = correctivos.filter((c) => {
+    if (qNC) {
+      return `${c.cliente} ${c.numero} ${c.numero_factura} ${c.detalle}`.toLowerCase().includes(qNC);
+    }
+    return verTodasNC || String(c.fecha || '') >= desdeNC;
+  });
+  const ncOcultas = correctivos.length - correctivosVis.length;
+
   const hhmm = (ms?: number) => (ms
     ? new Intl.DateTimeFormat('es-AR', { timeZone: 'America/Argentina/Buenos_Aires', hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms))
     : '');
@@ -1266,7 +1287,22 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
                         es que esta fila sea una carga repetida y haya que borrarla, no
                         facturarla de nuevo. */}
                     <td style={{ padding: '7px 10px', fontSize: '11.5px' }}>
-                      {h.marcada ? (
+                      {/* El orden de estas preguntas ES la respuesta. `marcada` iba
+                          primero y se comía todo: una venta de cliente diferido está en
+                          PENDIENTE A PROPÓSITO —así la encuentra la pasada de las 8— y la
+                          celda la trataba como "Xubio no la emitió", en rojo, aunque la
+                          fila ya estuviera bien clasificada arriba en «Precargado». La
+                          pantalla decía dos cosas distintas de la misma venta. Primero se
+                          pregunta si está esperando algo; recién si no espera nada, si
+                          falló. */}
+                      {h.diferido ? (
+                        <span style={{ color: '#475569' }}>
+                          Todavía no — se le factura a las 8
+                          <span style={{ display: 'block', color: '#9ca3af', fontSize: '10.5px' }}>
+                            así está la ficha: hasta esa hora se puede corregir acá
+                          </span>
+                        </span>
+                      ) : h.marcada ? (
                         <span style={{ color: '#b91c1c', fontWeight: 600 }}>
                           No — se mandó a facturar y Xubio no la emitió
                         </span>
@@ -1275,13 +1311,6 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
                           Sí: {(h.facturadoMismoDia || []).map(x => x.id_exportacion).join(', ')}
                           <span style={{ display: 'block', color: '#9ca3af', fontSize: '10.5px' }}>
                             puede ser una carga repetida
-                          </span>
-                        </span>
-                      ) : h.diferido ? (
-                        <span style={{ color: '#475569' }}>
-                          Todavía no — se le factura a las 8
-                          <span style={{ display: 'block', color: '#9ca3af', fontSize: '10.5px' }}>
-                            así está la ficha: hasta esa hora se puede corregir acá
                           </span>
                         </span>
                       ) : h.espera ? (
@@ -1455,12 +1484,31 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
           Un comprobante que la app emite y después no puede mostrar es un agujero. */}
       {correctivos.length > 0 && (
         <div style={{ marginBottom: '24px' }}>
-          <p className="card-title" style={{ margin: 0 }}>🧾 Notas de crédito y facturas por corrección</p>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', flexWrap: 'wrap', gap: '8px' }}>
+            <p className="card-title" style={{ margin: 0 }}>🧾 Notas de crédito y facturas por corrección</p>
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center', flexWrap: 'wrap' }}>
+              <input type="text" value={buscaNC} onChange={(ev) => setBuscaNC(ev.target.value)}
+                placeholder="Buscar vieja por cliente o N°…"
+                style={{ fontSize: '12px', padding: '5px 10px', maxWidth: '230px' }} />
+              {!qNC && ncOcultas > 0 && (
+                <button onClick={() => setVerTodasNC((v) => !v)}
+                  style={{ background: 'white', border: '1px solid #e5e7eb', borderRadius: '6px', padding: '4px 10px', fontSize: '11px', cursor: 'pointer', color: '#6b7280' }}>
+                  {verTodasNC ? 'Ver solo la última semana' : `Ver todas (${ncOcultas} más)`}
+                </button>
+              )}
+            </div>
+          </div>
           <p className="card-sub">
             Lo que se emitió para corregir una factura que ya estaba emitida: cuando la corrección resta sale
             una <strong>nota de crédito</strong>, cuando suma sale una <strong>factura nueva</strong> por la diferencia.
             «Sacar de la cuenta» no anula nada en Xubio ni en AFIP — solo deja de descontarse acá, para cuando salió
             algo repetido y ya se anuló del otro lado.
+            {' '}
+            {qNC
+              ? <>Buscando «{buscaNC}» en todo el historial: <strong>{correctivosVis.length}</strong>.</>
+              : verTodasNC
+                ? <>Se están mostrando <strong>todas</strong>.</>
+                : <>Se muestran las de los últimos {DIAS_NC} días{ncOcultas > 0 ? <> — hay <strong>{ncOcultas}</strong> más atrás</> : null}.</>}
           </p>
           {msgNC && (
             <p style={{ fontSize: '12.5px', color: '#374151', margin: '0 0 8px', padding: '7px 10px', background: '#f9fafb', border: '1px solid #e5e7eb', borderRadius: '6px' }}>{msgNC}</p>
@@ -1477,7 +1525,7 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
                 <th style={{ padding: '6px 10px' }}></th>
               </tr></thead>
               <tbody>
-                {correctivos.map((c) => {
+                {correctivosVis.map((c) => {
                   const anulada = String(c.estado) === 'anulada';
                   const clave = `${c.numero}__${c.transaccionid}`;
                   return (
@@ -1497,7 +1545,9 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
                       <td style={{ padding: '7px 10px' }}>{c.cliente}</td>
                       <td style={{ padding: '7px 10px', fontSize: '11.5px', color: '#6b7280' }}>
                         {c.detalle || '—'}
-                        {c.usuario ? <span style={{ display: 'block', fontSize: '10.5px', color: '#c3c7cd' }}>{c.usuario}</span> : null}
+                        <span style={{ display: 'block', fontSize: '10.5px', color: '#9ca3af' }}>
+                          {c.origen || 'no quedó registrado por qué salió'}{c.usuario ? ' · ' + c.usuario : ''}
+                        </span>
                       </td>
                       <td style={{ padding: '7px 10px', textAlign: 'right', fontWeight: 700, color: c.tipo === 'nc' ? '#166534' : '#1e40af' }}>
                         {c.tipo === 'nc' ? '−' : '+'}${fmt(Math.abs(c.importe))}
@@ -1513,6 +1563,11 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
                 })}
               </tbody>
             </table>
+            {correctivosVis.length === 0 && (
+              <p style={{ color: '#9ca3af', fontSize: '13px', padding: '8px 2px' }}>
+                {qNC ? `Ninguna nota ni factura por corrección coincide con «${buscaNC}».` : `Ninguna en los últimos ${DIAS_NC} días.`}
+              </p>
+            )}
           </div>
         </div>
       )}

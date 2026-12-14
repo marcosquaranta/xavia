@@ -4,6 +4,7 @@ import { HOJA_AJUSTES, type AjusteFactura } from '@/lib/ajusteFactura';
 import { HOJA_NOTAS, type NotaCreditoRegistrada } from '@/lib/notaCredito';
 import { HOJA_FACT_CORRECCION, type FacturaPorCorreccion } from '@/lib/facturaCorreccion';
 import { destinatariosDe } from '@/lib/avisosConfig';
+import { fechaArgentinaHoy } from '@/lib/ocupacion';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -33,7 +34,7 @@ export async function GET(req: NextRequest) {
   const soloVer = req.nextUrl.searchParams.get('ver') === '1';
   try {
     await asegurarColumnas(HOJA_AJUSTES, ['avisado']).catch(() => null);
-    await asegurarColumnas(HOJA_NOTAS, ['avisado']).catch(() => null);
+    await asegurarColumnas(HOJA_NOTAS, ['avisado', 'origen']).catch(() => null);
     await asegurarColumnas(HOJA_FACT_CORRECCION, ['avisado']).catch(() => null);
 
     const [ajustes, notas, config] = await Promise.all([
@@ -62,7 +63,29 @@ export async function GET(req: NextRequest) {
 
     // Un ajuste revertido ya no dice nada: alguien lo deshizo antes de que saliera el aviso.
     const nuevosAjustes = sinAvisar(ajustes).filter((a) => String(a.estado || 'activo') !== 'revertido');
-    const nuevasNotas = sinAvisar(notas).filter((n) => String(n.estado || '') !== 'anulada');
+    // ── El reporte diario de notas de crédito ────────────────────────────────────
+    //
+    // Marcos, 13-dic-2026: "quiero que todos los días me envíes reportes de cualquier NC
+    // hecha y por qué se hizo". Hasta acá el criterio era `avisado`: cada nota salía una
+    // vez y listo. Eso alcanza para no repetir, pero no para poder confiar — si el mail no
+    // llega, no se sabe si es que no hubo ninguna o si algo falló.
+    //
+    // Ahora son dos preguntas y las dos se contestan todos los días:
+    //   · las de AYER, siempre, aunque ya se hayan avisado. Ese es el reporte.
+    //   · las que quedaron SIN AVISAR de días anteriores, por si algo se escapó. Red de
+    //     seguridad: si el criterio de arriba tuviera un agujero, esto lo tapa.
+    // Y el mail sale igual cuando no hubo ninguna, diciéndolo. Un reporte que solo llega
+    // cuando hay novedades no se distingue de uno que se rompió.
+    const hoyAR = fechaArgentinaHoy();
+    const ayerAR = new Date(new Date(hoyAR + 'T12:00:00').getTime() - 86400000).toISOString().slice(0, 10);
+    const diaDe = (n: { fecha_carga?: string; fecha?: string }) =>
+      String(n.fecha_carga || n.fecha || '').split(/[T ]/)[0];
+
+    const vivas = notas.filter((n) => String(n.estado || '') !== 'anulada');
+    const deAyer = vivas.filter((n) => diaDe(n) === ayerAR);
+    const atrasadas = sinAvisar(vivas).filter((n) => diaDe(n) !== ayerAR);
+    // Sin repetir: una nota de ayer sin avisar está en las dos.
+    const nuevasNotas = [...deAyer, ...atrasadas];
     const nuevasExtras = sinAvisar(extras as any).filter((f: any) => String(f.estado || '') !== 'anulada') as FacturaPorCorreccion[];
 
     // ── Dos notas de crédito por la misma cosa ────────────────────────────────────
@@ -96,9 +119,8 @@ export async function GET(req: NextRequest) {
     };
 
     if (soloVer) return NextResponse.json({ ok: true, ...resumen, extras: nuevasExtras.length, duplicadas, nuevosAjustes, nuevasNotas, nuevasExtras });
-    if (!nuevosAjustes.length && !nuevasNotas.length && !nuevasExtras.length && !duplicadas.length) {
-      return NextResponse.json({ ok: true, enviado: false, motivo: 'no hay facturas corregidas sin avisar' });
-    }
+    // El mail sale todos los días, también cuando no pasó nada. Ver el comentario de
+    // `deAyer`: el silencio no puede querer decir dos cosas distintas.
     if (!process.env.RESEND_API_KEY) return NextResponse.json({ ok: false, error: 'RESEND_API_KEY no configurada' }, { status: 500 });
     const destinatarios = destinatariosDe(CLAVE_CONFIG, config);
     if (!destinatarios.length) return NextResponse.json({ ok: false, error: `${CLAVE_CONFIG} sin destinatarios` }, { status: 500 });
@@ -193,8 +215,15 @@ export async function GET(req: NextRequest) {
             <tbody>${nuevosAjustes.map(filaAjuste).join('')}</tbody>
           </table>` : ''}
 
+        ${!nuevasNotas.length ? `
+          <p style="margin:18px 0 6px;font-size:13px;font-weight:800;color:#166534">Notas de crédito del ${fmtDia(ayerAR)}</p>
+          <p style="margin:0 0 6px;font-size:12.5px;color:#6b7280">
+            Ayer <strong>no se emitió ninguna nota de crédito</strong>. Este renglón está para que se sepa:
+            que no haya novedades y que el aviso se haya roto tienen que verse distinto.
+          </p>` : ''}
+
         ${nuevasNotas.length ? `
-          <p style="margin:18px 0 6px;font-size:13px;font-weight:800;color:#166534">Notas de crédito emitidas</p>
+          <p style="margin:18px 0 6px;font-size:13px;font-weight:800;color:#166534">Notas de crédito del ${fmtDia(ayerAR)}${atrasadas.length ? ' (y lo que se había escapado)' : ''}</p>
           <p style="margin:0 0 6px;font-size:12px;color:#6b7280">Estas sí entraron en Xubio: la factura quedó corregida de los dos lados.</p>
           <table style="border-collapse:collapse;width:100%;font-size:12.5px">
             <thead><tr style="background:#f5f5f5">
@@ -202,6 +231,7 @@ export async function GET(req: NextRequest) {
               <th style="padding:5px 8px;text-align:left">NC</th>
               <th style="padding:5px 8px;text-align:left">Sobre la factura</th>
               <th style="padding:5px 8px;text-align:left">Cliente</th>
+              <th style="padding:5px 8px;text-align:left">Por qué salió</th>
               <th style="padding:5px 8px;text-align:right">Importe</th>
             </tr></thead>
             <tbody>${nuevasNotas.map((n) => `<tr>
@@ -213,13 +243,22 @@ export async function GET(req: NextRequest) {
                       ? `<span style="font-family:inherit;color:#9ca3af"> · venta del ${fmtDia(fechaDeFactura.get(String(n.numero_factura).trim()))}</span>` : ''}`
                   : '<span style="font-family:inherit;color:#b45309">no quedó anotada</span>'}</td>
               <td style="padding:5px 8px;border-bottom:1px solid #f3f4f6">${n.cliente || ''}</td>
+              ${/* El POR QUÉ, que es la pregunta de la mañana. `detalle` dice qué lleva;
+                    esto dice de dónde salió: el repartidor, una corrección en la app, una
+                    mano, el asistente o el barrido. Las filas viejas no lo tienen y no se
+                    inventa. */''}
+              <td style="padding:5px 8px;border-bottom:1px solid #f3f4f6;font-size:11.5px;color:#374151">
+                ${n.origen
+                  ? `${n.origen}${n.usuario ? `<span style="display:block;color:#9ca3af;font-size:10.5px">${n.usuario}</span>` : ''}`
+                  : `<span style="color:#9ca3af">no quedó registrado${n.usuario ? ` · ${n.usuario}` : ''}</span>`}
+              </td>
               <td style="padding:5px 8px;border-bottom:1px solid #f3f4f6;text-align:right;font-weight:700">${$(n.importe)}</td>
             </tr>
             ${/* Qué lleva adentro la nota. Es el dato que contesta la única pregunta que
                   importa —qué se le devolvió a este cliente y por qué— y estaba guardado
                   desde siempre en la hoja, sin salir en ningún lado. (Marcos, 12-dic-2026:
                   "poneme qué cantidades de qué y qué fechas... para saber qué pasó".) */''}
-            ${detalleNC(n) ? `<tr><td></td><td colspan="4" style="padding:0 8px 6px 8px;font-size:11px;color:#6b7280">${detalleNC(n)}</td></tr>` : ''}`).join('')}</tbody>
+            ${detalleNC(n) ? `<tr><td></td><td colspan="5" style="padding:0 8px 6px 8px;font-size:11px;color:#6b7280">${detalleNC(n)}</td></tr>` : ''}`).join('')}</tbody>
           </table>` : ''}
 
         ${nuevasExtras.length ? `
@@ -250,7 +289,9 @@ export async function GET(req: NextRequest) {
           </a>
         </p>
         <p style="margin:12px 0 0;font-size:11px;color:#9ca3af;line-height:1.5">
-          Cada factura sale una sola vez en este mail. Si no llega, es que no se corrigió ninguna.
+          Este mail sale todos los días a las 7, haya pasado algo o no. Las notas de crédito salen el día
+          siguiente al que se emitieron; las facturas corregidas sin nota, una sola vez cada una, hasta que se
+          cierren. Si un día no llega, es que algo se rompió — no que no pasó nada.
         </p>
       </div>`;
 
@@ -258,7 +299,7 @@ export async function GET(req: NextRequest) {
     const partesAsunto = [
       duplicadas.length ? `⚠ ${cuantas(duplicadas.length, 'nota de crédito repetida', 'facturas con notas de crédito repetidas')}` : '',
       nuevosAjustes.length ? `${cuantas(nuevosAjustes.length, 'factura corregida', 'facturas corregidas')} sin nota de crédito` : '',
-      nuevasNotas.length ? cuantas(nuevasNotas.length, 'nota de crédito emitida', 'notas de crédito emitidas') : '',
+      nuevasNotas.length ? cuantas(nuevasNotas.length, 'nota de crédito', 'notas de crédito') : '',
       nuevasExtras.length ? `${cuantas(nuevasExtras.length, 'factura nueva', 'facturas nuevas')} por corrección que sumó` : '',
     ].filter(Boolean);
 
@@ -271,7 +312,7 @@ export async function GET(req: NextRequest) {
         // El asunto nombra lo que el mail trae, no una de las tres cosas elegida de
         // antemano. Decía "0 nota(s) de crédito emitidas" cuando lo único que había era una
         // factura nueva: un cero en el asunto de un mail que no estaba vacío.
-        subject: partesAsunto.join(' · ') || 'Facturas corregidas después de emitidas',
+        subject: partesAsunto.join(' · ') || `Sin notas de crédito ni correcciones el ${fmtDia(ayerAR)}`,
         html,
       }),
     });
@@ -283,10 +324,10 @@ export async function GET(req: NextRequest) {
     // Se marca DESPUÉS de que el mail salió. Al revés, un error de Resend dejaría las
     // facturas marcadas como avisadas sin que nadie se haya enterado nunca.
     for (const a of nuevosAjustes) await updateRow(HOJA_AJUSTES, 'numero', String(a.numero), { avisado: 'SI' }).catch(() => null);
-    for (const n of nuevasNotas) await updateRow(HOJA_NOTAS, 'numero_nc', String(n.numero_nc), { avisado: 'SI' }).catch(() => null);
+    for (const n of sinAvisar(nuevasNotas)) await updateRow(HOJA_NOTAS, 'numero_nc', String(n.numero_nc), { avisado: 'SI' }).catch(() => null);
     for (const f of nuevasExtras) await updateRow(HOJA_FACT_CORRECCION, 'numero_nuevo', String(f.numero_nuevo), { avisado: 'SI' }).catch(() => null);
 
-    return NextResponse.json({ ok: true, enviado: true, ...resumen });
+    return NextResponse.json({ ok: true, enviado: true, ...resumen, ayer: ayerAR, deAyer: deAyer.length, atrasadas: atrasadas.length, duplicadas: duplicadas.length });
   } catch (e: any) {
     return NextResponse.json({ ok: false, error: e?.message || 'error' }, { status: 500 });
   }

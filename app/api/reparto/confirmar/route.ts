@@ -7,7 +7,7 @@ import { clavesDeVenta } from '@/lib/clavesVenta';
 import { entregasDelDia, claveEntrega, nuevoIdEntrega, diferenciasDe, soloDia, esMotivo, type LineaEntrega, type Entrega, type MotivoEntrega } from '@/lib/entregas';
 import { leerEntregas, guardarEntrega, marcarComprobante } from '@/lib/entregasServer';
 import { emitirPendientes, esperaLaManana } from '@/lib/facturacionEmitir';
-import { emitirNCPorCorreccion } from '@/lib/notaCredito';
+import { emitirNCPorCorreccion, ORIGEN_NC } from '@/lib/notaCredito';
 import { emitirFacturaPorCorreccion } from '@/lib/facturaCorreccion';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 
@@ -213,7 +213,7 @@ export async function POST(req: NextRequest) {
       if (bajas.length && altas.length) {
         errorComprobante = 'La corrección sube y baja a la vez: no se emite nada solo. Queda para administración.';
       } else if (bajas.length) {
-        const nc = await emitirNCPorCorreccion({ numeroFactura: String(grupo.comprobante || ''), bajas, usuario: user.email })
+        const nc = await emitirNCPorCorreccion({ numeroFactura: String(grupo.comprobante || ''), bajas, usuario: user.email, origen: ORIGEN_NC.reparto })
           .catch((e: any) => ({ ok: false, error: e?.message || 'error' } as any));
         if (nc.ok) notaCredito = String((nc as any).numeroNC || '');
         else errorComprobante = String((nc as any).error || 'no se pudo emitir la nota de crédito');

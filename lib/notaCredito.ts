@@ -27,6 +27,7 @@ export const HOJA_NOTAS = 'NotasCredito';
 export const HEADERS_NOTAS = [
   'numero_nc', 'numero_factura', 'id_control', 'cliente', 'fecha', 'importe', 'importe_neto',
   'cae', 'mail_enviado', 'transaccionid', 'detalle', 'usuario', 'fecha_carga', 'estado',
+  'origen',
 ];
 
 export interface NotaCreditoRegistrada {
@@ -47,7 +48,29 @@ export interface NotaCreditoRegistrada {
   usuario: string;
   fecha_carga: string;
   estado: string;
+  // ── Por qué se emitió, no solo qué lleva ──────────────────────────────────────────
+  //
+  // `detalle` dice QUÉ se acredita ("12 KG Lechuga Crespa"). No dice por qué salió, y esa
+  // es la primera pregunta cuando uno ve una nota de crédito a la mañana: ¿la pidió
+  // alguien, la generó el repartidor al confirmar que dejó de menos, la hizo el asistente?
+  // Son cinco caminos distintos y hasta acá todos se veían igual. (Marcos, 13-dic-2026:
+  // "quiero que todos los días me envíes reportes de cualquier NC hecha y por qué se hizo".)
+  //
+  // Las filas viejas no lo tienen y no se inventa: ahí el reporte dice que no quedó
+  // registrado, que es la respuesta honesta.
+  origen?: string;
 }
+
+// Los cinco caminos por los que puede salir una nota de crédito, dichos como los leería
+// Marcos en el mail. Viven acá y no en cada llamador para que dos lugares no escriban dos
+// nombres distintos de lo mismo.
+export const ORIGEN_NC = {
+  reparto: 'El repartidor confirmó que dejó menos de lo facturado',
+  correccionVenta: 'Se corrigió la venta en la app después de facturada',
+  manual: 'Hecha a mano desde el historial de facturación',
+  asistente: 'Pedida por el asistente (Telegram / Preguntar)',
+  barrido: 'Emitida fuera de la app — la encontró el barrido de CAE',
+} as const;
 
 export interface LineaNC {
   id_venta: string;
@@ -95,6 +118,8 @@ export async function emitirNCDeFactura(args: {
   numeroFactura: string;
   lineas: LineaNC[];
   usuario: string;
+  // Por qué sale esta nota. Ver ORIGEN_NC.
+  origen?: string;
 }): Promise<ResultadoNC> {
   const numeroFactura = String(args.numeroFactura || '').trim();
   if (!numeroFactura) return { ok: false, error: 'Falta el número de factura.' };
@@ -235,6 +260,7 @@ export async function emitirNCDeFactura(args: {
     usuario: args.usuario,
     fecha_carga: new Date().toISOString(),
     estado: 'emitida',
+    origen: args.origen || '',
   });
 
   // Y se anula el ajuste de esa factura, si lo había. Las dos correcciones son excluyentes:
@@ -285,6 +311,8 @@ export async function emitirNCPorCorreccion(args: {
   // Lo que se dio de baja de la factura, por venta y artículo. Positivo = se acredita.
   bajas: LineaNC[];
   usuario: string;
+  // Por qué sale esta nota. Ver ORIGEN_NC.
+  origen?: string;
 }): Promise<ResultadoNC> {
   const numeroFactura = String(args.numeroFactura || '').trim();
   if (!numeroFactura) return { ok: false, error: 'Falta el número de factura.' };
@@ -403,6 +431,7 @@ export async function emitirNCPorCorreccion(args: {
     usuario: args.usuario,
     fecha_carga: new Date().toISOString(),
     estado: 'emitida',
+    origen: args.origen || '',
   });
 
   // El ajuste de esa factura se anula: con la NC emitida la deuda ya bajó en Xubio, y

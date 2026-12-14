@@ -9,7 +9,7 @@ import { direccionesDeMail } from '@/lib/recordatoriosCobro';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { destinatariosDe } from '@/lib/avisosConfig';
 import { HOJA_CAE, type FacturaEmitida } from '@/lib/caePendientes';
-import { leerNotas, HOJA_NOTAS, HEADERS_NOTAS } from '@/lib/notaCredito';
+import { leerNotas, HOJA_NOTAS, HEADERS_NOTAS, ORIGEN_NC } from '@/lib/notaCredito';
 import { appendRowObj, asegurarHoja } from '@/lib/sheets';
 
 export const dynamic = 'force-dynamic';
@@ -271,6 +271,7 @@ export async function GET(req: NextRequest) {
                 cae: cae.cae, mail_enviado: llegoA, transaccionid: p.transaccionid,
                 detalle: 'Emitida fuera de la app — registrada por el barrido de CAE',
                 usuario: 'cron/cae-y-mail', fecha_carga: new Date().toISOString(), estado: 'emitida',
+                origen: ORIGEN_NC.barrido,
               });
               huerfanas.push(`${p.numero} (${p.cliente})`);
             } catch (e: any) {

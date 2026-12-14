@@ -33,7 +33,7 @@
 
 import type { Rol } from '../types';
 import { lineasDeFactura, emitirNCPorImporte } from '../ncComercial';
-import { emitirNCDeFactura } from '../notaCredito';
+import { emitirNCDeFactura, ORIGEN_NC } from '../notaCredito';
 import { lineasParaCredito } from '../ncPorImporte';
 import { lineasPorPrecio, renglonesDeFactura } from '../ncPorPrecio';
 import { IVA_FACTURA_A } from '../estadisticasVentas';
@@ -195,6 +195,7 @@ export const ACCIONES: Accion[] = [
           return out;
         })(),
         usuario,
+        origen: ORIGEN_NC.asistente,
       });
       if (!r.ok) return { ok: false, mensaje: '', error: r.error || 'No se pudo emitir.' };
       return {

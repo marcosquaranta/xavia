@@ -15,7 +15,7 @@ import { HOJA_COMPROBANTES, type ComprobanteCache } from '@/lib/xubioCache';
 import type { PrecioVenta, ClienteVenta } from '@/lib/types';
 import { leerArticulosExtra } from '@/lib/articulosVenta';
 import { clavesDeVenta } from '@/lib/clavesVenta';
-import { emitirNCPorCorreccion } from '@/lib/notaCredito';
+import { emitirNCPorCorreccion, ORIGEN_NC } from '@/lib/notaCredito';
 import { emitirFacturaPorCorreccion } from '@/lib/facturaCorreccion';
 
 // ── Por qué 120 segundos ─────────────────────────────────────────────────────────────
@@ -312,7 +312,7 @@ export async function POST(req: NextRequest) {
         // comprobante como esta. Antes era el unico comportamiento; ahora hay que pedirlo,
         // porque el caso normal —la correccion de verdad— es cerrarla en Xubio.
         if (!sinXubio && manual <= 0 && bajas.length && !altas.length && monto < importeXubio) {
-          const nc = await emitirNCPorCorreccion({ numeroFactura: numero, bajas, usuario: user.email })
+          const nc = await emitirNCPorCorreccion({ numeroFactura: numero, bajas, usuario: user.email, origen: ORIGEN_NC.correccionVenta })
             .catch((e: any) => ({ ok: false, error: e?.message || 'error' } as any));
           if (nc.ok) {
             ajustes.push({ numero, de: importeXubio, a: monto, notaCredito: nc.numeroNC, importeNC: nc.importe });

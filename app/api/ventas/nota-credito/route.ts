@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
-import { emitirNCDeFactura } from '@/lib/notaCredito';
+import { emitirNCDeFactura, ORIGEN_NC } from '@/lib/notaCredito';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -19,6 +19,7 @@ export async function POST(req: NextRequest) {
       numeroFactura: String(numeroFactura || ''),
       lineas: Array.isArray(lineas) ? lineas : [],
       usuario: user.email,
+      origen: ORIGEN_NC.manual,
     });
     if (!r.ok) return NextResponse.json({ error: r.error }, { status: 400 });
     return NextResponse.json({ ok: true, numeroNC: r.numeroNC, cae: r.cae, importe: r.importe, sinAsociar: r.sinAsociar, mailEnviado: r.mailEnviado, problemas: r.problemas });
