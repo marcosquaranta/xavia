@@ -171,7 +171,38 @@ export async function POST(req: NextRequest) {
     // Historial (ver app/api/ventas/guardar/route.ts): si sube y baja a la vez no se emite
     // nada solo, porque no es una diferencia, son dos movimientos, y partirlos en una NC más
     // una factura es una decisión contable que no se toma sin mirar.
-    if (grupo.yaFacturada) {
+    // ── La MISMA confirmación dos veces no emite dos comprobantes ───────────────────
+    //
+    // El 12-dic-2026 Refinería recibió DOS notas de crédito idénticas por los mismos 12 kg
+    // de lechuga crespa —A-00002-00000082 y A-00002-00000083, $112.710 cada una, con 52
+    // segundos de diferencia—: se le acreditó dos veces una entrega que faltó una sola vez.
+    //
+    // Por qué pasa: el celular guarda la confirmación en una cola y la reenvía si la
+    // primera no contestó. Emitir una NC es lento —Xubio, el CAE, el mail— y la corrida que
+    // llega segunda lee la planilla ANTES de que la primera haya escrito las cantidades
+    // nuevas. Las dos ven la misma diferencia y las dos la cierran.
+    //
+    // El freno no puede ser "esta entrega ya se confirmó": el repartidor TIENE que poder
+    // volver y corregirse, y eso es justamente otra confirmación sobre la misma entrega. Lo
+    // que distingue un reintento de una corrección es el contenido: un reintento manda
+    // exactamente los mismos números. Si son los mismos, no hay nada nuevo que facturar.
+    const mismaQueAntes = (() => {
+      const previa = entregas.find((e) => claveEntrega(e.fecha, e.id_control, e.sucursal) === clave);
+      if (!previa || previa.estado !== 'validada') return false;
+      const firma = (ls: LineaEntrega[]) => ls
+        .map((l) => `${l.id_venta}||${l.key}||${Number(l.entregado) || 0}`)
+        .sort().join(';');
+      return firma(previa.lineas || []) === firma(lineas);
+    })();
+
+    if (grupo.yaFacturada && mismaQueAntes) {
+      // No es un error: es la misma confirmación llegando de nuevo. Se contesta que salió
+      // bien —para el repartidor salió bien, y la primera vez de verdad salió— y no se
+      // emite nada.
+      console.warn('[reparto/confirmar] confirmación repetida sin cambios, no se emite:', clave);
+    }
+
+    if (grupo.yaFacturada && !mismaQueAntes) {
       const difs = diferenciasDe(lineas);
       // Sólo las líneas que vienen de una venta de ESTA factura: una línea extra que el
       // repartidor agregó a mano no tiene venta ni precio facturado contra el que comparar.
