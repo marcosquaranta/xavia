@@ -1,5 +1,6 @@
 'use client';
 import { Fragment, useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { sugerirCombinaciones, toleranciaDe, estaImpaga } from '@/lib/conciliacionCobro';
 import { cuentasElegibles, cuentaSugerida, cantidadPreferidas, cuentasDeRetencion } from '@/lib/cuentasCobro';
 import AjustarFactura from '@/components/AjustarFactura';
@@ -179,12 +180,27 @@ export default function RegistrarCobro({ clientes, cobros, cuentasIniciales = []
   // donde aparece el problema. El que acaba de facturar y no ve la factura está mirando
   // ESTA lista: la salida tiene que estar acá.
   const [refrescando, setRefrescando] = useState(false);
+  const router = useRouter();
+
+  // ── Traer lo de hoy tiene que refrescar TODA la página, no esta lista sola ────────
+  //
+  // El botón vuelve a pedirle a Xubio y reescribe la caché (XubioComprobantes y
+  // XubioCobranzas), pero después solo recargaba las facturas de este cliente. Todo el
+  // resto de Cobranzas —y en particular «Cobranzas del mes»— se dibuja en el servidor al
+  // cargar la página, leyendo esas mismas hojas. O sea que el dato ya estaba actualizado y
+  // la pantalla seguía mostrando la foto vieja.
+  //
+  // Pasó el 14-dic-2026: se mandaron a Xubio dos cobros trabados, quedaron bien guardados,
+  // y en Cobranzas del mes no aparecían. Apretar «traer lo de hoy» tampoco los mostraba.
+  // `router.refresh()` vuelve a correr los componentes de servidor sin perder lo que haya
+  // escrito en el formulario.
   async function refrescarXubio() {
     setRefrescando(true);
     try {
       const r = await fetch('/api/cron/xubio-diario');
       if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error || 'No se pudo traer de Xubio.');
       if (cliente) await cargarFacturas(cliente);
+      router.refresh();
     } catch (e: any) {
       setFacturasError(e?.message || 'No se pudo traer de Xubio.');
     }
