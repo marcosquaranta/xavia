@@ -24,10 +24,48 @@ export function clasificarCultivoDescarte(variedad: string): CultivoDescarte | n
 export interface DescarteFases {
   plantinF1: number; f1F2: number; f2Cosecha: number; camara: number;
   basePlantinF1: number; baseF1F2: number; baseF2Cosecha: number;
-  // Plantas de lotes dados de baja enteros (ver abajo). Aparte de las fases, nunca dentro.
-  bajas: number;
+  // ── Lotes dados de baja enteros, abiertos por la etapa en la que se perdieron ──────
+  //
+  // Aparte de las fases, nunca dentro (ver abajo por qué). Hasta el 15-dic-2026 era UN
+  // solo número, `bajas`, y esa bolsa escondía lo único que importaba: dónde se muere el
+  // lote. De los 78 lotes dados de baja, 41 murieron en plantinera, 13 en F1 y 24 en F2 —
+  // y casi toda la plantinera es rúcula y albahaca. Con un número solo, la barra gris
+  // decía "se perdieron lotes" y nadie podía saber que el agujero estaba en la plantinera
+  // de rúcula, que es donde se arregla.
+  //
+  // La etapa importa también por lo que cuesta: una plancha de plantines que no prende se
+  // vuelve a sembrar en el día; un lote que se pierde en F2 se llevó dos meses de mesada,
+  // de riego y de luz que ya no se recuperan. Mil plantas en plantinera y mil en F2 son la
+  // misma cantidad y dos problemas distintos.
+  bajaPlantinera: number; bajaF1: number; bajaF2: number;
 }
-function cero(): DescarteFases { return { plantinF1: 0, f1F2: 0, f2Cosecha: 0, camara: 0, basePlantinF1: 0, baseF1F2: 0, baseF2Cosecha: 0, bajas: 0 }; }
+function cero(): DescarteFases { return { plantinF1: 0, f1F2: 0, f2Cosecha: 0, camara: 0, basePlantinF1: 0, baseF1F2: 0, baseF2Cosecha: 0, bajaPlantinera: 0, bajaF1: 0, bajaF2: 0 }; }
+
+// En qué etapa estaba el lote cuando se lo dio de baja.
+//
+// La fuente buena es `fase_origen` del movimiento, que /api/lotes/descartar escribe con la
+// fase en la que estaba el lote ese día: es lo que se vio, no una deducción.
+//
+// Para los movimientos viejos que lo tienen vacío se deduce de las fechas del lote, y ahí
+// hay que mirar F2 PRIMERO: la rúcula y la albahaca saltan de plantinera a fase 2 sin
+// pasar por F1, así que preguntar por fecha_f1 antes mandaría a "plantinera" un lote de
+// rúcula que estuvo un mes en una mesada de F2.
+type EtapaBaja = 'bajaPlantinera' | 'bajaF1' | 'bajaF2';
+function etapaDeBaja(faseOrigen: string, lote: Lote): EtapaBaja {
+  if (faseOrigen === 'fase_2') return 'bajaF2';
+  if (faseOrigen === 'fase_1') return 'bajaF1';
+  if (faseOrigen === 'plantin') return 'bajaPlantinera';
+  if (String(lote.fecha_f2 || '').trim()) return 'bajaF2';
+  if (String(lote.fecha_f1 || '').trim()) return 'bajaF1';
+  return 'bajaPlantinera';
+}
+
+// Las tres etapas de baja sumadas. Para los lugares que necesitan UN número de "lotes
+// perdidos enteros" —el reporte mensual, que cuenta en una línea dónde se fueron las
+// plantas del mes— y no la apertura por etapa, que vive en el gráfico de Estadísticas.
+export function bajasTotal(f: Pick<DescarteFases, 'bajaPlantinera' | 'bajaF1' | 'bajaF2'>): number {
+  return (Number(f?.bajaPlantinera) || 0) + (Number(f?.bajaF1) || 0) + (Number(f?.bajaF2) || 0);
+}
 
 export interface DescarteFasesMes {
   mes: string;   // YYYY-MM
@@ -91,7 +129,7 @@ export function descartePorFaseMes(lotes: Lote[], movimientos: Movimiento[], reg
       // semanal del 4-dic-2026 eso dio "43,1% de descarte en rúcula" cuando eran tres
       // lotes de plantinera dados de baja. Marcelo dijo que no era real y tenía razón.
       if ((Number(m.unidades_cosechadas) || 0) <= 0 && descarte > 0) {
-        meses[idx][cultivo].bajas += descarte;
+        meses[idx][cultivo][etapaDeBaja(String(m.fase_origen || ''), lote)] += descarte;
         continue;
       }
       meses[idx][cultivo].f2Cosecha += descarte; meses[idx][cultivo].baseF2Cosecha += base;

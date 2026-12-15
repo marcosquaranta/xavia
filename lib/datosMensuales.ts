@@ -1,7 +1,7 @@
 import { readSheet } from './sheets';
 import { OBJETIVOS_MARCE } from './objetivosMarce';
 import type { EntradaAlertas } from './alertasInforme';
-import { descartePorFaseMes } from './descarte';
+import { descartePorFaseMes, bajasTotal } from './descarte';
 import { ocupacionMensualPorCultivo, eficienciaSiembraCosechaPorMes } from './kpisOperativos';
 import { productividadPlantasDeMes } from './productividad';
 import { cicloMesPromedio } from './estadisticas';
@@ -228,7 +228,7 @@ export async function datosDelMes(anio: number, mes: number): Promise<DatosMes> 
       f1F2: a.f1F2 + Math.round(Number(d.f1F2) || 0),
       f2Cosecha: a.f2Cosecha + Math.round(Number(d.f2Cosecha) || 0),
       camara: a.camara + camara,
-      bajas: a.bajas + Math.round(Number(d.bajas) || 0),
+      bajas: a.bajas + Math.round(bajasTotal(d)),
       total: 0,
     };
   }, { plantinF1: 0, f1F2: 0, f2Cosecha: 0, camara: 0, bajas: 0, total: 0 });
@@ -280,7 +280,7 @@ export async function datosDelMes(anio: number, mes: number): Promise<DatosMes> 
       f1F2: Math.round(Number(d?.f1F2) || 0),
       f2Cosecha: Math.round(Number(d?.f2Cosecha) || 0),
       camara,
-      bajas: Math.round(Number(d?.bajas) || 0),
+      bajas: d ? Math.round(bajasTotal(d)) : 0,
       total: 0,
     };
     fila.total = fila.plantinF1 + fila.f1F2 + fila.f2Cosecha + fila.camara + fila.bajas;

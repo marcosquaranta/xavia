@@ -25,7 +25,7 @@ import { GraficoVentaPorArticulo, GraficoVentaPorCliente, GraficoPrecioPromedio 
 import GraficoValorComercial from '@/app/ventas/GraficoValorComercial';
 import { ultimaSubaPorClienteRecord } from '@/lib/preciosHistoricoServer';
 import CopiarInformeBoton from './CopiarInformeBoton';
-import { descartePorFaseMes } from '@/lib/descarte';
+import { descartePorFaseMes, bajasTotal } from '@/lib/descarte';
 import { PROD_KEYS } from '@/lib/articulos';
 
 // En rúcula un paquete son 3 posiciones/plantas; en lechuga y albahaca, una.
@@ -895,7 +895,7 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
                   const filas = CULTIVOS.map((c) => {
                     const d = descarteMesRep[c];
                     const camara = aPlantas(c, d.camara);
-                    const bajas = Math.round(d.bajas || 0);
+                    const bajas = Math.round(bajasTotal(d));
                     return {
                       c, nom: NOM[c],
                       plantinF1: Math.round(d.plantinF1), f1F2: Math.round(d.f1F2), f2Cosecha: Math.round(d.f2Cosecha),
@@ -964,7 +964,7 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
                   { nom: 'el paso de F1 a F2', v: CULT.reduce((a, c) => a + Math.round(descarteMesRep[c].f1F2), 0) },
                   { nom: 'la cosecha', v: CULT.reduce((a, c) => a + Math.round(descarteMesRep[c].f2Cosecha), 0) },
                   { nom: 'la cámara (producto terminado)', v: CULT.reduce((a, c) => a + aPl(c, descarteMesRep[c].camara), 0) },
-                  { nom: 'lotes dados de baja enteros', v: CULT.reduce((a, c) => a + Math.round(descarteMesRep[c].bajas || 0), 0) },
+                  { nom: 'lotes dados de baja enteros', v: CULT.reduce((a, c) => a + Math.round(bajasTotal(descarteMesRep[c])), 0) },
                 ];
                 const total = cubos.reduce((a, c) => a + c.v, 0);
                 if (total <= 0) return null;
@@ -972,7 +972,7 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
                 const porCultivo = CULT.map((c) => ({
                   nom: NOMC[c],
                   v: Math.round(descarteMesRep[c].plantinF1) + Math.round(descarteMesRep[c].f1F2) + Math.round(descarteMesRep[c].f2Cosecha)
-                    + aPl(c, descarteMesRep[c].camara) + Math.round(descarteMesRep[c].bajas || 0),
+                    + aPl(c, descarteMesRep[c].camara) + Math.round(bajasTotal(descarteMesRep[c])),
                 })).sort((a, b) => b.v - a.v)[0];
                 return (
                   <Conclusion>
