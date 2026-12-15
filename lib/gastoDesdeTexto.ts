@@ -59,7 +59,7 @@ Devolvé SOLO un objeto JSON, sin texto alrededor y sin bloque de código:
 {
   "descripcion": "qué se compró o pagó, corto y claro, como lo escribiría una persona",
   "categoria": "una de la lista de abajo, exactamente como figura el value",
-  "monto": número en pesos, sin separadores de miles, con punto decimal. "50.000" y "50 mil" y "50k" son 50000.
+  "monto": número en pesos, sin separadores de miles, con punto decimal. "50.000" y "50 mil" y "50k" son 50000. NEGATIVO si es plata que vuelve.
   "medio_pago": "uno de la lista de abajo, exactamente como figura",
   "fecha": "YYYY-MM-DD",
   "proveedor": "si el texto lo nombra; si no, cadena vacía",
@@ -83,6 +83,9 @@ Reglas que importan:
 - Un adelanto a un empleado va a adelanto_sueldo, NO a sueldos, y lleva su workno.
 - Una transferencia de una cuenta nuestra a otra es movimiento_interno, no un gasto.
 - Si el monto no está claro, poné null. Nunca lo inventes: es el único campo que nadie puede corregir de memoria después.
+- Plata que VUELVE va en NEGATIVO, con la categoría del gasto original, no como ingreso: "me devolvieron
+  81.250 de la salada" es monto -81250. Lo mismo un reintegro, un pago de más que devuelven, una compra
+  anulada. "Otros ingresos" es solo para plata que gana la empresa sin vender (FCI, intereses).
 ${empleados.length ? `\nEMPLEADOS (workno | nombre):\n${empleados.map(e => `${e.workno} | ${e.nombre}`).join('\n')}` : ''}`;
 }
 
@@ -127,12 +130,13 @@ export function parsearGasto(salida: string, hoy: string): GastoPropuesto | null
   // se suma acá, la pantalla lo muestra vacío sin decir que hubo algo que no se pudo usar.
   if (!categoria && !asumidos.includes('categoria')) asumidos.push('categoria');
   if (!medio && !asumidos.includes('medio_pago')) asumidos.push('medio_pago');
-  if (!Number.isFinite(monto) || monto <= 0) { if (!asumidos.includes('monto')) asumidos.push('monto'); }
+  // Cero no sirve y null tampoco; negativo sí: es una devolución. Ver admiteMontoNegativo.
+  if (!Number.isFinite(monto) || monto === 0) { if (!asumidos.includes('monto')) asumidos.push('monto'); }
 
   return {
     descripcion: String(j.descripcion || '').slice(0, 200),
     categoria,
-    monto: Number.isFinite(monto) && monto > 0 ? Math.round(monto * 100) / 100 : null,
+    monto: Number.isFinite(monto) && monto !== 0 ? Math.round(monto * 100) / 100 : null,
     medio_pago: medio,
     fecha,
     proveedor: String(j.proveedor || '').slice(0, 100),

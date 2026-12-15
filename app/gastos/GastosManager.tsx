@@ -288,7 +288,7 @@ export default function GastosManager({ gastos, articulos, usuario, empleados = 
       //     nadie a fin de mes
       // Ésos siguen pasando por el formulario, que es donde esos campos existen.
       const completo = p.asumidos?.length === 0 && p.confianza === 'alta'
-        && Number(p.monto) > 0 && !!p.categoria && !!p.medio_pago
+        && Number(p.monto) !== 0 && isFinite(Number(p.monto)) && !!p.categoria && !!p.medio_pago
         && p.categoria !== 'insumos' && p.categoria !== 'movimiento_interno'
         && !(p.categoria === 'adelanto_sueldo' && !p.empleado);
       if (completo) await cargarDirecto(p);
@@ -375,7 +375,9 @@ export default function GastosManager({ gastos, articulos, usuario, empleados = 
         // Si la categoría es un solo gasto, no se detalla: repetir el mismo número dos
         // veces seguidas no agrega nada y ensucia la captura.
         grandes: (() => {
-          const items = delMes.filter((g) => g.categoria === cat && (Number(g.monto) || 0) > UMBRAL_DETALLE);
+          // Math.abs: una devolución grande mueve el total tanto como un gasto grande, y si
+          // se filtrara por el signo el renglon cambiaría sin que el detalle lo explique.
+          const items = delMes.filter((g) => g.categoria === cat && Math.abs(Number(g.monto) || 0) > UMBRAL_DETALLE);
           if (items.length <= 1 && Math.abs(monto - (Number(items[0]?.monto) || 0)) < 1) return [];
           return items
             .map((g) => ({ id: String(g.id_gasto), fecha: String(g.fecha || '').split(/[T ]/)[0], descripcion: String(g.descripcion || '').trim(), monto: Number(g.monto) || 0 }))
@@ -407,7 +409,15 @@ export default function GastosManager({ gastos, articulos, usuario, empleados = 
     setError(null);
     if (!descripcion.trim()) { setError('Ingresá una descripción'); return; }
     if (monto === 0) { setError('Ingresá un monto'); return; }
-    if (monto < 0 && !aceptaNegativo) { setError('Ingresá un monto mayor a 0'); return; }
+    if (monto < 0 && !aceptaNegativo) {
+      setError(categoria === 'adelanto_sueldo'
+        ? 'Un adelanto no puede ir en negativo: en vez de sumarle al sueldo, corregií el adelanto original.'
+        : 'Un movimiento entre cuentas no va en negativo: da vuelta "sale de" y "entra a".');
+      return;
+    }
+    // Una devolución en cuotas no existe: el plan reparte el total de UNA compra, y en
+    // negativo dejaría cuotas negativas sueltas que nadie va a poder atar a nada.
+    if (monto < 0 && cuotas > 1 && !sinCuotas) { setError('Una devolución va en un solo pago, no en cuotas.'); return; }
     if (esMovimiento && !medioDestino) { setError('Elegí a qué cuenta entra la plata'); return; }
     if (esAdelanto && !empleadoAdelanto) { setError('Elegí a qué empleado se le adelantó'); return; }
     if (pendiente && !proveedor.trim()) { setError('Poné a qué proveedor se le debe'); return; }
@@ -654,7 +664,10 @@ export default function GastosManager({ gastos, articulos, usuario, empleados = 
             <NumberInput value={monto} onChange={setMonto} min={aceptaNegativo ? undefined : 0} disabled={guardando} placeholder="0" />
             {aceptaNegativo && (
               <p style={{ margin: '3px 0 0', fontSize: '10.5px', color: '#6b7280' }}>
-                Un ingreso (rendimiento del FCI, intereses) va en <strong>negativo</strong>: resta costo y sube el resultado.
+                {categoria === 'otros_ingresos'
+                  ? <>Un ingreso (rendimiento del FCI, intereses) va en <strong>negativo</strong>: resta costo y sube el resultado.</>
+                  : <>¿Te devolvieron plata de un gasto? Cargá el monto en <strong>negativo</strong>, con esta misma
+                    categoría: se descuenta de acá y vuelve a la cuenta.</>}
               </p>
             )}
           </div>

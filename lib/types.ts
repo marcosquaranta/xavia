@@ -145,14 +145,28 @@ export const CATEGORIAS_GASTO: { value: CategoriaGasto; label: string }[] = [
 // cargado con categoría 'movimiento_interno'. Si se cargara como gasto, cada compra con
 // tarjeta contaría dos veces en el resultado del mes.
 // 'Aporte socios' es financiamiento, no costo: entra al flujo de fondos, nunca al resultado.
-// "Otros ingresos" es la única categoría que admite monto negativo, y por eso existe la
-// función en vez de repetir la condición en cada validación. En el EERR es una línea de
-// costos fijos que puede ir para los dos lados —así está en el Excel, "Otros Ingresos (Rdo
-// FCI) y Egresos"— y con un mes de FCI a favor el neto da negativo: menos costo, más
-// resultado. En el saldo de la cuenta funciona igual sin tocar nada: un gasto negativo es
-// plata que entra.
+//
+// ── Montos negativos ────────────────────────────────────────────────────
+//
+// Un negativo es plata que VUELVE: una devolución, un pago de más que el proveedor
+// reintegra, una compra que se anuló. Eso no es un ingreso nuevo —no vendimos nada—,
+// es el gasto que se deshace, y por eso tiene que ir contra la MISMA categoría del gasto
+// original. Si una devolución de mercadería fuera a "otros ingresos", mercadería quedaría
+// inflada para siempre y el costo por kilo mentiría, aunque el total del mes cerrara.
+//
+// Marcos, 15-dic-2026: "dejame poner devoluciones de gastos o gastos negativos".
+//
+// La máquina ya lo soporta sin tocar nada: en el saldo de la cuenta un gasto negativo es
+// plata que entra, y en el EERR resta de su línea. Lo único que faltaba era permitirlo.
+//
+// Se permite en todas menos dos, donde el signo no significa "al revés" sino otra cosa:
+//   · adelanto_sueldo: un adelanto negativo le SUMARÍA al sueldo de fin de mes en vez de
+//     descontarle. Si hay que devolver un adelanto, se corrige el adelanto original.
+//   · movimiento_interno: ya tiene las dos puntas (sale de / entra a). Para invertirlo se
+//     dan vuelta las cuentas, no el signo; en negativo quedarían los dos saldos al revés.
+export const CATEGORIAS_SIN_NEGATIVO = ['adelanto_sueldo', 'movimiento_interno'];
 export function admiteMontoNegativo(categoria: string): boolean {
-  return categoria === 'otros_ingresos';
+  return !CATEGORIAS_SIN_NEGATIVO.includes(String(categoria || ''));
 }
 
 export type MedioPagoGasto = 'Brubank' | 'Macro' | 'VISA' | 'Caja MQ' | 'Caja FL' | 'Caja Marce' | 'Caja JP' | 'Aporte socios';

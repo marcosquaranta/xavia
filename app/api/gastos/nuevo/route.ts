@@ -25,6 +25,10 @@ export async function POST(req: NextRequest) {
     if (!isFinite(montoNum) || montoNum === 0 || (montoNum < 0 && !negativoOk)) {
       return NextResponse.json({ error: 'monto_invalido' }, { status: 400 });
     }
+    // Ver el comentario de admiteMontoNegativo: una devolución es de un solo pago.
+    if (montoNum < 0 && Number(cuotas) > 1) {
+      return NextResponse.json({ error: 'negativo_en_cuotas' }, { status: 400 });
+    }
     const cantidadNum = Number(cantidad) || 0;
 
     // Un adelanto sin empleado no se puede descontar del sueldo de nadie, que es para lo
