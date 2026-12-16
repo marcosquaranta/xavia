@@ -39,6 +39,7 @@ import TareasProtocolo from '@/components/TareasProtocolo';
 import { leerConfigProtocolo, tareasDelDia as tareasProtocoloDelDia, tareasVencidas as tareasProtocoloVencidas, alertasProtocolo } from '@/lib/protocoloTareas';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { leerArticulosExtra } from '@/lib/articulosVenta';
+import { previsionPendiente, HOJA_PREVISION, type FilaPrevision } from '@/lib/previsionCosecha';
 
 export const dynamic = 'force-dynamic';
 // Ya no le pide nada a CrossChex acá adentro (ver TardanzasHoyBanner.tsx) — se deja el
@@ -350,6 +351,24 @@ export default async function PanelPage() {
           clave: `camara_viejo_cajones_${c.cultivo}`,
         }];
       }
+    }
+  } catch {}
+
+  // La previsión de cosecha de la semana, sin hacer. Para todos los roles: la pantalla la
+  // puede contestar cualquiera que esté parado en la nave, y el que la contesta no es el
+  // mismo que decide qué se compra afuera.
+  try {
+    const confs = await readSheet<FilaPrevision>(HOJA_PREVISION).catch(() => []);
+    const pend = previsionPendiente(lotes, confs, fechaArgentinaHoy());
+    if (pend) {
+      alertas = [...alertas, {
+        tipo: 'warn' as const,
+        msg: `Falta la previsión de cosecha de esta semana — ${pend.lotes} lote${pend.lotes === 1 ? '' : 's'} en F2 esperando que alguien diga cuántos días les faltan`,
+        categoria: 'general' as const,
+        href: '/prevision',
+        // Sin `clave` a propósito: no se puede silenciar con la X. Este aviso se apaga
+        // haciendo el relevamiento, que lleva dos minutos, y no de otra forma.
+      }];
     }
   } catch {}
 

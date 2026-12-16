@@ -384,3 +384,45 @@ export function ordenParaCorregir(lotes: LotePrevision[]): LotePrevision[] {
       || a.id_lote.localeCompare(b.id_lote);
   });
 }
+
+// ── El aviso del panel ────────────────────────────────────────────────────────────────
+//
+// Marcos, 16-dic-2026: "poné en la home hacer la previsión como alerta, que aparezca si
+// todavía no se hizo al menos un día de la semana, desde el lunes en adelante".
+//
+// Una vez por semana alcanza: no es una tarea diaria, es el relevamiento que ordena la
+// semana. Por eso el aviso se apaga con la PRIMERA confirmación de la semana y no vuelve
+// hasta el lunes siguiente — si insistiera todos los días después de hecho, en dos semanas
+// nadie lo leería, y entonces tampoco se leería el día que de verdad falta.
+//
+// El domingo no avisa: es el día sin cosecha y sin nadie en las naves. La semana arranca
+// el domingo igual (es el corte de los bloques), así que una confirmación hecha ese día
+// cuenta como hecha; lo que no se hace es pedirla.
+//
+// Y no avisa si no hay nada para contestar. Un aviso que manda a una pantalla vacía es
+// peor que ningún aviso: enseña a ignorarlo.
+export function previsionPendiente(
+  lotes: Lote[], confirmaciones: FilaPrevision[], hoyISO: string,
+): { lotes: number } | null {
+  const dow = new Date(hoyISO + 'T12:00:00').getDay();
+  if (dow === 0) return null;
+
+  const domingo = domingoDe(hoyISO);
+  const hecha = confirmaciones.some((f) => soloFecha(f.fecha_confirmacion) >= domingo);
+  if (hecha) return null;
+
+  // Los mismos lotes que va a mostrar la pantalla: F2 y dentro del horizonte. Es la misma
+  // cuenta que preverCosecha, con el mismo estimador, para que el número del aviso no pueda
+  // discutir con el de la lista.
+  const estimar = estimadorFechaApp(lotes);
+  const tope = masDias(hoyISO, DIAS_HORIZONTE);
+  let n = 0;
+  for (const l of lotes) {
+    if (String(l.estado) !== 'activo') continue;
+    const { fecha, base } = estimar(l);
+    if (!fecha || base !== 'F2') continue;
+    if (fecha > tope) continue;
+    n++;
+  }
+  return n > 0 ? { lotes: n } : null;
+}
