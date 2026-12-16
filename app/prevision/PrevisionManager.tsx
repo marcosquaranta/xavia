@@ -44,7 +44,8 @@ function diasEntre(a: string, b: string): number {
 // sueltos, y el que los miraba tenía que acordarse de cuál era cuál.
 const TH: React.CSSProperties = {
   fontSize: '9.5px', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '.04em',
-  color: '#9ca3af', textAlign: 'right', padding: '5px 0 3px', fontStyle: 'normal',
+  color: '#9ca3af', textAlign: 'right', padding: '6px 0 3px', fontStyle: 'normal',
+  lineHeight: 1.15, verticalAlign: 'bottom',
 };
 const TD: React.CSSProperties = { fontSize: '13px', textAlign: 'right', padding: '5px 0' };
 
@@ -188,7 +189,18 @@ export default function PrevisionManager({ prevision, lotes }: {
               <span style={{ fontSize: '12px', color: '#9ca3af' }}>{open ? '▲' : '▼'}</span>
             </button>
 
-            {open && s.bloques.map((b) => {
+            {/*
+              Un bloque que termina hoy o antes no se muestra (Marcos, 16-dic-2026). Lo que
+              se decide con esta pantalla —qué se promete, qué se compra afuera— ya está
+              decidido para esos días: dejarlo arriba de todo hace que haya que saltearlo
+              cada vez para llegar a lo que todavía se puede cambiar.
+            */}
+            {open && s.bloques.filter((b) => b.hasta > prevision.hoy).length === 0 && (
+              <div style={{ fontSize: '12.5px', color: '#9ca3af', padding: '11px 14px', borderTop: '1px solid #e5e7eb' }}>
+                Esta semana ya pasó.
+              </div>
+            )}
+            {open && s.bloques.filter((b) => b.hasta > prevision.hoy).map((b) => {
               const filas = CULTIVOS.filter((c) => b.cosecha[c] > 0 || b.venta[c] > 0);
               return (
                 <div key={b.bloque} style={{ borderTop: '1px solid #e5e7eb' }}>
@@ -210,12 +222,12 @@ export default function PrevisionManager({ prevision, lotes }: {
                     <table style={{ width: '100%', borderCollapse: 'collapse', tableLayout: 'fixed' }}>
                       <thead>
                         <tr>
-                          <th style={{ ...TH, width: '21%', textAlign: 'left', paddingLeft: '14px' }} />
-                          <th style={{ ...TH, width: '14%' }}>Conf.</th>
-                          <th style={{ ...TH, width: '15%' }}>S/conf</th>
-                          <th style={{ ...TH, width: '15%' }}>Total</th>
-                          <th style={{ ...TH, width: '15%' }}>Venta</th>
-                          <th style={{ ...TH, width: '20%', paddingRight: '14px' }}>Falta/sobra</th>
+                          <th style={{ ...TH, width: '19%', textAlign: 'left', paddingLeft: '14px' }} />
+                          <th style={{ ...TH, width: '17%' }}>Confirmado</th>
+                          <th style={{ ...TH, width: '15%' }}>Sin confirmar</th>
+                          <th style={{ ...TH, width: '13%' }}>Total</th>
+                          <th style={{ ...TH, width: '17%' }}>Venta estimada</th>
+                          <th style={{ ...TH, width: '19%', paddingRight: '14px' }}>Falta / sobra</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -256,6 +268,17 @@ export default function PrevisionManager({ prevision, lotes }: {
                 </div>
               );
             })}
+
+            {/* Breve de verdad: una línea. El que lo lee una vez no lo lee más. */}
+            {open && s.bloques.some((b) => b.hasta > prevision.hoy) && (
+              <div style={{
+                fontSize: '10.5px', color: '#9ca3af', lineHeight: 1.45,
+                padding: '7px 14px 9px', borderTop: '1px solid #f3f4f6',
+              }}>
+                <b style={{ color: '#6b7280' }}>Sin confirmar:</b> lotes que la app ubica sola por promedio.
+                Pueden caer en otro bloque.
+              </div>
+            )}
           </div>
         );
       })}
