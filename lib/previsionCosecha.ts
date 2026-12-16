@@ -134,7 +134,6 @@ export interface LotePrevision {
   id_lote: string; variedad: string; cultivo: CultivoPrev; plantas: number;
   fase: string; ubicacion: string;
   fechaApp: string;            // lo que calcula la app: F2 + mediana de días en F2
-  base: 'F2' | 'F1';           // de dónde salió esa fecha (desde F1 la banda es más ancha)
   fecha: string;               // la que vale: la confirmada si hay, si no la de la app
   respuesta: RespuestaPrevision | '';
   confirmadoPor: string; confirmadoEl: string;
@@ -170,6 +169,26 @@ export interface Prevision {
 }
 
 export const BANDA_PCT = 6;
+
+// ── Qué lotes entran en la previsión ──────────────────────────────────────────────────
+//
+// Solo los que están en FASE 2, y solo los que según la mediana medida salen dentro de los
+// próximos 15 días. Marcos, 16-dic-2026: "no tiene sentido mirar lotes a los que les falta
+// tanto tiempo".
+//
+// Las dos condiciones son la misma: que la pregunta se pueda contestar. Mirando una mesada
+// de F2 se ve si la planta está para cortar; un lote en F1 todavía tiene que trasplantarse,
+// y nadie —ni la app ni Marcelo— puede decir en qué día de qué semana va a salir. Una fila
+// que no se puede contestar no es información de más: es ruido que hace que se deje de mirar
+// la pantalla, y entonces tampoco se contestan las que sí importan.
+//
+// 15 días y no 20 porque la pantalla muestra dos semanas, y dos semanas nunca se estiran más
+// allá del día 13 (el peor caso es un domingo). Así las dos semanas entran enteras, y sobran
+// uno o dos días a propósito: un lote que la app da para el domingo siguiente aparece igual
+// en la lista, porque si Marcelo dice que ya está se adelanta al sábado y entra en el bloque
+// 2 de la semana que viene. Esos quedan en la lista sin sumar a ningún bloque todavía, que
+// es exactamente lo que son.
+export const DIAS_HORIZONTE = 15;
 
 // Días que un lote pasa en F1 antes de ir a F2, por cultivo. Solo se usa para los lotes que
 // todavía están en F1: la fecha que sale de ahí arrastra dos estimaciones encadenadas y es
@@ -225,7 +244,11 @@ export function preverCosecha(
   for (const l of activos) {
     const c = cultivoDe(l.variedad);
     const { fecha: fechaApp, base } = estimar(l);
-    if (!fechaApp || !base) continue;
+    // Solo fase 2: ver DIAS_HORIZONTE. En la práctica ningún lote de F1 llega a entrar en
+    // estas dos semanas igual —le faltan el trasplante y un mes— así que no se pierde nada
+    // de la cuenta; lo que se evita es una fila que nadie puede contestar.
+    if (!fechaApp || base !== 'F2') continue;
+    if (fechaApp > masDias(hoyISO, DIAS_HORIZONTE)) continue;
 
     const conf = ultima.get(String(l.id_lote).trim());
     const respuesta = (conf?.respuesta || '') as RespuestaPrevision | '';
@@ -236,7 +259,7 @@ export function preverCosecha(
     out.push({
       id_lote: String(l.id_lote), variedad: String(l.variedad || ''), cultivo: c, plantas,
       fase: String(l.fase_actual || ''), ubicacion: String(l.ubicacion_actual || ''),
-      fechaApp, base,
+      fechaApp,
       fecha: fechaConf && !noSale ? fechaConf : fechaApp,
       respuesta,
       confirmadoPor: String(conf?.usuario || ''), confirmadoEl: soloFecha(conf?.fecha_confirmacion),
@@ -316,10 +339,10 @@ export function preverCosecha(
 
 function dm(f: string): string { const [, m, d] = f.split('-'); return `${d}/${m}`; }
 
-// Los lotes que entran en la pantalla: los de las dos semanas, los atrasados, y los que
-// caen justo después —porque la pregunta "¿le faltan 10 días?" solo tiene sentido si el
-// lote que hoy cae el domingo siguiente también está en la lista para poder adelantarlo.
+// Los lotes de la pantalla son todos los de la previsión: el recorte por fase y por
+// horizonte ya se hizo al armarla (ver DIAS_HORIZONTE), y tiene que ser el mismo recorte en
+// los dos lados. Si la lista mostrara un lote que no está en los totales de arriba, tocarle
+// un botón no cambiaría ningún número y nadie entendería por qué.
 export function lotesParaConfirmar(p: Prevision): LotePrevision[] {
-  const hasta = masDias(p.semanas[1].sabado, 7);
-  return p.lotes.filter((l) => l.fecha <= hasta);
+  return p.lotes;
 }

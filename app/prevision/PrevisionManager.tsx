@@ -2,7 +2,7 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
-  LABEL_CULTIVO, OPCIONES_PREVISION, bloqueDe,
+  DIAS_HORIZONTE, LABEL_CULTIVO, OPCIONES_PREVISION, bloqueDe,
   type CultivoPrev, type LotePrevision, type Prevision, type RespuestaPrevision,
 } from '@/lib/previsionCosecha';
 
@@ -100,14 +100,16 @@ export default function PrevisionManager({ prevision, lotes, usuario }: {
       <div className="card">
         <p className="card-title">Lote por lote: ¿cuántos días le faltan?</p>
         <p style={{ margin: '0 0 14px', fontSize: '12px', color: '#6b7280' }}>
-          No hace falta poner cantidades ni fechas. Con los días que le faltan a cada lote, la app calcula
-          cuántas unidades salen y en qué bloque caen. La fecha de la app sale de la fase 2 más los días
-          reales que ese cultivo tarda en F2 — se equivoca por unos 5 días en lechuga y 3 en rúcula, que es
-          justo lo que hace falta corregir.
+No hace falta poner cantidades ni fechas. Con los días que le faltan a cada lote, la app calcula
+          cuántas unidades salen y en qué bloque caen. Están solo los lotes que ya pasaron a fase 2 y que
+          según la mediana medida salen dentro de los próximos {DIAS_HORIZONTE} días: los demás no se pueden
+          contestar mirando una mesada. La fecha que propone la app es la fase 2 más los días reales que ese
+          cultivo tarda en F2 — se equivoca por unos 5 días en lechuga y 3 en rúcula, que es justo lo que
+          hace falta corregir.
         </p>
 
         {lotes.length === 0 && (
-          <div style={{ fontSize: '13px', color: '#6b7280' }}>No hay lotes en fase 1 o 2 con cosecha estimada para las próximas tres semanas.</div>
+          <div style={{ fontSize: '13px', color: '#6b7280' }}>No hay ningún lote en fase 2 con cosecha estimada para los próximos {DIAS_HORIZONTE} días.</div>
         )}
 
         {lotes.map((l) => {
@@ -123,11 +125,6 @@ export default function PrevisionManager({ prevision, lotes, usuario }: {
                 <span style={{ fontSize: '12px', color: '#6b7280' }}>
                   {l.variedad} · {fmt(l.plantas)} plantas · {l.ubicacion}
                 </span>
-                {l.base === 'F1' && (
-                  <span style={{ fontSize: '11px', background: '#fef3c7', color: '#92400e', padding: '2px 7px', borderRadius: '10px' }}>
-                    todavía en F1 — la fecha es gruesa
-                  </span>
-                )}
                 {l.atrasado && (
                   <span style={{ fontSize: '11px', background: '#fee2e2', color: '#991b1b', padding: '2px 7px', borderRadius: '10px' }}>
                     la app lo daba para {diaCorto(l.fechaApp)}
