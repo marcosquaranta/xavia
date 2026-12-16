@@ -81,6 +81,10 @@
       "schedule": "0 13 * * 5"
     },
     {
+      "path": "/api/cron/prevision-cosecha",
+      "schedule": "30 11 * * *"
+    },
+    {
       "path": "/api/cron/cajones-lunes",
       "schedule": "0 12 * * 1"
     },

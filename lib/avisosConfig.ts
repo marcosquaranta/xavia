@@ -162,6 +162,14 @@ export const AVISOS: AvisoConfigurable[] = [
   // Marcos, las ventas las mira quien decide precios y clientes, y operaciones quien
   // está en la nave. Juntos, cada uno recibe dos tercios que no le tocan.
   {
+    clave: 'email_prevision_cosecha',
+    titulo: 'Previsión de cosecha sin hacer',
+    descripcion: 'Cuando pasan 7 días (y después 14, 21...) sin que nadie releve las naves. Mientras tanto la app ubica los lotes sola por promedio, y esa cuenta se equivoca unos 5 días — lo justo para que una cosecha caiga en el otro bloque.',
+    // El mail de Marcelo se carga en Admin → Avisos por mail: una dirección personal de otra
+    // persona no tiene por qué quedar versionada en el repositorio.
+    porDefecto: ['marcos.quaranta@gmail.com'],
+  },
+  {
     clave: 'email_informe_cierre',
     titulo: 'Informe del cierre (EERR) del mes',
     descripcion: 'Al cerrar el mes. El estado de resultados contra el mes anterior, el peso de cada rubro sobre las ventas y el puente de caja. Es el informe que tiene la plata.',
