@@ -37,14 +37,9 @@ export default async function PrevisionPage() {
       <Header user={user} current="prevision" />
       <div className="container">
         <h1 className="page-title">Previsión de cosecha</h1>
-        <p className="page-subtitle">Esta semana y la que viene · la cantidad la calcula la app, la fecha la confirma quien mira las naves</p>
         {err && <div className="alert-box error">{err}</div>}
         {prevision && (
-          <PrevisionManager
-            prevision={prevision}
-            lotes={lotesParaConfirmar(prevision)}
-            usuario={user.email}
-          />
+          <PrevisionManager prevision={prevision} lotes={lotesParaConfirmar(prevision)} />
         )}
       </div>
     </>
