@@ -136,7 +136,7 @@ export function rendimientoMedido(lotes: Lote[], desdeISO: string): Record<Culti
 
 export interface LotePrevision {
   id_lote: string; variedad: string; cultivo: CultivoPrev; plantas: number;
-  fase: string; ubicacion: string;
+  fase: string; ubicacion: string; fechaSiembra: string;
   fechaApp: string;            // lo que calcula la app: F2 + mediana de días en F2
   fecha: string;               // la que vale: la confirmada si hay, si no la de la app
   respuesta: RespuestaPrevision | '';
@@ -148,7 +148,16 @@ export interface LotePrevision {
 
 export interface BloquePrevision {
   bloque: Bloque; desde: string; hasta: string;
-  cosecha: Record<CultivoPrev, number>;
+  // La cosecha del bloque se abre en dos, y la diferencia entre las dos columnas es la
+  // diferencia entre una previsión y una propuesta:
+  //  · confirmada   = alguien miró la mesada y dijo cuántos días faltan.
+  //  · sinConfirmar = la app lo pone acá por su cuenta, con la mediana de días en F2. El
+  //    error medio de esa cuenta es de 5,5 días en lechuga, o sea que estos lotes pueden
+  //    terminar en el otro bloque, o en la otra semana.
+  // Sumarlos en un solo número sería mezclar lo que sabemos con lo que suponemos.
+  confirmada: Record<CultivoPrev, number>;
+  sinConfirmar: Record<CultivoPrev, number>;
+  cosecha: Record<CultivoPrev, number>;   // la suma de las dos
   venta: Record<CultivoPrev, number>;
   lotes: string[];
 }
@@ -265,6 +274,7 @@ export function preverCosecha(
     out.push({
       id_lote: String(l.id_lote), variedad: String(l.variedad || ''), cultivo: c, plantas,
       fase: String(l.fase_actual || ''), ubicacion: String(l.ubicacion_actual || ''),
+      fechaSiembra: soloFecha(l.fecha_siembra),
       fechaApp,
       fecha: fechaConf && !masAdelante ? fechaConf : fechaApp,
       respuesta,
@@ -290,6 +300,8 @@ export function preverCosecha(
       bloque: b,
       desde: b === 1 ? domingo : masDias(domingo, 4),
       hasta: b === 1 ? masDias(domingo, 3) : sabado,
+      confirmada: { rucula: 0, lechuga: 0, albahaca: 0 },
+      sinConfirmar: { rucula: 0, lechuga: 0, albahaca: 0 },
       cosecha: { rucula: 0, lechuga: 0, albahaca: 0 },
       venta: { rucula: 0, lechuga: 0, albahaca: 0 },
       lotes: [],
@@ -301,6 +313,7 @@ export function preverCosecha(
       total++;
       if (lp.respuesta) confirmados++;
       const b = bloques[bloqueDe(lp.fecha) - 1];
+      (lp.respuesta ? b.confirmada : b.sinConfirmar)[lp.cultivo] += lp.unidades;
       b.cosecha[lp.cultivo] += lp.unidades;
       b.lotes.push(lp.id_lote);
     }
@@ -351,4 +364,23 @@ function dm(f: string): string { const [, m, d] = f.split('-'); return `${d}/${m
 // un botón no cambiaría ningún número y nadie entendería por qué.
 export function lotesParaConfirmar(p: Prevision): LotePrevision[] {
   return p.lotes;
+}
+
+// ── El orden en que se corrige ────────────────────────────────────────────────────────
+//
+// Marcos, 16-dic-2026: "ordenalas por fecha de edición, de más recientes a más antiguas, y
+// si no tienen edición, de lotes más viejos a más nuevos".
+//
+// Es el orden del error: el que acaba de tocar mal un botón lo encuentra arriba de todo,
+// sin buscar. Y lo que nunca se tocó queda ordenado por antigüedad del lote, que es el
+// orden en que esos lotes se van a volver un problema.
+export function ordenParaCorregir(lotes: LotePrevision[]): LotePrevision[] {
+  return [...lotes].sort((a, b) => {
+    if (a.confirmadoEl && b.confirmadoEl) return b.confirmadoEl.localeCompare(a.confirmadoEl)
+      || a.id_lote.localeCompare(b.id_lote);
+    if (a.confirmadoEl) return -1;
+    if (b.confirmadoEl) return 1;
+    return (a.fechaSiembra || '9999').localeCompare(b.fechaSiembra || '9999')
+      || a.id_lote.localeCompare(b.id_lote);
+  });
 }
