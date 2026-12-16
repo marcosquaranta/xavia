@@ -34,14 +34,18 @@ export type CultivoPrev = 'rucula' | 'lechuga' | 'albahaca';
 
 // Las opciones que ve el que confirma. Son días que FALTAN desde el momento en que
 // responde, no una fecha: nadie mira una mesada y piensa "esto sale el 23".
+// El último no es "no sale": el lote va a salir igual, pero más lejos de lo que se puede
+// ver parado en la mesada. Por eso no tiene días —no hay número que inventar— y queda fuera
+// de las dos semanas hasta que alguien lo vuelva a mirar más cerca de la fecha.
+// (El valor guardado sigue siendo 'no_sale' para no partir el historial de la hoja.)
 export type RespuestaPrevision = 'ya' | 'd3' | 'd5' | 'd7' | 'd10' | 'no_sale';
 export const OPCIONES_PREVISION: { valor: RespuestaPrevision; label: string; dias: number | null }[] = [
   { valor: 'ya', label: 'Ya', dias: 0 },
   { valor: 'd3', label: '3 días', dias: 3 },
   { valor: 'd5', label: '5 días', dias: 5 },
   { valor: 'd7', label: '7 días', dias: 7 },
-  { valor: 'd10', label: '10+ días', dias: 10 },
-  { valor: 'no_sale', label: 'No sale', dias: null },
+  { valor: 'd10', label: '10 días', dias: 10 },
+  { valor: 'no_sale', label: 'Más adelante', dias: null },
 ];
 export function diasDeRespuesta(r: string): number | null {
   const o = OPCIONES_PREVISION.find((x) => x.valor === r);
@@ -139,7 +143,7 @@ export interface LotePrevision {
   confirmadoPor: string; confirmadoEl: string;
   unidades: number;
   atrasado: boolean;           // la fecha de la app ya pasó y nadie lo tocó
-  noSale: boolean;
+  masAdelante: boolean;
 }
 
 export interface BloquePrevision {
@@ -182,13 +186,15 @@ export const BANDA_PCT = 6;
 // que no se puede contestar no es información de más: es ruido que hace que se deje de mirar
 // la pantalla, y entonces tampoco se contestan las que sí importan.
 //
-// 15 días y no 20 porque la pantalla muestra dos semanas, y dos semanas nunca se estiran más
-// allá del día 13 (el peor caso es un domingo). Así las dos semanas entran enteras, y sobran
-// uno o dos días a propósito: un lote que la app da para el domingo siguiente aparece igual
-// en la lista, porque si Marcelo dice que ya está se adelanta al sábado y entra en el bloque
-// 2 de la semana que viene. Esos quedan en la lista sin sumar a ningún bloque todavía, que
-// es exactamente lo que son.
-export const DIAS_HORIZONTE = 15;
+// Menos de 11 días, y nada más que eso (Marcos, 16-dic-2026). El número no es arbitrario: es
+// exactamente hasta donde llegan los botones. Si la respuesta más lejana que se puede dar es
+// "10 días", un lote que la app da para dentro de 14 no tiene respuesta posible, y una fila
+// sin respuesta posible es una fila que sobra.
+//
+// Queda corto contra las dos semanas de arriba —la segunda semana se estira hasta el día 13—
+// y está bien que así sea: el final de esa semana todavía no lo puede ver nadie, y mostrarlo
+// vacío dice la verdad. Se va llenando solo a medida que los lotes entran en los 10 días.
+export const DIAS_HORIZONTE = 10;
 
 // Días que un lote pasa en F1 antes de ir a F2, por cultivo. Solo se usa para los lotes que
 // todavía están en F1: la fecha que sale de ahí arrastra dos estimaciones encadenadas y es
@@ -252,7 +258,7 @@ export function preverCosecha(
 
     const conf = ultima.get(String(l.id_lote).trim());
     const respuesta = (conf?.respuesta || '') as RespuestaPrevision | '';
-    const noSale = respuesta === 'no_sale';
+    const masAdelante = respuesta === 'no_sale';
     const fechaConf = soloFecha(conf?.fecha_estimada_confirmada);
     const plantas = num(l.plantas_estimadas_actual) || num(l.plantines_iniciales);
 
@@ -260,12 +266,12 @@ export function preverCosecha(
       id_lote: String(l.id_lote), variedad: String(l.variedad || ''), cultivo: c, plantas,
       fase: String(l.fase_actual || ''), ubicacion: String(l.ubicacion_actual || ''),
       fechaApp,
-      fecha: fechaConf && !noSale ? fechaConf : fechaApp,
+      fecha: fechaConf && !masAdelante ? fechaConf : fechaApp,
       respuesta,
       confirmadoPor: String(conf?.usuario || ''), confirmadoEl: soloFecha(conf?.fecha_confirmacion),
       unidades: Math.round(plantas * rendimiento[c]),
       atrasado: !respuesta && fechaApp < hoyISO,
-      noSale,
+      masAdelante,
     });
   }
   out.sort((a, b) => a.fecha.localeCompare(b.fecha) || a.id_lote.localeCompare(b.id_lote));
@@ -290,7 +296,7 @@ export function preverCosecha(
     }));
     let total = 0, confirmados = 0;
     for (const lp of out) {
-      if (lp.noSale) continue;
+      if (lp.masAdelante) continue;
       if (lp.fecha < domingo || lp.fecha > sabado) continue;
       total++;
       if (lp.respuesta) confirmados++;

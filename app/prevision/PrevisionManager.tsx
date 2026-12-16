@@ -11,14 +11,12 @@ import {
 // Marcos, 16-dic-2026: "es para celu así que tiene que ser bien minimalista", "sacame
 // párrafos de explicaciones", "es muy largo el listado". Todo lo que está acá sigue de eso:
 //
-//  · Los bloques arrancan cerrados. Lo que se viene a hacer es relevar, no leer números: los
-//    totales son la consecuencia, y están a un toque.
+//  · Los bloques arrancan cerrados. Lo que se viene a hacer es relevar, no leer números.
 //  · Se releva UNA nave por vez, en el orden en que se camina: por mesada, y dentro de la
-//    mesada por fecha. Mirar las dos naves juntas no le sirve a nadie que esté caminando una.
-//  · Un lote ya contestado se encoge a una línea. Después de la primera pasada la lista es
-//    casi toda líneas de una altura, y lo que queda abierto es justo lo que falta contestar.
-//    Ese es el verdadero recorte: la lista no se acorta escondiendo lotes, se acorta porque
-//    lo contestado deja de ocupar lugar.
+//    mesada por fecha.
+//  · Un lote contestado SALE de la lista. "Cuando ya marqué a alguno 3 o 5d, ya no se
+//    controla de nuevo": lo que queda a la vista es lo que falta, y nada más. Los
+//    contestados quedan abajo, en una línea que se abre si hay que corregir alguno.
 //  · Cero texto explicativo. Si un botón necesita un párrafo, el botón está mal.
 
 const CULTIVOS: CultivoPrev[] = ['lechuga', 'rucula', 'albahaca'];
@@ -29,11 +27,15 @@ function diaCorto(f: string): string {
   const d = new Date(f + 'T12:00:00');
   return `${DOW[d.getDay()]} ${d.getDate()}/${d.getMonth() + 1}`;
 }
-// Etiquetas cortas para los botones: en un celular "10+ días" no entra seis veces en una
-// fila, y parado en la mesada se lee igual.
+// Etiquetas cortas: parado en la mesada se lee igual, y los cinco plazos entran en una fila
+// aun en el celular más angosto. "Más adelante" va aparte, en su propia línea: no es un
+// plazo más, es decir que todavía no se puede ver.
 const CORTO: Record<RespuestaPrevision, string> = {
-  ya: 'Ya', d3: '3d', d5: '5d', d7: '7d', d10: '10d+', no_sale: 'No',
+  ya: 'YA', d3: '3d', d5: '5d', d7: '7d', d10: '10d', no_sale: 'Más adelante',
 };
+const DIAS_OPC = OPCIONES_PREVISION.filter((o) => o.dias !== null);
+const OPC_LEJOS = OPCIONES_PREVISION.find((o) => o.dias === null)!;
+
 function naveDe(ubicacion: string): number {
   const m = /nave\s*(\d)/i.exec(ubicacion || '');
   return m ? Number(m[1]) : 0;
@@ -51,15 +53,23 @@ export default function PrevisionManager({ prevision, lotes }: {
   const router = useRouter();
   const [guardando, setGuardando] = useState('');
   const [error, setError] = useState<string | null>(null);
-  const [abierta, setAbierta] = useState('');       // qué semana está desplegada
+  const [abierta, setAbierta] = useState('');
   const [nave, setNave] = useState<number | null>(null);
+  const [verHechos, setVerHechos] = useState(false);
   const [reabierto, setReabierto] = useState<Record<string, boolean>>({});
 
   const naves = useMemo(
     () => Array.from(new Set(lotes.map((l) => naveDe(l.ubicacion)))).filter((n) => n > 0).sort(),
     [lotes],
   );
-  const visibles = useMemo(
+
+  // Un lote vuelve a la lista si la fecha que alguien confirmó ya pasó y el lote sigue
+  // activo. No es volver a controlarlo: es que lo que se dijo que iba a pasar no pasó, y ese
+  // es justo el lote que después aparece como fantasma en la mesada.
+  const vencido = (l: LotePrevision) => !!l.respuesta && !l.masAdelante && l.fecha < prevision.hoy;
+  const pendiente = (l: LotePrevision) => !l.respuesta || vencido(l) || reabierto[l.id_lote];
+
+  const porNave = useMemo(
     () => lotes
       .filter((l) => nave === null || naveDe(l.ubicacion) === nave)
       .sort((a, b) =>
@@ -68,19 +78,20 @@ export default function PrevisionManager({ prevision, lotes }: {
         || a.fecha.localeCompare(b.fecha)),
     [lotes, nave],
   );
+  const aContestar = porNave.filter(pendiente);
+  const hechos = porNave.filter((l) => !pendiente(l));
+
   // Agrupado por mesada, que es como se camina la nave.
   const grupos = useMemo(() => {
-    const g: { mesada: string; nave: number; lotes: LotePrevision[] }[] = [];
-    for (const l of visibles) {
-      const mesada = mesadaDe(l.ubicacion);
+    const g: { clave: string; mesada: string; nave: number; lotes: LotePrevision[] }[] = [];
+    for (const l of aContestar) {
+      const mesada = mesadaDe(l.ubicacion), n = naveDe(l.ubicacion);
       const ult = g[g.length - 1];
-      if (ult && ult.mesada === mesada && ult.nave === naveDe(l.ubicacion)) ult.lotes.push(l);
-      else g.push({ mesada, nave: naveDe(l.ubicacion), lotes: [l] });
+      if (ult && ult.mesada === mesada && ult.nave === n) ult.lotes.push(l);
+      else g.push({ clave: `${n}|${mesada}`, mesada, nave: n, lotes: [l] });
     }
     return g;
-  }, [visibles]);
-
-  const faltan = lotes.filter((l) => !l.respuesta).length;
+  }, [aContestar]);
 
   async function responder(id_lote: string, respuesta: RespuestaPrevision) {
     setGuardando(id_lote); setError(null);
@@ -96,14 +107,11 @@ export default function PrevisionManager({ prevision, lotes }: {
     finally { setGuardando(''); }
   }
 
-  const chip = (activo: boolean, on: boolean) => ({
-    border: `1px solid ${activo ? (on ? '#166534' : '#991b1b') : '#d1d5db'}`,
-    background: activo ? (on ? '#166534' : '#991b1b') : '#fff',
+  const chip = (activo: boolean) => ({
+    border: `1px solid ${activo ? '#166534' : '#d1d5db'}`,
+    background: activo ? '#166534' : '#fff',
     color: activo ? '#fff' : '#374151',
-    // Seis botones tienen que entrar en una sola fila en el celular más angosto que hay.
-    // En 320 px quedan 44 px para cada uno: por eso van sin padding lateral y con minWidth 0,
-    // que es lo que deja que flex los achique en vez de desbordar la fila.
-    borderRadius: '7px', padding: 0, height: '38px', minWidth: 0,
+    borderRadius: '7px', padding: 0, minWidth: 0, height: '38px',
     fontSize: '13px', fontWeight: activo ? 700 : 500, cursor: 'pointer', flex: 1,
   });
 
@@ -122,8 +130,7 @@ export default function PrevisionManager({ prevision, lotes }: {
               onClick={() => setAbierta(open ? '' : s.domingo)}
               style={{
                 width: '100%', border: 0, background: s.esEstaSemana ? '#1f2937' : '#4b5563', color: '#fff',
-                padding: '11px 14px', display: 'flex', alignItems: 'center', gap: '8px',
-                cursor: 'pointer', textAlign: 'left',
+                padding: '11px 14px', display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer', textAlign: 'left',
               }}
             >
               <span style={{ fontSize: '14px', fontWeight: 600, flex: 1 }}>
@@ -167,87 +174,115 @@ export default function PrevisionManager({ prevision, lotes }: {
         );
       })}
 
-      {/* ── Selector de nave ───────────────────────────────────────────────────────── */}
+      {/* ── Qué nave se releva ─────────────────────────────────────────────────────── */}
       {naves.length > 1 && (
-        <div style={{ display: 'flex', gap: '6px', margin: '14px 0 10px' }}>
+        <div style={{ display: 'flex', gap: '6px', margin: '14px 0 12px' }}>
           {[null, ...naves].map((n) => (
             <button
-              key={String(n)}
-              type="button"
-              onClick={() => setNave(n)}
+              key={String(n)} type="button" onClick={() => setNave(n)}
               style={{
-                flex: 1, height: '38px', borderRadius: '8px', fontSize: '13px', cursor: 'pointer',
+                flex: 1, height: '40px', borderRadius: '8px', fontSize: '13px', cursor: 'pointer',
                 border: `1px solid ${nave === n ? '#4d7c0f' : '#d1d5db'}`,
                 background: nave === n ? '#4d7c0f' : '#fff',
-                color: nave === n ? '#fff' : '#374151',
-                fontWeight: nave === n ? 700 : 500,
+                color: nave === n ? '#fff' : '#374151', fontWeight: nave === n ? 700 : 500,
               }}
             >{n === null ? 'Todas' : `Nave ${n}`}</button>
           ))}
         </div>
       )}
 
-      <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', margin: '0 0 6px' }}>
-        <span style={{ fontSize: '13px', fontWeight: 600 }}>¿Cuántos días le faltan?</span>
-        <span style={{ fontSize: '12px', color: faltan ? '#d97706' : '#059669' }}>
-          {faltan ? `${faltan} sin contestar` : 'todo contestado'}
-        </span>
-      </div>
-
+      {/* ── Lo que falta contestar ─────────────────────────────────────────────────── */}
       {grupos.length === 0 && (
-        <div style={{ fontSize: '13px', color: '#6b7280', padding: '10px 0' }}>Nada en fase 2 para los próximos días.</div>
+        <div style={{ fontSize: '13px', color: '#059669', padding: '14px 0', fontWeight: 600 }}>
+          Listo: no queda ningún lote por contestar.
+        </div>
       )}
 
       {grupos.map((g) => (
-        <div key={g.nave + g.mesada} style={{ marginBottom: '10px' }}>
+        <div key={g.clave} style={{ marginBottom: '16px' }}>
           <div style={{
-            fontSize: '11px', textTransform: 'uppercase', letterSpacing: '.05em', color: '#6b7280',
-            padding: '5px 0', borderBottom: '1px solid #e5e7eb',
+            display: 'flex', alignItems: 'center', gap: '8px',
+            background: '#1f2937', color: '#fff', borderRadius: '7px',
+            padding: '8px 11px', marginBottom: '2px',
           }}>
-            {g.nave > 0 ? `N${g.nave} · ` : ''}{g.mesada}
+            {g.nave > 0 && (
+              <span style={{
+                background: '#4d7c0f', borderRadius: '4px', padding: '1px 6px',
+                fontSize: '11px', fontWeight: 700, letterSpacing: '.03em',
+              }}>N{g.nave}</span>
+            )}
+            <span style={{ fontSize: '13px', fontWeight: 700, flex: 1 }}>{g.mesada}</span>
+            <span style={{ fontSize: '11px', color: '#9ca3af' }}>{g.lotes.length}</span>
           </div>
 
           {g.lotes.map((l) => {
             const esperando = guardando === l.id_lote;
-            const cerrado = !!l.respuesta && !reabierto[l.id_lote];
+            const vencio = vencido(l);
             return (
-              <div key={l.id_lote} style={{ borderBottom: '1px solid #f9fafb', padding: '7px 0', opacity: esperando ? 0.45 : 1 }}>
-                <div
-                  onClick={cerrado ? () => setReabierto((r) => ({ ...r, [l.id_lote]: true })) : undefined}
-                  style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: cerrado ? 'pointer' : 'default' }}
-                >
-                  {cerrado && <span style={{ color: l.noSale ? '#991b1b' : '#166534', fontSize: '13px' }}>{l.noSale ? '✕' : '✓'}</span>}
+              <div key={l.id_lote} style={{ padding: '8px 2px 10px', borderBottom: '1px solid #f3f4f6', opacity: esperando ? 0.45 : 1 }}>
+                <div style={{ display: 'flex', alignItems: 'baseline', gap: '8px' }}>
                   <span style={{ fontSize: '14px', fontWeight: 600 }}>{l.id_lote}</span>
                   <span style={{ fontSize: '12px', color: '#9ca3af', flex: 1 }}>{fmt(l.plantas)}</span>
-                  {cerrado ? (
-                    <span style={{ fontSize: '12px', textAlign: 'right' }}>
-                      {l.noSale
-                        ? <span style={{ color: '#991b1b' }}>no sale</span>
-                        : <>{diaCorto(l.fecha)} <span style={{ color: '#9ca3af' }}>· B{bloqueDe(l.fecha)} · {fmt(l.unidades)}</span></>}
-                    </span>
-                  ) : (
-                    <span style={{ fontSize: '12px', color: l.atrasado ? '#b91c1c' : '#4b5563', textAlign: 'right' }}>
-                      {diaCorto(l.fechaApp)} <span style={{ color: '#9ca3af' }}>· {fmt(l.unidades)}</span>
-                    </span>
-                  )}
+                  <span style={{ fontSize: '12px', color: l.atrasado || vencio ? '#b91c1c' : '#4b5563', textAlign: 'right' }}>
+                    {diaCorto(vencio ? l.fecha : l.fechaApp)} <span style={{ color: '#9ca3af' }}>· {fmt(l.unidades)}</span>
+                  </span>
                 </div>
-
-                {!cerrado && (
-                  <div style={{ display: 'flex', gap: '4px', marginTop: '6px' }}>
-                    {OPCIONES_PREVISION.map((o) => (
-                      <button
-                        key={o.valor} type="button" disabled={esperando}
-                        onClick={() => responder(l.id_lote, o.valor)}
-                        style={chip(l.respuesta === o.valor, o.valor !== 'no_sale')}
-                      >{CORTO[o.valor]}</button>
-                    ))}
-                  </div>
-                )}
+                <div style={{ display: 'flex', gap: '4px', marginTop: '7px' }}>
+                  {DIAS_OPC.map((o) => (
+                    <button
+                      key={o.valor} type="button" disabled={esperando}
+                      onClick={() => responder(l.id_lote, o.valor)}
+                      style={chip(l.respuesta === o.valor)}
+                    >{CORTO[o.valor]}</button>
+                  ))}
+                </div>
+                <button
+                  type="button" disabled={esperando}
+                  onClick={() => responder(l.id_lote, OPC_LEJOS.valor)}
+                  style={{
+                    width: '100%', marginTop: '4px', height: '34px', borderRadius: '7px',
+                    fontSize: '12.5px', cursor: 'pointer',
+                    border: `1px solid ${l.respuesta === OPC_LEJOS.valor ? '#166534' : '#e5e7eb'}`,
+                    background: l.respuesta === OPC_LEJOS.valor ? '#166534' : '#fff',
+                    color: l.respuesta === OPC_LEJOS.valor ? '#fff' : '#6b7280',
+                    fontWeight: l.respuesta === OPC_LEJOS.valor ? 700 : 500,
+                  }}
+                >{CORTO.no_sale}</button>
               </div>
             );
           })}
         </div>
       ))}
+
+      {/* ── Los ya contestados, fuera del camino ───────────────────────────────────── */}
+      {hechos.length > 0 && (
+        <div style={{ marginTop: '18px' }}>
+          <button
+            type="button" onClick={() => setVerHechos(!verHechos)}
+            style={{
+              width: '100%', border: '1px solid #e5e7eb', background: '#f9fafb', color: '#4b5563',
+              borderRadius: '8px', padding: '10px 12px', fontSize: '13px', cursor: 'pointer', textAlign: 'left',
+            }}
+          >
+            ✓ {hechos.length} ya contestados <span style={{ color: '#9ca3af' }}>{verHechos ? '▲' : '▼'}</span>
+          </button>
+          {verHechos && hechos.map((l) => (
+            <div
+              key={l.id_lote}
+              onClick={() => setReabierto((r) => ({ ...r, [l.id_lote]: true }))}
+              style={{ display: 'flex', alignItems: 'baseline', gap: '8px', padding: '9px 4px', borderBottom: '1px solid #f3f4f6', cursor: 'pointer' }}
+            >
+              <span style={{ fontSize: '13px', fontWeight: 600 }}>{l.id_lote}</span>
+              <span style={{ fontSize: '11px', color: '#9ca3af', flex: 1 }}>{mesadaDe(l.ubicacion)}</span>
+              <span style={{ fontSize: '12px', textAlign: 'right' }}>
+                {l.masAdelante
+                  ? <span style={{ color: '#6b7280' }}>más adelante</span>
+                  : <>{diaCorto(l.fecha)} <span style={{ color: '#9ca3af' }}>· B{bloqueDe(l.fecha)} · {fmt(l.unidades)}</span></>}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
     </>
   );
 }
