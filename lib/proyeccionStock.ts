@@ -64,7 +64,7 @@ const dm = (f: string) => { const [, m, d] = f.split('-'); return `${d}/${m}`; }
 // Las unidades de un cultivo en una fila de venta, con los kilos convertidos a paquetes con
 // el mismo gramaje que usa el resto de la app. Sin convertirlos, un cliente que compra por
 // kilo no contaría como demanda y la cosecha parecería sobrar.
-function unidadesDe(v: VentaDia, cultivo: CultivoProy, g: Gramaje): number {
+export function unidadesVendidasDe(v: VentaDia, cultivo: CultivoProy, g: Gramaje): number {
   if (cultivo === 'rucula') {
     return num(v.rucula) + paquetesDeKg('rucula_kg', num(v.rucula_kg), g);
   }
@@ -104,7 +104,7 @@ export function proyeccionSemanaQueViene(
     const porSemana = semanas.map((s) => {
       const u = ventas
         .filter((v) => { const f = soloFecha(v.fecha); return f >= s.desde && f <= s.hasta; })
-        .reduce((a, v) => a + unidadesDe(v, cultivo, gramaje), 0);
+        .reduce((a, v) => a + unidadesVendidasDe(v, cultivo, gramaje), 0);
       return { label: `${dm(s.desde)}–${dm(s.hasta)}`, unidades: Math.round(u) };
     });
     const ventaPromedio = Math.round(porSemana.reduce((a, s) => a + s.unidades, 0) / (porSemana.length || 1));

@@ -1,0 +1,325 @@
+import type { Lote, VentaDia } from './types';
+import { cicloRealPorVariedad, f2RealPorVariedad } from './estadisticas';
+import { gramajeDeRango } from './estadisticasVentas';
+import { unidadesVendidasDe, type CultivoProy } from './proyeccionStock';
+
+// ── Previsión de cosecha: qué sale, cuándo, y contra qué se vende ─────────────────────
+//
+// El problema que resuelve, en palabras de Marcos (15-dic-2026): "estamos teniendo muchos
+// problemas por falta de previsión de cosecha vs venta... o sea no sabemos cuánto vamos a
+// cosechar". Lo que termina pasando es que se compra afuera lo que había en la nave tres
+// días antes, o se tira lo que sobró.
+//
+// Lo que se midió sobre 320 cosechas reales de los últimos seis meses:
+//
+//   · EL CUÁNTO ES PREDECIBLE. El rendimiento se repite lote tras lote: 0,97 unidades por
+//     planta estimada en lechuga, 1 paquete cada 3 plantas en rúcula.
+//   · EL CUÁNDO NO. Estimando la fecha como "F2 + la mediana de días en F2", el error medio
+//     es de 5,5 días en lechuga (solo 38% de los lotes cae dentro de ±3) y 3,0 en rúcula.
+//
+// Cinco días no cambian la semana, pero SÍ cambian el bloque. Por eso la previsión es
+// asistida: la app pone la cantidad —que es lo que sabe medir— y una persona que miró las
+// naves pone la fecha, que es lo que la app no sabe. Marcos, 16-dic-2026: "cuando Marcelo
+// confirme, no va a confirmar cantidades, sino más bien lo que podría ir diciendo si los
+// distintos lotes ya están listos o si les faltan X días... y que con eso se hace el
+// cálculo".
+//
+// Por eso la respuesta no es una fecha ni una cantidad: es "cuántos días le faltan", que es
+// como se mira un lote parado delante de la mesada. Marcelo ve una semana o diez días antes
+// cuándo va a salir una cosecha, así que las opciones llegan hasta los 10 días y ahí se
+// cortan: más lejos que eso ya no lo sabe nadie, y fingir precisión sería peor que decir
+// "falta".
+
+export type CultivoPrev = 'rucula' | 'lechuga' | 'albahaca';
+
+// Las opciones que ve el que confirma. Son días que FALTAN desde el momento en que
+// responde, no una fecha: nadie mira una mesada y piensa "esto sale el 23".
+export type RespuestaPrevision = 'ya' | 'd3' | 'd5' | 'd7' | 'd10' | 'no_sale';
+export const OPCIONES_PREVISION: { valor: RespuestaPrevision; label: string; dias: number | null }[] = [
+  { valor: 'ya', label: 'Ya', dias: 0 },
+  { valor: 'd3', label: '3 días', dias: 3 },
+  { valor: 'd5', label: '5 días', dias: 5 },
+  { valor: 'd7', label: '7 días', dias: 7 },
+  { valor: 'd10', label: '10+ días', dias: 10 },
+  { valor: 'no_sale', label: 'No sale', dias: null },
+];
+export function diasDeRespuesta(r: string): number | null {
+  const o = OPCIONES_PREVISION.find((x) => x.valor === r);
+  return o ? o.dias : null;
+}
+
+export const HOJA_PREVISION = 'PrevisionCosecha';
+// Append-only: cada confirmación es una fila nueva y la última gana. No es por prolijidad
+// —es lo único que después permite comparar lo confirmado contra lo que salió de verdad, y
+// esa comparación es lo único que hace que la previsión mejore sola. Si cada confirmación
+// pisara a la anterior, el historial de aciertos no existiría.
+export const HEADERS_PREVISION = [
+  'id_prevision', 'fecha_confirmacion', 'id_lote', 'variedad', 'cultivo',
+  'plantas', 'fecha_estimada_app', 'respuesta', 'dias_falta',
+  'fecha_estimada_confirmada', 'unidades_previstas', 'semana', 'bloque', 'usuario',
+];
+export interface FilaPrevision {
+  id_prevision: string; fecha_confirmacion: string; id_lote: string; variedad: string;
+  cultivo: string; plantas: number | ''; fecha_estimada_app: string; respuesta: string;
+  dias_falta: number | ''; fecha_estimada_confirmada: string; unidades_previstas: number | '';
+  semana: string; bloque: string; usuario: string;
+}
+
+// ── Bloques ───────────────────────────────────────────────────────────────────────────
+//
+// Marcos pidió "los primeros días de la semana (domingo lunes y martes) y el fin de la
+// semana (jueves viernes y sábado)". Así planteado el miércoles quedaba afuera de los dos,
+// y el miércoles es el día de MÁS unidades de toda la semana (9.864 en los últimos 120
+// días, más que el viernes). Un día de esos no puede quedar sin bloque, así que el corte va
+// después del miércoles.
+//
+// El domingo, en cambio, ya es el día sin cosecha: cero lotes en 120 días. Queda dentro del
+// bloque 1 igual porque es ahí donde empieza la semana de venta, pero en los hechos el
+// bloque 1 es lunes a miércoles.
+export type Bloque = 1 | 2;
+export function bloqueDe(fechaISO: string): Bloque {
+  const dow = new Date(fechaISO + 'T12:00:00').getDay(); // 0 = domingo
+  return (dow === 0 || dow === 1 || dow === 2 || dow === 3) ? 1 : 2;
+}
+export const LABEL_BLOQUE: Record<Bloque, string> = { 1: 'Domingo a miércoles', 2: 'Jueves a sábado' };
+
+const num = (v: any) => { const n = Number(v); return isNaN(n) ? 0 : n; };
+const soloFecha = (v: any) => String(v || '').split(/[T ]/)[0];
+const iso = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+export const masDias = (f: string, n: number): string => {
+  const d = new Date(f + 'T12:00:00'); d.setDate(d.getDate() + n); return iso(d);
+};
+// El domingo de la semana a la que pertenece una fecha. La semana de venta arranca el
+// domingo, no el lunes: es el corte que usan los bloques.
+export function domingoDe(fechaISO: string): string {
+  const d = new Date(fechaISO + 'T12:00:00');
+  d.setDate(d.getDate() - d.getDay());
+  return iso(d);
+}
+
+export function cultivoDe(variedad: string): CultivoPrev {
+  const v = String(variedad || '').toLowerCase();
+  if (v.includes('rucula') || v.includes('rúcula')) return 'rucula';
+  if (v.includes('albahaca')) return 'albahaca';
+  return 'lechuga';
+}
+export const LABEL_CULTIVO: Record<CultivoPrev, string> = { rucula: 'Rúcula', lechuga: 'Lechuga', albahaca: 'Albahaca' };
+
+// Unidades por planta estimada, MEDIDO sobre las cosechas reales del cultivo. No es el
+// `plantas_por_unidad_esperado` de Variedades: ese es lo que se espera, y lo que se espera
+// en rúcula (3 plantas por paquete) no es lo que pasó (3,4 de mediana en seis meses).
+// La mediana y no el promedio: una cosecha mal cargada no puede mover el rendimiento de
+// todas las demás.
+const FALLBACK_REND: Record<CultivoPrev, number> = { lechuga: 0.97, rucula: 0.34, albahaca: 0.88 };
+export function rendimientoMedido(lotes: Lote[], desdeISO: string): Record<CultivoPrev, number> {
+  const acum: Record<CultivoPrev, number[]> = { rucula: [], lechuga: [], albahaca: [] };
+  for (const l of lotes) {
+    if (String(l.estado) !== 'cosechado') continue;
+    if (soloFecha(l.fecha_cosecha) < desdeISO) continue;
+    const plantas = num(l.plantas_estimadas_actual);
+    const unidades = num(l.unidades_cosechadas);
+    if (plantas <= 0 || unidades <= 0) continue;
+    acum[cultivoDe(l.variedad)].push(unidades / plantas);
+  }
+  const out = { ...FALLBACK_REND };
+  (Object.keys(acum) as CultivoPrev[]).forEach((c) => {
+    const xs = acum[c].sort((a, b) => a - b);
+    // Con menos de cinco cosechas la mediana es anécdota, no medición: se usa el fallback.
+    if (xs.length >= 5) out[c] = xs[Math.floor(xs.length / 2)];
+  });
+  return out;
+}
+
+export interface LotePrevision {
+  id_lote: string; variedad: string; cultivo: CultivoPrev; plantas: number;
+  fase: string; ubicacion: string;
+  fechaApp: string;            // lo que calcula la app: F2 + mediana de días en F2
+  base: 'F2' | 'F1';           // de dónde salió esa fecha (desde F1 la banda es más ancha)
+  fecha: string;               // la que vale: la confirmada si hay, si no la de la app
+  respuesta: RespuestaPrevision | '';
+  confirmadoPor: string; confirmadoEl: string;
+  unidades: number;
+  atrasado: boolean;           // la fecha de la app ya pasó y nadie lo tocó
+  noSale: boolean;
+}
+
+export interface BloquePrevision {
+  bloque: Bloque; desde: string; hasta: string;
+  cosecha: Record<CultivoPrev, number>;
+  venta: Record<CultivoPrev, number>;
+  lotes: string[];
+}
+export interface SemanaPrevision {
+  domingo: string; sabado: string; label: string;
+  esEstaSemana: boolean;
+  bloques: BloquePrevision[];
+  // Cuántos de los lotes de la semana ya tienen respuesta. Mientras falte uno, el número de
+  // arriba es una propuesta, no una previsión: la pantalla tiene que poder decirlo.
+  lotesTotal: number; lotesConfirmados: number;
+}
+export interface Prevision {
+  hoy: string;
+  semanas: SemanaPrevision[];
+  lotes: LotePrevision[];
+  rendimiento: Record<CultivoPrev, number>;
+  // El 6% de los lotes que LLEGAN a F2 se pierden enteros ahí (24 de 397 en el histórico).
+  // Esa es la banda honesta de la previsión. No el 18% de lotes descartados sobre el total:
+  // la enorme mayoría de ésos se muere en plantinera, meses antes, y un lote que ya está en
+  // una mesada de F2 no corre ese riesgo.
+  bandaPct: number;
+}
+
+export const BANDA_PCT = 6;
+
+// Días que un lote pasa en F1 antes de ir a F2, por cultivo. Solo se usa para los lotes que
+// todavía están en F1: la fecha que sale de ahí arrastra dos estimaciones encadenadas y es
+// mucho más floja que la que sale de F2. La pantalla lo marca.
+const DIAS_F1: Record<CultivoPrev, number> = { lechuga: 24, rucula: 8, albahaca: 10 };
+
+// La fecha que propone la app para un lote, y de dónde salió. Se devuelve como una función
+// ya cargada con los promedios de la planilla para no recalcularlos por lote: la usan la
+// pantalla y la ruta que confirma, y tienen que dar lo mismo — si la pantalla dijera "sale
+// el martes" y lo guardado dijera otra cosa, el historial de aciertos mediría otra cuenta.
+export function estimadorFechaApp(lotes: Lote[]): (l: Lote) => { fecha: string; base: 'F2' | 'F1' | '' } {
+  const f2Map = f2RealPorVariedad(lotes, 5);
+  const ciclos = cicloRealPorVariedad(lotes, [], 5);
+
+  // Días en F2 de la variedad, medidos. Si la variedad todavía no tiene cosechas propias se
+  // cae a una fracción del ciclo total, y en última instancia a 33, que es la mediana de
+  // lechuga y de rúcula por igual.
+  function diasEnF2(variedad: string, c: CultivoPrev): number {
+    const real = f2Map.get(variedad);
+    if (real && real > 0) return Math.round(real);
+    const ciclo = ciclos.get(variedad);
+    if (ciclo && ciclo > 0) return Math.max(10, Math.round(ciclo * 0.4));
+    return c === 'albahaca' ? 42 : 33;
+  }
+
+  return (l: Lote) => {
+    const c = cultivoDe(l.variedad);
+    const f2 = soloFecha(l.fecha_f2);
+    if (f2) return { fecha: masDias(f2, diasEnF2(l.variedad, c)), base: 'F2' };
+    const f1 = soloFecha(l.fecha_f1);
+    if (f1) return { fecha: masDias(f1, DIAS_F1[c] + diasEnF2(l.variedad, c)), base: 'F1' };
+    // Todavía en plantinera: faltan dos trasplantes y más de un mes. Ponerlo en la previsión
+    // de la semana que viene sería inventar.
+    return { fecha: '', base: '' };
+  };
+}
+
+export function preverCosecha(
+  lotes: Lote[], ventas: VentaDia[], confirmaciones: FilaPrevision[], hoyISO: string,
+): Prevision {
+  const rendimiento = rendimientoMedido(lotes, masDias(hoyISO, -180));
+  const estimar = estimadorFechaApp(lotes);
+
+  // La última respuesta de cada lote. Append-only: la que vale es la de más abajo.
+  const ultima = new Map<string, FilaPrevision>();
+  for (const f of confirmaciones) {
+    const id = String(f.id_lote || '').trim();
+    if (id) ultima.set(id, f);
+  }
+
+  const activos = lotes.filter((l) => String(l.estado) === 'activo');
+  const out: LotePrevision[] = [];
+  for (const l of activos) {
+    const c = cultivoDe(l.variedad);
+    const { fecha: fechaApp, base } = estimar(l);
+    if (!fechaApp || !base) continue;
+
+    const conf = ultima.get(String(l.id_lote).trim());
+    const respuesta = (conf?.respuesta || '') as RespuestaPrevision | '';
+    const noSale = respuesta === 'no_sale';
+    const fechaConf = soloFecha(conf?.fecha_estimada_confirmada);
+    const plantas = num(l.plantas_estimadas_actual) || num(l.plantines_iniciales);
+
+    out.push({
+      id_lote: String(l.id_lote), variedad: String(l.variedad || ''), cultivo: c, plantas,
+      fase: String(l.fase_actual || ''), ubicacion: String(l.ubicacion_actual || ''),
+      fechaApp, base,
+      fecha: fechaConf && !noSale ? fechaConf : fechaApp,
+      respuesta,
+      confirmadoPor: String(conf?.usuario || ''), confirmadoEl: soloFecha(conf?.fecha_confirmacion),
+      unidades: Math.round(plantas * rendimiento[c]),
+      atrasado: !respuesta && fechaApp < hoyISO,
+      noSale,
+    });
+  }
+  out.sort((a, b) => a.fecha.localeCompare(b.fecha) || a.id_lote.localeCompare(b.id_lote));
+
+  // ── Las dos semanas ─────────────────────────────────────────────────────────────────
+  //
+  // Esta y la que viene. Dos y no una porque la decisión que se toma con esto —qué se le
+  // promete a un cliente, qué se compra afuera— se toma con más de siete días de aire; y dos
+  // y no cuatro porque a partir de la tercera semana los lotes todavía están en F1 o en
+  // plantinera y el número sería una ilusión.
+  const dom0 = domingoDe(hoyISO);
+  const semanas: SemanaPrevision[] = [0, 1].map((i) => {
+    const domingo = masDias(dom0, i * 7);
+    const sabado = masDias(domingo, 6);
+    const bloques: BloquePrevision[] = ([1, 2] as Bloque[]).map((b) => ({
+      bloque: b,
+      desde: b === 1 ? domingo : masDias(domingo, 4),
+      hasta: b === 1 ? masDias(domingo, 3) : sabado,
+      cosecha: { rucula: 0, lechuga: 0, albahaca: 0 },
+      venta: { rucula: 0, lechuga: 0, albahaca: 0 },
+      lotes: [],
+    }));
+    let total = 0, confirmados = 0;
+    for (const lp of out) {
+      if (lp.noSale) continue;
+      if (lp.fecha < domingo || lp.fecha > sabado) continue;
+      total++;
+      if (lp.respuesta) confirmados++;
+      const b = bloques[bloqueDe(lp.fecha) - 1];
+      b.cosecha[lp.cultivo] += lp.unidades;
+      b.lotes.push(lp.id_lote);
+    }
+    return {
+      domingo, sabado,
+      label: `${dm(domingo)} al ${dm(sabado)}`,
+      esEstaSemana: i === 0,
+      bloques, lotesTotal: total, lotesConfirmados: confirmados,
+    };
+  });
+
+  // ── La venta esperada de cada bloque ────────────────────────────────────────────────
+  //
+  // Promedio de las dos últimas semanas COMPLETAS, separado por bloque — no el total
+  // semanal dividido en dos. Y es justamente lo que importa: la semana puede cerrar casi en
+  // cero y aun así sobrar 300 unidades el lunes y faltar 500 el viernes. Eso es lo que se
+  // termina comprando afuera.
+  const domRef = masDias(dom0, -14);
+  const gramaje = gramajeDeRango(lotes, new Date(domRef + 'T00:00:00'), new Date(masDias(dom0, -1) + 'T23:59:59'));
+  const vent: Record<string, Record<CultivoPrev, number>> = {
+    '1': { rucula: 0, lechuga: 0, albahaca: 0 },
+    '2': { rucula: 0, lechuga: 0, albahaca: 0 },
+  };
+  for (const v of ventas) {
+    const f = soloFecha(v.fecha);
+    if (f < domRef || f >= dom0) continue;
+    const k = String(bloqueDe(f));
+    (['rucula', 'lechuga', 'albahaca'] as CultivoPrev[]).forEach((c) => {
+      vent[k][c] += unidadesVendidasDe(v, c as CultivoProy, gramaje);
+    });
+  }
+  for (const s of semanas) {
+    for (const b of s.bloques) {
+      (['rucula', 'lechuga', 'albahaca'] as CultivoPrev[]).forEach((c) => {
+        b.venta[c] = Math.round(vent[String(b.bloque)][c] / 2); // dos semanas
+      });
+    }
+  }
+
+  return { hoy: hoyISO, semanas, lotes: out, rendimiento, bandaPct: BANDA_PCT };
+}
+
+function dm(f: string): string { const [, m, d] = f.split('-'); return `${d}/${m}`; }
+
+// Los lotes que entran en la pantalla: los de las dos semanas, los atrasados, y los que
+// caen justo después —porque la pregunta "¿le faltan 10 días?" solo tiene sentido si el
+// lote que hoy cae el domingo siguiente también está en la lista para poder adelantarlo.
+export function lotesParaConfirmar(p: Prevision): LotePrevision[] {
+  const hasta = masDias(p.semanas[1].sabado, 7);
+  return p.lotes.filter((l) => l.fecha <= hasta);
+}

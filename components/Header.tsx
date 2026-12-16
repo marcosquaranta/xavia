@@ -17,6 +17,9 @@ export default function Header({ user, current }: { user: UsuarioPublico; curren
   items.push({ href: '/stocks', label: 'Stocks', key: 'stocks' });
   items.push({ href: '/cajones', label: 'Cajones', key: 'cajones' });
   items.push({ href: '/planificacion', label: 'Planificación', key: 'planificacion' });
+  // Previsión de cosecha: va para todos los roles. El que sabe cuándo sale un lote es el que
+  // camina las naves, y es el único que puede confirmarla (ver app/prevision/page.tsx).
+  items.push({ href: '/prevision', label: 'Previsión', key: 'prevision' });
   // Protocolo de aplicaciones: lo usa el operario todos los días, va para todos los roles.
   items.push({ href: '/protocolo', label: 'Protocolo', key: 'protocolo' });
   // Reparto va para todos los roles: lo abre el que entrega, desde el celular, y por ahora

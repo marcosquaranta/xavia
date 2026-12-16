@@ -193,7 +193,7 @@ function lunesDe(d: Date): Date {
 // re-derivar todo desde la siembra (que no refleja cuánto varió el tiempo en F1 para
 // ESTE lote puntual). Mismo criterio que usa "Cosechar" en el panel/home
 // (cosechasAgrupadas, lib/planificacionServer.ts) para decidir si un lote está listo.
-function f2RealPorVariedad(lotes: Lote[], ultimos: number = 5): Map<string, number> {
+export function f2RealPorVariedad(lotes: Lote[], ultimos: number = 5): Map<string, number> {
   const resultado = new Map<string, number>();
   const normVar = (s: string) => s.trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
   const cosechadosTodos = lotes.filter((l) => l.estado === 'cosechado' && Number(l.dias_f2) >= 5);
