@@ -426,3 +426,56 @@ export function previsionPendiente(
   }
   return n > 0 ? { lotes: n } : null;
 }
+
+// ── Lotes vencidos: el fantasma dura diez días, no cuatro meses ───────────────────────
+//
+// Propuesto a Marcelo el 15-dic-2026 y aceptado por él el 17: "un lote activo cuya fecha
+// estimada de cosecha pasó hace más de 10 días aparece como «lote vencido», con los días de
+// atraso y un botón para darlo de baja o corregir la fecha".
+//
+// El caso que lo originó: N1L-051B, 59 plantas de roble, en F2 desde el 24 de julio. Nadie
+// tocó la ficha en cuatro meses y medio. No importaba por la plata —son 59 plantas— sino
+// porque ocupaba una mesada en la pantalla de ocupación, donde el planificador no la ofrece,
+// y porque ensuciaba cualquier previsión de cosecha.
+//
+// Diez días de gracia y no cero: el error medio del estimador es de 5,5 días en lechuga, así
+// que avisar al día siguiente de la fecha estimada sería avisar por lotes que están bien. A
+// los diez días ya no hay explicación inocente.
+//
+// Usa el MISMO estimador que la previsión. Si contara distinto, un lote podría estar vencido
+// en el panel y en fecha en la previsión, y entonces no se le creería a ninguna de las dos.
+export const DIAS_GRACIA_VENCIDO = 10;
+
+export interface LoteVencido {
+  id_lote: string; variedad: string; ubicacion: string; plantas: number;
+  fechaEstimada: string; diasAtraso: number; diasSinMovimiento: number;
+  base: 'F2' | 'F1';
+}
+
+export function lotesVencidos(
+  lotes: Lote[], hoyISO: string, gracia = DIAS_GRACIA_VENCIDO,
+): LoteVencido[] {
+  const estimar = estimadorFechaApp(lotes);
+  const dias = (desde: string) => Math.round(
+    (new Date(hoyISO + 'T12:00:00').getTime() - new Date(desde + 'T12:00:00').getTime()) / 86400000,
+  );
+  const out: LoteVencido[] = [];
+  for (const l of lotes) {
+    if (String(l.estado) !== 'activo') continue;
+    const { fecha, base } = estimar(l);
+    if (!fecha || !base) continue;
+    const atraso = dias(fecha);
+    if (atraso <= gracia) continue;
+    const ult = soloFecha(l.fecha_ult_movimiento);
+    out.push({
+      id_lote: String(l.id_lote), variedad: String(l.variedad || ''),
+      ubicacion: String(l.ubicacion_actual || ''),
+      plantas: num(l.plantas_estimadas_actual) || num(l.plantines_iniciales),
+      fechaEstimada: fecha, diasAtraso: atraso,
+      diasSinMovimiento: ult ? dias(ult) : 0,
+      base,
+    });
+  }
+  // El más atrasado primero: es el que más tiempo lleva mintiendo sobre una mesada.
+  return out.sort((a, b) => b.diasAtraso - a.diasAtraso);
+}

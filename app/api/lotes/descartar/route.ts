@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
-import { readSheet, updateRow, appendRow } from '@/lib/sheets';
+import { readSheet, updateRowDonde, appendRow } from '@/lib/sheets';
 import { proximoIdMovimiento } from '@/lib/movimientos';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import type { Lote } from '@/lib/types';
@@ -42,16 +42,27 @@ export async function POST(req: NextRequest) {
     if (!razon) return NextResponse.json({ error: 'Escribí por qué se descarta el lote.' }, { status: 400 });
 
     const lotes = await readSheet<Lote>('Lotes');
-    const lote = lotes.find((l) => String(l.id_lote) === idLote);
-    if (!lote) return NextResponse.json({ error: `No existe el lote ${idLote}.` }, { status: 404 });
-    if (String(lote.estado) !== 'activo') {
-      return NextResponse.json({ error: `El lote ${idLote} no está activo (está ${lote.estado}).` }, { status: 409 });
+    // ── Por qué no alcanza con find(id) ────────────────────────────────────────────────
+    //
+    // El id_lote NO es único en la planilla. N1L-051B existe dos veces: una división vieja
+    // le dio a un lote hijo el mismo id que al padre. La fila de arriba estaba `borrado` y
+    // la de abajo `activo`, así que un find() por id devolvía la borrada, esto cortaba con
+    // "no está activo" y el lote activo era IMPOSIBLE de dar de baja desde la app. Por eso
+    // ese fantasma sobrevivió cuatro meses y medio: no es que nadie lo intentó.
+    //
+    // Entre filas repetidas gana la activa, que es la única sobre la que tiene sentido
+    // operar, y se escribe con updateRowDonde para llegar a ESA fila y no a la primera.
+    const conEseId = lotes.filter((l) => String(l.id_lote) === idLote);
+    if (!conEseId.length) return NextResponse.json({ error: `No existe el lote ${idLote}.` }, { status: 404 });
+    const lote = conEseId.find((l) => String(l.estado) === 'activo');
+    if (!lote) {
+      return NextResponse.json({ error: `El lote ${idLote} no está activo (está ${conEseId[0].estado}).` }, { status: 409 });
     }
 
     const dia = /^\d{4}-\d{2}-\d{2}$/.test(String(fecha || '')) ? String(fecha) : fechaArgentinaHoy();
     const plantas = Number(lote.plantas_estimadas_actual) || Number(lote.plantines_iniciales) || 0;
 
-    await updateRow('Lotes', 'id_lote', idLote, {
+    await updateRowDonde('Lotes', 'id_lote', idLote, { columna: 'estado', valor: 'activo' }, {
       estado: 'descartado',
       fecha_cosecha: dia,
       unidades_cosechadas: 0,

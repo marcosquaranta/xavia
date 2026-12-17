@@ -39,7 +39,7 @@ import TareasProtocolo from '@/components/TareasProtocolo';
 import { leerConfigProtocolo, tareasDelDia as tareasProtocoloDelDia, tareasVencidas as tareasProtocoloVencidas, alertasProtocolo } from '@/lib/protocoloTareas';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { leerArticulosExtra } from '@/lib/articulosVenta';
-import { previsionPendiente, HOJA_PREVISION, type FilaPrevision } from '@/lib/previsionCosecha';
+import { previsionPendiente, lotesVencidos, DIAS_GRACIA_VENCIDO, HOJA_PREVISION, type FilaPrevision } from '@/lib/previsionCosecha';
 
 export const dynamic = 'force-dynamic';
 // Ya no le pide nada a CrossChex acá adentro (ver TardanzasHoyBanner.tsx) — se deja el
@@ -351,6 +351,27 @@ export default async function PanelPage() {
           clave: `camara_viejo_cajones_${c.cultivo}`,
         }];
       }
+    }
+  } catch {}
+
+  // ── Lotes vencidos ─────────────────────────────────────────────────────────────────
+  //
+  // Propuesto a Marcelo el 15-dic y aceptado por él el 17-dic-2026, a partir de N1L-051B:
+  // un lote activo cuya fecha estimada de cosecha pasó hace más de 10 días. El link va a la
+  // ficha, que es donde están los dos botones que corresponden: darlo de baja o corregir la
+  // fecha.
+  //
+  // Va acá arriba de todo en la lista de alertas y no entre las de `lote_atraso` —que el
+  // panel esconde— justamente porque esconderlas fue lo que dejó a ese lote cuatro meses y
+  // medio ocupando una mesada sin que nadie lo viera.
+  try {
+    for (const v of lotesVencidos(lotes, fechaArgentinaHoy())) {
+      alertas = [...alertas, {
+        tipo: v.diasAtraso > DIAS_GRACIA_VENCIDO * 3 ? 'error' as const : 'warn' as const,
+        msg: `${v.id_lote} vencido: ${v.diasAtraso} días pasado de la fecha estimada (${v.plantas} plantas en ${v.ubicacion || 'sin ubicación'}) — cosecharlo, darlo de baja o corregir la fecha`,
+        lote: v.id_lote,
+        categoria: 'general' as const,
+      }];
     }
   } catch {}
 
