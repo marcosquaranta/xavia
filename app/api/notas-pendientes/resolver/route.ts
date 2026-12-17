@@ -4,7 +4,7 @@ import { getCurrentUser } from '@/lib/auth';
 import { batchUpdateRows, filaDe, readSheet, updateRow } from '@/lib/sheets';
 import { leerPendientes, marcarResuelta, type NotaPendiente } from '@/lib/notasPendientes';
 import { emitirNCPorCorreccion, HOJA_NOTAS, ORIGEN_NC } from '@/lib/notaCredito';
-import { solicitarCae, enviarComprobantePorMail } from '@/lib/xubio';
+import { solicitarCae, enviarComprobantePorMail, transaccionidPorNumero } from '@/lib/xubio';
 
 export const dynamic = 'force-dynamic';
 
@@ -58,6 +58,29 @@ export async function POST(req: NextRequest) {
     }
 
     const r = await ejecutar(nota, user.email);
+
+    // ── Si la nota YA salió y falló lo de después ───────────────────────────────
+    //
+    // Marcos, 17-dic-2026: la NC de Poly quedó en "El comprobante no tiene transaccionid"
+    // y en Xubio ya figuraba. El pedido se marcaba `error` y moría ahí: la nota existía,
+    // sin CAE y sin mandar, y la única salida era esperar al barrido de la noche.
+    //
+    // Ahora el pedido queda ABIERTO pero convertido en `enviar`, con el número y el
+    // transaccionid guardados. Apretar de nuevo le pide el CAE y la manda; emitir otra ya
+    // no es posible, porque `enviar` no emite nada. Es lo contrario de lo que hacía antes:
+    // cerrar en error era perder el único rastro de que el comprobante existe.
+    if (!r.ok && r.rescate) {
+      await marcarResuelta(idPedido, {
+        ...r.rescate,
+        estado: 'pendiente',
+        motivo: r.detalle,
+        resultado: r.detalle,
+      });
+      return NextResponse.json({
+        error: `${r.detalle} La nota ya está emitida en Xubio: el pedido quedó abierto para terminar de autorizarla y mandarla, sin volver a emitir.`,
+      }, { status: 400 });
+    }
+
     await marcarResuelta(idPedido, {
       estado: r.ok ? 'aprobada' : 'error',
       resuelto_por: user.email,
@@ -72,9 +95,12 @@ export async function POST(req: NextRequest) {
   }
 }
 
-async function ejecutar(nota: NotaPendiente, usuario: string): Promise<{ ok: boolean; detalle: string }> {
+async function ejecutar(nota: NotaPendiente, usuario: string): Promise<{ ok: boolean; detalle: string; rescate?: Partial<NotaPendiente> }> {
   let numeroNC = String(nota.numero_nc || '').trim();
   let transaccionid = Number(nota.transaccionid) || 0;
+  // Lo que hay que guardar si algo falla DESPUÉS de que la nota salió en Xubio. Mientras
+  // sea undefined, nada se emitió todavía y un error puede cerrar el pedido tranquilo.
+  let rescate: Partial<NotaPendiente> | undefined;
 
   // ── 1. Emitirla, si todavía no existe en Xubio ──────────────────────────────────
   if (String(nota.tipo).trim() === 'emitir') {
@@ -92,6 +118,17 @@ async function ejecutar(nota: NotaPendiente, usuario: string): Promise<{ ok: boo
 
     numeroNC = String(nc.numeroNC || '');
     transaccionid = Number(nc.transaccionid) || 0;
+
+    // Xubio devuelve el comprobante creado y a veces sin el transaccionid (pasó con la NC
+    // de Poly sobre B-00001-00000667). La nota existe igual: se busca por número antes de
+    // darse por vencido. Ver transaccionidPorNumero en lib/xubio.ts.
+    if (!transaccionid && numeroNC) {
+      transaccionid = await transaccionidPorNumero(numeroNC).catch(() => 0);
+    }
+
+    // Desde acá la nota EXISTE en Xubio. Cualquier error que siga no puede volver a
+    // emitirla: el pedido pasa a `enviar` y conserva con qué terminarla.
+    rescate = { tipo: 'enviar', numero_nc: numeroNC, transaccionid };
 
     // Las cantidades de la venta pasan a decir lo que se entregó de verdad, y recién ahora:
     // si la nota no sale, la venta tiene que seguir coincidiendo con la factura. Dejarla
@@ -116,11 +153,18 @@ async function ejecutar(nota: NotaPendiente, usuario: string): Promise<{ ok: boo
     }
   }
 
-  if (!transaccionid) return { ok: false, detalle: 'El comprobante no tiene transaccionid: no se puede autorizar ni enviar.' };
+  if (!transaccionid) {
+    return {
+      ok: false, rescate,
+      detalle: numeroNC
+        ? `Se emitió ${numeroNC} pero Xubio no devolvió su transaccionid y tampoco apareció buscándola por número: no se puede autorizar ni enviar todavía.`
+        : 'El comprobante no tiene transaccionid: no se puede autorizar ni enviar.',
+    };
+  }
 
   // ── 2. El CAE ───────────────────────────────────────────────────────────────────
   const cae = await solicitarCae(transaccionid);
-  if (!cae.ok) return { ok: false, detalle: `Se emitió ${numeroNC || 'la nota'} pero AFIP no la autorizó: ${cae.error}` };
+  if (!cae.ok) return { ok: false, rescate, detalle: `Se emitió ${numeroNC || 'la nota'} pero AFIP no la autorizó: ${cae.error}` };
 
   // ── 3. Y recién ahora el mail al cliente ────────────────────────────────────────
   const destinos = String(nota.mails || '').split(/[,;]/).map((x) => x.trim()).filter((x) => x.includes('@'));

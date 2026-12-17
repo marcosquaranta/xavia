@@ -780,6 +780,32 @@ export async function comprobantesAsociables(clienteId: number, tipoComprobante 
     .filter((c: ComprobanteAsociable) => c.idComprobante > 0);
 }
 
+// ── El transaccionid de un comprobante recién emitido, buscado por su número ─────────
+//
+// Marcos, 17-dic-2026: una NC de Poly sobre B-00001-00000667 quedó con "El comprobante no
+// tiene transaccionid: no se puede autorizar ni enviar", y en Xubio ya figuraba. Xubio
+// devolvió el comprobante creado pero sin ese campo: la nota existía y la app no tenía con
+// qué pedirle el CAE ni con qué mandarla.
+//
+// Sin esto el único camino era esperar al barrido de la noche, que la encuentra en Xubio y
+// la vuelve a encolar. Un comprobante emitido que se queda sin CAE hasta mañana es
+// exactamente lo que el pedido del 30-nov vino a terminar.
+//
+// Ventana corta: esto se usa sobre algo que se acaba de emitir. Mirar un año sería pedirle
+// a Xubio la lista entera para encontrar una fila de hoy.
+export async function transaccionidPorNumero(numero: string, diasAtras = 7): Promise<number> {
+  const clave = claveComprobante(numero);
+  if (!clave) return 0;
+  const hoy = new Date();
+  const desde = fmtDia(new Date(hoy.getTime() - diasAtras * 86_400_000));
+  const lista = await getComprobantes(desde, fmtDia(hoy)).catch((e) => {
+    console.error('[xubio] no se pudo buscar el transaccionid de', numero, e);
+    return [] as any[];
+  });
+  const c = lista.find((x: any) => claveComprobante(x?.numeroDocumento) === clave);
+  return Number(c?.transaccionid) || 0;
+}
+
 // El transaccionid de una factura, buscado por su número. La comparación es por clave y no
 // literal: "A-00002-00000878" y "A 2-878" son el mismo comprobante (ver comprobantes.ts).
 export async function idDeFacturaParaAsociar(clienteId: number, numeroFactura: string): Promise<number | null> {
@@ -901,7 +927,13 @@ export async function emitirNotaCredito(args: {
   // Ahora se relee la nota recién emitida y se mira si alguna clave la ata a otro
   // comprobante. Si la lectura falla, no se afirma nada: se informa lo que se sabe.
   let verificado: boolean | null = null;
-  const idNC = Number(res.data?.transaccionid) || 0;
+  // Si Xubio no lo devolvió, se busca por número: la nota ya existe allá y sin este dato
+  // la app no puede pedirle el CAE ni mandársela al cliente. Ver transaccionidPorNumero.
+  let idNC = Number(res.data?.transaccionid) || 0;
+  if (!idNC && res.data?.numeroDocumento) {
+    idNC = await transaccionidPorNumero(String(res.data.numeroDocumento));
+    if (idNC) console.error(`[xubio] NC ${res.data.numeroDocumento}: Xubio no devolvió transaccionid, se encontró por número (${idNC}).`);
+  }
   if (facturaId && idNC > 0) {
     const bean = await leerComprobante(idNC).catch(() => null);
     if (bean) {
@@ -919,7 +951,7 @@ export async function emitirNotaCredito(args: {
     ok: true,
     numeroDocumento: res.data?.numeroDocumento,
     cae: res.data?.cae || res.data?.CAE,
-    transaccionid: res.data?.transaccionid,
+    transaccionid: idNC || undefined,
     // Lo que la nota acredita DE VERDAD, con IVA. Los ítems se mandan al precio neto y el
     // IVA lo agrega Xubio, así que la suma de cantidad × precio que calculó la app es un
     // 10,5% menor en los clientes A. Esa suma era la que se guardaba, y después se restaba
