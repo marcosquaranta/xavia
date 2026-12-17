@@ -575,6 +575,15 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
             Están <strong>todos los clientes</strong>, incluidos los dados de baja que todavía deben: esa deuda existe
             igual y no se reclama sola.
           </p>
+          {/* De dónde sale esta cuenta. No es un detalle: el 16-dic-2026 dos facturas de Mamina
+              nunca se anotaron en la planilla y el saldo del cliente estuvo bien igual, porque
+              se arma con Xubio. Si alguien supone que sale de las ventas de la app, va a
+              desconfiar del número correcto. El botón de cada cliente compara los dos lados. */}
+          <p className="card-sub" style={{ marginTop: '4px' }}>
+            <strong>La cuenta se arma con los comprobantes de Xubio</strong>, no con las ventas cargadas en la app:
+            ahí es donde las facturas existen de verdad, frente a ARCA y frente al cliente. Abriendo un cliente podés
+            comparar las dos cosas y ver si quedó algo entregado sin facturar.
+          </p>
           <div style={{ marginTop: '10px' }}>
             <ResumenImpagas
               clientes={clientes

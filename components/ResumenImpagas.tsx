@@ -1,6 +1,7 @@
 'use client';
 import ReclamoManual from './ReclamoManual';
 import MayorCliente from './MayorCliente';
+import SaldoSegunApp from './SaldoSegunApp';
 import { useMemo, useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import type { FacturaCliente } from '@/lib/facturasCliente';
@@ -510,6 +511,13 @@ export default function ResumenImpagas({
                   página es exactamente lo que la hacía lenta, y esto se mira de a
                   un cliente por vez. */}
               <MayorCliente idControl={f.id_control} nombre={f.nombre} deuda={f.total} />
+
+              {/* ── Lo entregado contra lo facturado ────────────────────────────────
+                  El mayor explica cómo se llegó al saldo con los comprobantes de Xubio.
+                  Esto contesta la pregunta de al lado, que Xubio no puede contestar:
+                  si todo lo que salió de la planta llegó a facturarse. Ver
+                  lib/saldoSegunApp.ts. */}
+              <SaldoSegunApp idControl={f.id_control} nombre={f.nombre} />
             </div>
           </div>
         );
