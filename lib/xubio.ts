@@ -1,5 +1,6 @@
 import { PRODUCTO_XUBIO } from './articulos';
 import { claveComprobante } from './comprobantes';
+import { reservarNC, cerrarNC } from './ncDuplicada';
 // Cliente de la API de Xubio (https://xubio.com/API/1.1/)
 // OAuth2 client-credentials. Token válido 1h, cacheado a nivel de módulo.
 
@@ -829,7 +830,18 @@ export async function emitirNotaCredito(args: {
   clienteId: number; esA: boolean; fecha: string; items: FacturaItem[]; facturaOriginal: string;
   // El transaccionid de la factura original. Si no viene, se busca por número.
   facturaId?: number;
-}): Promise<{ ok: boolean; numeroDocumento?: string; cae?: string; transaccionid?: number; error?: string; sinAsociar?: boolean; importeTotal?: number }> {
+  usuario?: string;
+}): Promise<{ ok: boolean; numeroDocumento?: string; cae?: string; transaccionid?: number; error?: string; sinAsociar?: boolean; importeTotal?: number; duplicada?: boolean }> {
+  // ── La traba contra la nota repetida ──────────────────────────────────────────────
+  //
+  // Va acá adentro y no en cada pantalla porque los tres caminos que emiten una NC —por
+  // cantidades, por importe y por precio— pasan todos por esta función. Puesta en las
+  // pantallas habría que acordarse de ponerla tres veces, y la cuarta pantalla que se
+  // escriba el año que viene no la tendría. Ver lib/ncDuplicada.ts.
+  const reserva = await reservarNC(String(args.facturaOriginal || ''), String(args.usuario || ''));
+  if (!reserva.ok) return { ok: false, error: reserva.error, duplicada: true };
+  const token = reserva.token;
+
   const facturaId = args.facturaId && args.facturaId > 0
     ? args.facturaId
     : await idDeFacturaParaAsociar(args.clienteId, args.facturaOriginal);
@@ -873,8 +885,13 @@ export async function emitirNotaCredito(args: {
   const res = await xubioPost<any>('facturar', body);
   if (!res.ok) {
     const err = res.data?.description || res.data?.error || res.crudo?.slice(0, 300) || `HTTP ${res.status}`;
+    // Un rechazo de Xubio SÍ se cierra como error: ahí no salió nada y el reintento es
+    // legítimo y hasta deseable. Lo que no se puede cerrar es el corte por tiempo, que no
+    // pasa por acá — y esa marca abierta es justamente la que frena el segundo intento.
+    await cerrarNC(token, 'error', '', String(err));
     return { ok: false, error: String(err) };
   }
+  await cerrarNC(token, 'ok', String(res.data?.numeroDocumento || ''));
   // ── ¿Quedó vinculada de verdad? ─────────────────────────────────────
   //
   // Hasta ahora `sinAsociar` decía si habíamos ENCONTRADO la factura, no si Xubio guardó el

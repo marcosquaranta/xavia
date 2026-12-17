@@ -106,6 +106,7 @@ export async function completarComprobante(args: {
       const m = await enviarComprobantePorMail({
         transaccionid: args.transaccionid,
         destinatarios: [...destino.emails, ...copias],
+        ...textoMailComprobante(numero, etiqueta),
       });
       // Lo que se anota es a quien llego DE VERDAD, no a quien se intento: con dos
       // direcciones puede llegar a una y a la otra no, y la red de seguridad se guia por
@@ -121,4 +122,36 @@ export async function completarComprobante(args: {
 
   for (const p of problemas) console.error(`[completarComprobante] ${etiqueta} ${p}`);
   return { cae, mailEnviado, problemas };
+}
+
+// ── Con qué asunto y qué texto sale el mail al cliente ────────────────────────────────
+//
+// Marcos, 17-dic-2026: "mirá cómo llega... sin asunto ni comentario". Tenía razón: el mail
+// de Xubio llegaba con "(sin asunto)" y el cuerpo con la palabra `null`. No era un bug de
+// Xubio — su endpoint acepta `asunto` y `cuerpo` y nosotros no le mandábamos ninguno de los
+// dos, así que imprimía el vacío tal cual.
+//
+// Es lo primero que ve el cliente de nosotros cada vez que le facturamos, y entre un mail
+// sin asunto y uno con el número del comprobante hay toda la diferencia de poder
+// encontrarlo tres meses después.
+//
+// El PDF sigue siendo el de Xubio. Acá solo se escribe el sobre.
+export function textoMailComprobante(numero: string, etiqueta: string): { asunto: string; cuerpo: string } {
+  const esNC = etiqueta.includes('cr'); // 'nota de credito' / 'nota de crédito'
+  const que = esNC ? 'Nota de crédito' : 'Factura';
+  return {
+    asunto: `Xavia — ${que} ${numero}`,
+    cuerpo: [
+      'Hola,',
+      '',
+      esNC
+        ? `Te adjuntamos la nota de crédito ${numero}.`
+        : `Te adjuntamos la factura ${numero}.`,
+      '',
+      'Por cualquier consulta podés responder a administracion@xavia.com.ar.',
+      '',
+      'Saludos,',
+      'Xavia',
+    ].join('\n'),
+  };
 }

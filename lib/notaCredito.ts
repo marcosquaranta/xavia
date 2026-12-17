@@ -195,7 +195,7 @@ export async function emitirNCDeFactura(args: {
   if (!clienteId) return { ok: false, error: `No se encontró "${cli.nombre_xubio}" en los clientes de Xubio.` };
 
   const hoy = fechaArgentinaHoy();
-  const r = await emitirNotaCredito({ clienteId, esA, fecha: hoy, items, facturaOriginal: numeroFactura });
+  const r = await emitirNotaCredito({ clienteId, esA, fecha: hoy, items, facturaOriginal: numeroFactura, usuario: args.usuario });
   if (!r.ok) return { ok: false, error: r.error || 'Xubio rechazó la nota de crédito.' };
 
   // ── La nota de crédito tampoco está terminada hasta que llegó al cliente ──────────
@@ -380,7 +380,7 @@ export async function emitirNCPorCorreccion(args: {
   if (!clienteId) return { ok: false, error: `No se encontró "${cli.nombre_xubio}" en los clientes de Xubio.` };
 
   const hoy = fechaArgentinaHoy();
-  const r = await emitirNotaCredito({ clienteId, esA, fecha: hoy, items, facturaOriginal: numeroFactura });
+  const r = await emitirNotaCredito({ clienteId, esA, fecha: hoy, items, facturaOriginal: numeroFactura, usuario: args.usuario });
   if (!r.ok) return { ok: false, error: r.error || 'Xubio rechazó la nota de crédito.' };
 
   // ── La nota de crédito tampoco está terminada hasta que llegó al cliente ──────────

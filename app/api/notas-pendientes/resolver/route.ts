@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { textoMailComprobante } from '@/lib/completarComprobante';
 import { getCurrentUser } from '@/lib/auth';
 import { batchUpdateRows, filaDe, readSheet, updateRow } from '@/lib/sheets';
 import { leerPendientes, marcarResuelta, type NotaPendiente } from '@/lib/notasPendientes';
@@ -125,7 +126,10 @@ async function ejecutar(nota: NotaPendiente, usuario: string): Promise<{ ok: boo
   const destinos = String(nota.mails || '').split(/[,;]/).map((x) => x.trim()).filter((x) => x.includes('@'));
   let aviso = '';
   if (destinos.length) {
-    const mail: any = await enviarComprobantePorMail({ transaccionid, destinatarios: destinos })
+    const mail: any = await enviarComprobantePorMail({
+      transaccionid, destinatarios: destinos,
+      ...textoMailComprobante(String(nota.numero_nc || ''), 'nota de credito'),
+    })
       .catch((e: any) => ({ ok: false, error: e?.message || 'error' }));
     if (!mail.ok) aviso = ` El CAE salió (${cae.cae}) pero el mail falló: ${mail.error}. Se puede reenviar desde Xubio.`;
     else {

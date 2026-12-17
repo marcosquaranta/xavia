@@ -7,6 +7,7 @@ import { mailDelCliente, mailParaNotaCredito } from '@/lib/remitos';
 import { registrarEmitidas } from '@/lib/caePendientes';
 import { direccionesDeMail } from '@/lib/recordatoriosCobro';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
+import { textoMailComprobante } from '@/lib/completarComprobante';
 import { destinatariosDe } from '@/lib/avisosConfig';
 import { HOJA_CAE, type FacturaEmitida } from '@/lib/caePendientes';
 import { leerNotas, HOJA_NOTAS, HEADERS_NOTAS, ORIGEN_NC } from '@/lib/notaCredito';
@@ -274,6 +275,10 @@ export async function GET(req: NextRequest) {
           // Sin copias cuando es la prueba a una dirección nuestra: ahí no hay cliente que
           // copiar, y mandarla dos veces al mismo lado solo confunde.
           destinatarios: mailA ? destinos : [...destinos, ...(p.copias || [])],
+          // El mismo sobre que cuando sale en el momento: el cliente no tiene por qué
+          // recibir un mail distinto según por qué camino se le mandó el comprobante.
+          // Siempre factura: las NC salen por arriba con `continue` y nunca llegan acá.
+          ...textoMailComprobante(String(p.numero || ''), 'factura'),
         });
         if (!mail.ok) errores.push(`${p.numero} (${p.cliente}): CAE OK pero el mail falló — ${mail.error}`);
         // Llegó a unas y a otras no: no es un fracaso, pero hay que saber a cuál falta.
