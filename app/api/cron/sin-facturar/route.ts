@@ -73,8 +73,13 @@ export async function GET(req: NextRequest) {
     // Los que ese día no tuvieron ninguna factura son los que de verdad faltan facturar. Los
     // otros casi siempre son una carga repetida, y van aparte para que no inflen el número
     // que decide si esto es urgente o no.
-    const faltan = lista.filter((p) => !p.huboFacturaEseDia);
-    const repetidas = lista.filter((p) => p.huboFacturaEseDia);
+    // Y aparte de todo eso, las que se mandaron y volvieron sin comprobante. Van primero y
+    // en rojo porque son otra cosa: no es que nadie las facturó, es que alguien las facturó
+    // y Xubio no las emitió. Quien las ve no tiene que ir a buscar quién se olvidó —tiene
+    // que ir a reintentar la emisión.
+    const fallaron = lista.filter((p) => p.mandadaYFallo);
+    const faltan = lista.filter((p) => !p.mandadaYFallo && !p.huboFacturaEseDia);
+    const repetidas = lista.filter((p) => !p.mandadaYFallo && p.huboFacturaEseDia);
 
     const filasDe = (arr: typeof lista, color: string) => arr.map((p) => `<tr>
       <td style="padding:7px 10px;border-bottom:1px solid #f0f0f0"><strong>${p.cliente}</strong></td>
@@ -96,12 +101,17 @@ export async function GET(req: NextRequest) {
 
     const html = `
       <div style="font-family:system-ui,Arial,sans-serif;color:#111;max-width:640px">
-        <h2 style="margin:0 0 4px;color:${faltan.length ? '#b45309' : '#6b7280'}">
+        <h2 style="margin:0 0 4px;color:${fallaron.length ? '#b91c1c' : faltan.length ? '#b45309' : '#6b7280'}">
           ${lista.length} ${lista.length === 1 ? 'venta cargada' : 'ventas cargadas'} sin facturar
         </h2>
         <p style="margin:0 0 14px;color:#6b7280;font-size:13px">
-          Están cargadas en Ventas y nunca se mandaron a Xubio. No hay factura, así que no hay nada para cobrar.
+          Están cargadas en Ventas y no tienen comprobante. No hay factura, así que no hay nada para cobrar.
         </p>
+        ${bloque(
+          `${fallaron.length} ${fallaron.length === 1 ? 'se mandó a facturar y Xubio no la emitió' : 'se mandaron a facturar y Xubio no las emitió'}`,
+          'Quedaron en PENDIENTE: alguien ya apretó facturar y la emisión falló o se cortó. Hay que reintentarlas desde Facturación — pero antes mirar en Xubio si el comprobante salió igual, para no emitirlo dos veces.',
+          fallaron, '#b91c1c',
+        )}
         ${bloque(
           `${faltan.length} ${faltan.length === 1 ? 'falta facturar' : 'faltan facturar'}`,
           'Ese día no salió ninguna factura a ese cliente. Son las que hay que facturar.',
@@ -130,9 +140,13 @@ export async function GET(req: NextRequest) {
       body: JSON.stringify({
         from: 'Xavia App <ventas@xavia.com.ar>',
         to: destinatarios,
-        subject: faltan.length
-          ? `${faltan.length} ${faltan.length === 1 ? 'venta sin facturar' : 'ventas sin facturar'} — ${faltan.slice(0, 3).map((p) => p.cliente).join(', ')}${faltan.length > 3 ? '…' : ''}`
-          : `${repetidas.length} ${repetidas.length === 1 ? 'carga' : 'cargas'} sin facturar que parecen repetidas`,
+        // El asunto lo encabeza lo más grave que haya: una emisión fallada primero, porque
+        // ésa ya tuvo a alguien apretando el botón y aun así no hay factura.
+        subject: fallaron.length
+          ? `${fallaron.length} ${fallaron.length === 1 ? 'venta quedó' : 'ventas quedaron'} en PENDIENTE — Xubio no ${fallaron.length === 1 ? 'la' : 'las'} emitió (${fallaron.slice(0, 3).map((p) => p.cliente).join(', ')}${fallaron.length > 3 ? '…' : ''})`
+          : faltan.length
+            ? `${faltan.length} ${faltan.length === 1 ? 'venta sin facturar' : 'ventas sin facturar'} — ${faltan.slice(0, 3).map((p) => p.cliente).join(', ')}${faltan.length > 3 ? '…' : ''}`
+            : `${repetidas.length} ${repetidas.length === 1 ? 'carga' : 'cargas'} sin facturar que parecen repetidas`,
         html,
       }),
     });

@@ -61,6 +61,7 @@ export function paraElMail(
 }
 
 export interface PendienteSinFacturar {
+  mandadaYFallo?: boolean;
   fecha: string;
   id_control: string;
   cliente: string;
@@ -93,22 +94,45 @@ export function ventasSinFacturar(
   const nombres = new Map(clientes.map((c) => [String(c.id_control), String(c.nombre_display || c.nombre_xubio || c.id_control)]));
   const conCantidad = (v: any) => tieneCantidad(v) || clavesExtra.some((k) => (Number(v?.[k]) || 0) > 0);
 
+  // ── PENDIENTE no es una factura ────────────────────────────────────────────────────
+  //
+  // `exportado` vacío = nadie la mandó. `exportado = 'PENDIENTE'` = se mandó y Xubio no la
+  // emitió. Un comprobante de verdad es cualquier otra cosa.
+  //
+  // Esto estaba mal acá, y solo acá: todo el resto de la app distingue PENDIENTE (ver
+  // entregas.ts, duplicadosVenta.ts, controlFacturacion.ts). Este archivo es el que arma el
+  // mail diario, y tomaba cualquier `exportado` no vacío como facturado. O sea que el único
+  // caso en que algo FALLÓ de verdad —se mandó y no salió— era justo el único que nunca
+  // generaba aviso. El caso que lo destapó: Mamina del 16-dic-2026, en PENDIENTE desde que
+  // se cargó, visible en la pantalla y en ningún mail.
+  //
+  // Y arrastraba una segunda consecuencia: una fila en PENDIENTE marcaba a su cliente como
+  // "ya tuvo factura ese día", así que otra carga del mismo cliente ese día se escondía
+  // como repetida cuando no lo era.
+  const esPendiente = (v: any) => String(v?.exportado || '').trim().toUpperCase() === 'PENDIENTE';
+  const tieneComprobante = (v: any) => !!String(v?.exportado || '').trim() && !esPendiente(v);
+
   // Qué clientes SÍ tuvieron factura cada día: es lo que distingue "falta facturar" de
   // "esta fila está cargada dos veces".
   const facturadoEseDia = new Set<string>();
   for (const v of ventas) {
-    if (!String(v.exportado || '').trim()) continue;
+    if (!tieneComprobante(v)) continue;
     facturadoEseDia.add(`${soloDia(v.fecha)}__${v.id_control}`);
   }
 
   const porClienteFecha = new Map<string, PendienteSinFacturar>();
   for (const v of ventas) {
-    if (String(v.exportado || '').trim()) continue;
+    if (tieneComprobante(v)) continue;
     if (!conCantidad(v)) continue;
     const fecha = soloDia(v.fecha);
     if (!fecha || fecha > hoyStr) continue;
     const dias = diasEntreISO(fecha, hoyStr);
-    if (dias < diasMinimo || dias > diasMaximo) continue;
+    // Los dos días de gracia son para la venta que nadie mandó todavía: una venta cargada
+    // hoy no tiene por qué estar facturada hoy. Pero una que YA se mandó y volvió sin
+    // comprobante no está esperando a nadie — está rota desde el primer día, y esperar dos
+    // es perder la mañana en que todavía se arregla sin que el cliente se entere.
+    const piso = esPendiente(v) ? Math.min(1, diasMinimo) : diasMinimo;
+    if (dias < piso || dias > diasMaximo) continue;
     const key = `${fecha}__${v.id_control}`;
     if (porClienteFecha.has(key)) continue;
     porClienteFecha.set(key, {
@@ -117,6 +141,10 @@ export function ventasSinFacturar(
       cliente: nombres.get(String(v.id_control)) || String(v.id_control),
       dias,
       huboFacturaEseDia: facturadoEseDia.has(key),
+      // Se mandó a facturar y volvió sin comprobante. No es lo mismo que una venta que
+      // nadie tocó: acá alguien ya hizo su parte y el que falló fue Xubio, así que el aviso
+      // tiene que decirlo con otras palabras o se busca al culpable equivocado.
+      mandadaYFallo: esPendiente(v),
     });
   }
 
