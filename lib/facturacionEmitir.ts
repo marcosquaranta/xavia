@@ -607,6 +607,28 @@ export async function emitirPendientes(
         });
       }
 
+      // ── Marcar las ventas AHORA, no al final ─────────────────────────────────────
+      //
+      // Esto estaba abajo de todo, después del CAE, del mail al cliente y del remito. Entre
+      // "Xubio devolvió el número" y "la venta queda marcada" había cuatro llamadas de red
+      // lentas, y si el pedido se moría en ese tramo —que es lo que pasa cuando Xubio va
+      // lento— la factura quedaba emitida y las ventas seguían en PENDIENTE. El próximo
+      // click las volvía a facturar: OTRO comprobante, por lo mismo.
+      //
+      // Pasó el 16-dic-2026 con Mamina: un mismo día repartido entre A-00002-00001091 y
+      // A-00002-00001093, y cuatro sucursales que quedaron sin facturar. El comentario de
+      // acá abajo ya lo decía —"abortar acá dejaría el comprobante en Xubio y la venta sin
+      // marcar"— pero lo pensaba como una decisión nuestra, y en realidad lo decide el
+      // reloj de la plataforma.
+      //
+      // Ahora la marca se escribe apenas existe el número, que es el instante en que el
+      // comprobante es un hecho. Lo que viene después —CAE, mail, remito— ya tiene su red
+      // de seguridad en el cron de la noche; la doble facturación no tenía ninguna.
+      await batchUpdateRows('Ventas', 'id_venta', lineas.map(l => ({
+        keyValue: l.id_venta, fila: filaDe(l),
+        updates: { exportado: res.numeroDocumento || 'FACTURADO' },
+      })));
+
       // ── Una factura no está terminada hasta que tiene CAE y llegó al cliente ──────
       //
       // Esto estaba partido en dos: la app creaba el comprobante y un cron de la mañana
@@ -666,10 +688,6 @@ export async function emitirPendientes(
         problemas: completado.problemas, omitido: completado.omitido,
       } as any);
       paraRegistrar.push({ cliente: nombre, numero: res.numeroDocumento, cae: caeFinal, fechaVenta, mailEnviado });
-      await batchUpdateRows('Ventas', 'id_venta', lineas.map(l => ({
-        keyValue: l.id_venta, fila: filaDe(l),
-        updates: { exportado: res.numeroDocumento || 'FACTURADO' },
-      })));
     } else {
       console.error(`[facturacionEmitir] Xubio rechazó la factura de ${nombre}:`, res.error);
       errores.push({ ...datos, clave, total: totalFactura, error: res.error || 'Error desconocido' });
