@@ -15,7 +15,7 @@ export default function FacturacionManager({ facturas }: { facturas: FacturaPend
   const router = useRouter();
   const [confirm, setConfirm] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [result, setResult] = useState<{ emitidas: any[]; errores: any[] } | null>(null);
+  const [result, setResult] = useState<{ emitidas: any[]; errores: any[]; yaEstaban?: string[]; mensaje?: string } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [open, setOpen] = useState<Record<string, boolean>>({});
   const [excluidas, setExcluidas] = useState<Set<string>>(new Set());
@@ -157,7 +157,7 @@ export default function FacturacionManager({ facturas }: { facturas: FacturaPend
     setEmitiendoUna(clave(f));
     try {
       const j = await emitirPares([{ id_control: f.id_control, fecha: f.fecha }]);
-      setResult({ emitidas: j.emitidas || [], errores: j.errores || [] });
+      setResult({ emitidas: j.emitidas || [], errores: j.errores || [], yaEstaban: j.yaEstaban, mensaje: j.mensaje });
       router.refresh();
     } catch (e: any) { setErr(e.message); }
     finally { setEmitiendoUna(null); }
@@ -183,7 +183,7 @@ export default function FacturacionManager({ facturas }: { facturas: FacturaPend
     setForzando(e.clave);
     try {
       const j = await emitirPares([{ id_control: idControl, fecha }], [String(e.clave)]);
-      setResult({ emitidas: j.emitidas || [], errores: j.errores || [] });
+      setResult({ emitidas: j.emitidas || [], errores: j.errores || [], yaEstaban: j.yaEstaban, mensaje: j.mensaje });
       router.refresh();
     } catch (err: any) { setErr(err.message); }
     finally { setForzando(null); }
@@ -193,11 +193,29 @@ export default function FacturacionManager({ facturas }: { facturas: FacturaPend
     setLoading(true); setErr(null); setResult(null);
     try {
       const j = await emitirPares(incluidas.map(f => ({ id_control: f.id_control, fecha: f.fecha })));
-      setResult({ emitidas: j.emitidas || [], errores: j.errores || [] });
+      setResult({ emitidas: j.emitidas || [], errores: j.errores || [], yaEstaban: j.yaEstaban, mensaje: j.mensaje });
       setConfirm(false);
       router.refresh();
     } catch (e: any) { setErr(e.message); }
     finally { setLoading(false); }
+  }
+
+  // ── Ya estaban facturadas ────────────────────────────────────────────────────────
+  //
+  // No es un error ni una emisión: es la confirmación de una emisión anterior que no llegó
+  // a la pantalla. Se muestra sola, en verde, sin la tabla de comprobantes emitidos —que
+  // estaría vacía— y sin el rojo de un fallo, que es lo que empuja a reintentar.
+  if (result && result.yaEstaban?.length && !result.emitidas.length && !result.errores.length) {
+    return (
+      <div style={{ padding: '18px 0' }}>
+        <div className="alert-box" style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', color: '#166534' }}>
+          <strong>Ya estaba facturado.</strong>
+          <div style={{ marginTop: '6px', fontSize: '13px' }}>{result.mensaje}</div>
+        </div>
+        <button className="btn secondary" style={{ marginTop: '12px' }}
+          onClick={() => { setResult(null); router.refresh(); }}>Volver</button>
+      </div>
+    );
   }
 
   if (result) {
