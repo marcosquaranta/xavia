@@ -374,8 +374,18 @@ const BASE_APP = 'https://xavia-self.vercel.app';
 const UMBRAL_CLIENTE_PCT = 30;      // % de cambio de un cliente semana vs. semana
 const UMBRAL_CLIENTE_UNIDADES = 150; // ...y además tiene que mover volumen, para que un
                                      // cliente chico que pasó de 2 a 5 no ocupe el lugar
-const UMBRAL_PESO_PCT = 8;          // % de cambio del peso promedio por paquete
-const UMBRAL_CICLO_PCT = 10;        // % de cambio del ciclo F2
+// ── Peso y ciclo: 15% ─────────────────────────────────────────────────────────────
+//
+// Estaban en 8% y 10%, y aparecían casi todas las semanas. Marcos, 18-dic-2026: "no
+// alertes sobre cambios en pesos o en ciclos de menos del 15%".
+//
+// Es un pedido sobre el ruido, no sobre el dato: el peso promedio de una semana lo mueven
+// cuántos lotes se pesaron y cuáles, y el ciclo F2 lo mueve un lote que se cosechó dos días
+// tarde. Debajo de 15% casi nunca es una señal, y una alerta que aparece siempre deja de
+// leerse — con ella, las que sí importan. Los dos números siguen enteros en la tabla de
+// "Ciclos y peso de esta semana": lo que cambia es cuándo se sube a los destacados.
+const UMBRAL_PESO_PCT = 15;         // % de cambio del peso promedio por paquete
+const UMBRAL_CICLO_PCT = 15;        // % de cambio del ciclo F2
 const UMBRAL_DESCARTE_PCT = 10;     // % de descarte sobre lo que pasó por la fase
 const UMBRAL_VENTA_PCT = 20;        // % de cambio de la venta total de la semana
 // Por producto el umbral es más alto que el del total: un producto solo se mueve mucho más
@@ -742,8 +752,10 @@ export interface ReporteSemanalData {
   descarteSemana: DescarteFaseReporte[];
   descarteSemanaAnterior: DescarteFaseReporte[];
   descarteMes: DescarteFaseReporte[];
-  kmSemana: number;
-  kmSemanaAnterior: number;
+  // Del 1 del mes a hoy. Es la ventana que pidió Marcos para el resumen de pérdida
+  // (18-dic-2026): la semana sola no dice si viene así, y el mes pasado solo no dice cómo
+  // viene este. Las tres juntas sí.
+  descarteMesActual: DescarteFaseReporte[];
   protocoloPendientes: InstanciaTarea[];
   protocoloHoy: InstanciaTarea[];
   // Indicadores de gestión del MES (no de la semana): germinación, supervivencia,
@@ -828,12 +840,24 @@ export async function obtenerDatosReporteSemanal(): Promise<ReporteSemanalData> 
     desde: new Date(hoy.getFullYear(), hoy.getMonth() - 1, 1),
     hasta: new Date(hoy.getFullYear(), hoy.getMonth(), 0, 23, 59, 59),
   });
+  // El mes en curso, del 1 a hoy. No reemplaza al de arriba: el mes pasado es la base
+  // estable y este es el que se está formando.
+  const descarteMesActual = descartePorFaseUltimasSemanas(lotes, movimientos, registrosCamara, 1, {
+    desde: new Date(hoy.getFullYear(), hoy.getMonth(), 1),
+    hasta: diaDe(hastaHoy, true),
+  });
 
-  // ── Kilómetros de la semana ──
-  // La lectura del odómetro se pide los jueves, un día antes de este reporte, justamente
-  // para que el número de la semana esté cargado cuando el reporte se arma.
-  const kmSemana = kmEnRango(registrosKm, VEHICULO_PARTNER, desdeSemana, hastaHoy);
-  const kmSemanaAnterior = kmEnRango(registrosKm, VEHICULO_PARTNER, desdeAnt, hastaAnt);
+  // ── La camioneta se fue al reporte mensual ───────────────────────────────────────
+  //
+  // Marcos, 18-dic-2026: "lo de la camioneta hagamoslo mensualmente mejor, pasalo al
+  // reporte mensual, y pone indicadores de este mes y del anterior".
+  //
+  // Tiene razón y el motivo está en el número: las unidades por km de una semana dependen
+  // de qué clientes tocaron esa semana, no de cómo se está repartiendo. Una semana con La
+  // Gallega y otra sin ella dan números que no se pueden comparar, y el reporte los ponía
+  // uno al lado del otro con una flecha. Al mes eso se promedia solo.
+  //
+  // Vive ahora en /estadisticas/mensual, con este mes contra el anterior.
 
   // ── Ventas del mes en curso: acumulado a hoy, proyección a fin de mes y total real del mes pasado ──
   const ventasMesActual = resumenMesActual(ventas, precios, clientes, hoy, undefined, lotes, extrasVenta.map((a) => a.key));
@@ -1186,8 +1210,7 @@ export async function obtenerDatosReporteSemanal(): Promise<ReporteSemanalData> 
     cicloSemana, cicloSemanaAnterior, cicloMesAnterior,
     pesoSemana, pesoMesAnterior,
     ocupacion, diasOcupacion, mesadasBajas, mesadasVacias, plantasPerdidasSubocupacion, ventasSemanas, alertasVenta,
-    descarteSemana, descarteSemanaAnterior, descarteMes,
-    kmSemana, kmSemanaAnterior,
+    descarteSemana, descarteSemanaAnterior, descarteMes, descarteMesActual,
     protocoloPendientes, protocoloHoy, protocoloCumplimiento, indicadoresMes, resumenTarjetas,
     protocoloFueraDeRango: detalleFueraDeRango(registrosProtocolo, desdeSemana, hastaHoy),
     descartePorFase,
@@ -1263,9 +1286,23 @@ function graficoBarrasHtml(
 }
 
 function filaCliente(c: ClienteVariacionSemana): string {
+  // ── Esta columna es un % y nada más ──────────────────────────────────────────────
+  //
+  // Marcos, 18-dic-2026: "la variacion de clientes esta en % en algunos clientes y en
+  // paquetes en otras".
+  //
+  // Pasaba cuando la semana pasada era cero: no hay % contra cero, y la celda caía a
+  // paquetes. Quedaba una columna con "↑ 94%" arriba de "↑ 300 paq", que además decía
+  // paquetes donde el resto de la tabla dice unidades, y repetía la columna Diferencia
+  // que ya tiene ese mismo +300 u al lado.
+  //
+  // Un cliente que no compró la semana pasada no subió un porcentaje: es nuevo esta
+  // semana. Eso se dice con esa palabra, que no se confunde con un número.
   const deltaTxt = c.deltaPct !== null
     ? flechaHtml(c.deltaPct, true)
-    : (c.deltaUnidades !== 0 ? flechaPaqHtml(c.deltaUnidades, true) : '<span style="color:#9ca3af">—</span>');
+    : (c.actual > 0
+      ? '<span style="color:#059669;font-weight:700">nuevo</span>'
+      : '<span style="color:#9ca3af">—</span>');
   // Menos facturas que la semana pasada se marca: es el caso que hay que mirar, porque
   // una entrega que no se cargó se ve igual que una semana floja si solo se miran unidades.
   const menos = c.facturas < c.facturasAnterior;
@@ -1427,6 +1464,65 @@ export function construirHtml(d: ReporteSemanalData): string {
 
   const totalDescarte = d.descartePorFase.reduce((a, f) => a + (Number(f.total) || 0), 0);
 
+  // ── Cuánto se perdió, en una línea ────────────────────────────────────────────────
+  //
+  // Marcos, 18-dic-2026: "pone cuantas plantas perdimos esta semana, en unidades y %, y
+  // comparalo con el acumulado del mes y el mes anterior".
+  //
+  // La tabla de abajo contesta DÓNDE se pierde, etapa por etapa, y eso está bien. Lo que
+  // no contestaba es CUÁNTO: el único total era "6.654 plantas" de las últimas 4 semanas,
+  // al pie y en gris, que no es ni el de la semana ni comparable con nada.
+  //
+  // El % es la suma de los descartes sobre la suma de las bases de las cuatro etapas: de
+  // cada 100 plantas que pasaron por una etapa, cuántas se perdieron ahí. Se calcula así
+  // y no sobre los plantines que entraron porque el descarte de F2→Cosecha de esta semana
+  // viene de lotes sembrados hace un mes: dividirlo por los plantines de ESTA semana da
+  // un número que puede pasar el 100% y no significa nada. Con esta cuenta está siempre
+  // entre 0 y 100 y es la misma que ya usa cada fila de la tabla, agregada.
+  const resumenPerdida = (filas: DescarteFaseReporte[]) => {
+    let plantas = 0, base = 0;
+    for (const f of filas) {
+      for (const fase of FASES_DESCARTE) {
+        plantas += Number((f as any)[fase.k]) || 0;
+        base += Number((f as any)[fase.b]) || 0;
+      }
+    }
+    return { plantas, pct: base > 0 ? Math.round((plantas / base) * 1000) / 10 : null };
+  };
+  const perdSem = resumenPerdida(d.descarteSemana);
+  const perdMes = resumenPerdida(d.descarteMesActual);
+  const perdMesAnt = resumenPerdida(d.descarteMes);
+
+  // La comparación que importa es contra el mes pasado completo, que es la base estable
+  // (mismo criterio que el resto del reporte). Menos descarte es mejor, así que la flecha
+  // va al revés que en ventas.
+  const difPerdida = perdSem.pct !== null && perdMesAnt.pct !== null
+    ? Math.round((perdSem.pct - perdMesAnt.pct) * 10) / 10
+    : null;
+
+  const cuadroPerdida = (titulo: string, v: { plantas: number; pct: number | null }, destacado: boolean, extra = '') =>
+    `<td style="padding:0 8px 0 0;vertical-align:top">
+      <div style="background:${destacado ? '#fff' : '#f9fafb'};border:1px solid ${destacado ? '#d1d5db' : '#e5e7eb'};border-radius:6px;padding:8px 14px">
+        <div style="font-size:10.5px;color:#6b7280;text-transform:uppercase;letter-spacing:.03em">${titulo}</div>
+        <div style="font-size:20px;font-weight:800;color:#111827;white-space:nowrap">
+          ${fmtN(v.plantas)} <span style="font-size:12px;font-weight:600;color:#6b7280">pl</span>
+        </div>
+        <div style="font-size:12.5px;font-weight:700;color:${v.pct !== null && v.pct >= 10 ? '#dc2626' : '#374151'}">
+          ${v.pct === null ? '—' : `${v.pct}%`}${extra}
+        </div>
+      </div>
+    </td>`;
+
+  const perdidaResumenHtml = `
+    <table cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;margin:0 0 12px">
+      <tr>
+        ${cuadroPerdida('Esta semana', perdSem, true, difPerdida === null || difPerdida === 0 ? '' :
+          ` <span style="font-weight:700;color:${difPerdida < 0 ? '#059669' : '#dc2626'}">${difPerdida < 0 ? '↓' : '↑'} ${Math.abs(difPerdida)} pts</span>`)}
+        ${cuadroPerdida('Mes en curso', perdMes, false)}
+        ${cuadroPerdida('Mes anterior', perdMesAnt, false)}
+      </tr>
+    </table>`;
+
   const descarteFaseFilas = lineasDescarte.length === 0
     ? `<tr><td colspan="4" style="padding:10px;color:#9ca3af">Sin descarte cargado en las últimas 4 semanas.</td></tr>`
     : lineasDescarte.map((x) => {
@@ -1462,104 +1558,58 @@ export function construirHtml(d: ReporteSemanalData): string {
   // `indicadoresMes` sigue calculándose porque lo usan el reporte mensual y la versión de
   // texto para Telegram. Lo que se fue es el bloque del mail semanal.
 
-  // ── Protocolo de aplicaciones ──
-  // Primero lo accionable (lo que quedó sin registrar y lo que sigue pendiente hoy) y
-  // después el cumplimiento acumulado, que es el que dice si esto se sostiene o no.
-  // Lo que falta en las 4 semanas de la tabla, que es una ventana distinta a la de
-  // arriba (7 días). Sin esto, el reporte decía "todo registrado" al lado de una tabla
-  // que mostraba tareas sin registrar.
+  // ── Protocolo de aplicaciones, en cuadrados ──────────────────────────────────────
+  //
+  // Marcos, 18-dic-2026: "a la parte de protocolos y aplicaciones ponela en cuadrados como
+  // los de ocupacion o en algun formato mas limpio y menos texto".
+  //
+  // Eran tres párrafos y dos listas con viñetas para decir, casi siempre, que estaba todo
+  // bien. Ahora son cuatro números: los tres que tienen que estar en cero y el de las
+  // cuatro semanas. Verde es cero; si algo no está en cero, el número se ve de lejos y
+  // recién ahí aparece el detalle de qué fue.
+  //
+  // El cumplimiento tarea por tarea sigue en la pantalla de Protocolo, que es donde se
+  // mira cuando se quiere mirar eso (Marcos lo sacó de acá el 5-dic-2026).
   const pendientes4Sem = d.protocoloCumplimiento.reduce((a, c) => a + c.pendientes, 0);
-  const protoPendHtml = d.protocoloPendientes.length === 0 && d.protocoloHoy.length === 0
-    ? `<p style="margin:0 0 10px;font-size:13px;color:#059669">✓ Todas las tareas de ESTA SEMANA quedaron registradas.${
-        pendientes4Sem > 0
-          ? ` <span style="color:#b45309">Hacia atrás no: en las últimas 4 semanas quedaron ${pendientes4Sem} sin registrar (ver la tabla).</span>`
-          : ''}</p>`
-    : `<ul style="margin:0 0 10px;padding-left:18px;font-size:13px;color:#111">
-        ${d.protocoloPendientes.map((p) => `<li style="margin-bottom:3px;color:#dc2626">
-          <strong>${p.tarea.nombre}</strong> — sin registrar del ${fmtDiaCorto(p.fecha)}
-        </li>`).join('')}
-        ${d.protocoloHoy.map((p) => `<li style="margin-bottom:3px;color:#92400e">
-          <strong>${p.tarea.nombre}</strong> — ${p.estado === 'sin_decidir' ? 'falta que Marcelo defina qué se aplica' : 'pendiente de hoy'}
-        </li>`).join('')}
-      </ul>`;
-  // El detalle de lo que se fue de rango, con el valor y el límite. Va debajo de la tabla:
-  // la tabla dice cuántos, esto dice cuáles y cuánto.
-  const fueraDeRangoHtml = d.protocoloFueraDeRango.length === 0 ? '' : `
-    <p style="margin:10px 0 4px;font-size:12px;font-weight:600;color:#b45309">Mediciones fuera de rango esta semana</p>
-    <ul style="margin:0;padding-left:18px;font-size:12.5px;color:#374151;line-height:1.6">
-      ${d.protocoloFueraDeRango.map((f) => `<li>
-        <strong>${fmtDiaCorto(f.fecha)} · ${f.tarea}</strong>${f.responsable ? ` <span style="color:#9ca3af">(${f.responsable})</span>` : ''}:
-        ${f.motivos.join(' · ')}
-      </li>`).join('')}
-    </ul>`;
 
-  const kmHtml = (() => {
-    const unidades = d.ventasSemana.rucula.unidades + d.ventasSemana.lechuga.unidades + d.ventasSemana.albahaca.unidades;
-    const unidadesAnt = d.ventasSemanaAnterior.rucula.unidades + d.ventasSemanaAnterior.lechuga.unidades + d.ventasSemanaAnterior.albahaca.unidades;
-    if (!(d.kmSemana > 0)) {
-      return `<p style="margin:12px 0 4px;font-size:13px;font-weight:600;color:#111">Camioneta</p>
-        <p style="margin:0;font-size:12px;color:#9ca3af">Sin lectura del odómetro esta semana. Se pide los jueves desde el Panel; sin ese número no se puede saber cuánto se recorrió.</p>`;
-    }
-    const porKm = Math.round((unidades / d.kmSemana) * 10) / 10;
-    const porKmAnt = d.kmSemanaAnterior > 0 && unidadesAnt > 0
-      ? Math.round((unidadesAnt / d.kmSemanaAnterior) * 10) / 10
-      : null;
-    const delta = porKmAnt !== null && porKmAnt > 0 ? Math.round(((porKm - porKmAnt) / porKmAnt) * 100) : null;
-    // Más unidades por km es mejor: se repartió más con el mismo recorrido.
-    const color = delta === null ? '#6b7280' : delta >= 0 ? '#059669' : '#b45309';
-    return `<p style="margin:12px 0 4px;font-size:13px;font-weight:600;color:#111">Camioneta</p>
-      <table style="border-collapse:collapse;width:100%;font-size:12.5px">
-        <tr>
-          <td style="padding:4px 8px">Kilómetros recorridos</td>
-          <td style="padding:4px 8px;text-align:right;font-weight:700">${fmtN(d.kmSemana)} km</td>
-          <td style="padding:4px 8px;text-align:right;color:#9ca3af">${d.kmSemanaAnterior > 0 ? `semana pasada ${fmtN(d.kmSemanaAnterior)} km` : ''}</td>
-        </tr>
-        <tr>
-          <td style="padding:4px 8px">Unidades repartidas</td>
-          <td style="padding:4px 8px;text-align:right;font-weight:700">${fmtN(unidades)} u</td>
-          <td style="padding:4px 8px;text-align:right;color:#9ca3af">${unidadesAnt > 0 ? `semana pasada ${fmtN(unidadesAnt)} u` : ''}</td>
-        </tr>
-        <tr style="border-top:1px solid #f3f4f6">
-          <td style="padding:6px 8px;font-weight:700">Unidades por km</td>
-          <td style="padding:6px 8px;text-align:right;font-weight:800;color:${color}">${porKm.toLocaleString('es-AR')} u/km</td>
-          <td style="padding:6px 8px;text-align:right;color:${color};font-weight:600">${delta === null ? '' : `${delta >= 0 ? '+' : ''}${delta}% vs. semana pasada`}</td>
-        </tr>
-      </table>
-      <p style="margin:6px 0 0;font-size:11px;color:#9ca3af;line-height:1.5">Cuántas unidades se repartieron por kilómetro recorrido. Más es mejor: el mismo viaje rindió más. La lectura del odómetro se carga los jueves desde el Panel.</p>`;
-  })();
+  const cuadroProto = (titulo: string, n: number, pie: string) => {
+    const bien = n === 0;
+    return `<td style="padding:0 8px 0 0;vertical-align:top">
+      <div style="background:${bien ? '#f9fafb' : '#fff7ed'};border:1px solid ${bien ? '#e5e7eb' : '#fed7aa'};border-radius:6px;padding:8px 14px">
+        <div style="font-size:10.5px;color:#6b7280;text-transform:uppercase;letter-spacing:.03em;white-space:nowrap">${titulo}</div>
+        <div style="font-size:20px;font-weight:800;color:${bien ? '#059669' : '#b45309'}">${n}</div>
+        <div style="font-size:10.5px;color:#9ca3af;white-space:nowrap">${pie}</div>
+      </div>
+    </td>`;
+  };
 
-  // El control de facturación salió de acá (nov-2026): lo mismo lo mandan todos los días
-  // el mail de ventas sin facturar y el resumen de facturación por día. Queda el bloque de
-  // la camioneta, que no sale por ningún otro lado.
-  const controlFactHtml = `
-    <div style="margin:18px 0 0;padding:12px 14px;border:1px solid #e5e7eb;border-radius:8px;background:#fafafa">
-      ${kmHtml}
-    </div>`;
+  // El detalle, solo de lo que no está en cero. Una línea por cosa, sin viñetas ni
+  // párrafos: el cuadrado ya dijo cuántos, esto dice cuáles.
+  const lineaDetalle = (txt: string, color: string) =>
+    `<p style="margin:0 0 3px;font-size:12px;color:${color}">${txt}</p>`;
 
-  // ── Protocolo: solo lo que falta ──────────────────────────────────────────────────
-  //
-  // Tenía la tabla de cumplimiento de las cuatro semanas, tarea por tarea, con seis filas
-  // en 100%. Marcos la sacó el 5-dic-2026: "solo avisame si hay algún faltante o algo que
-  // no se hizo en el protocolo de aplicaciones".
-  //
-  // Es lo correcto: seis filas en verde no son información, son el fondo contra el cual la
-  // única fila en rojo se vuelve invisible. Cuando está todo hecho alcanza con una línea
-  // que lo diga; cuando falta algo, lo que falta ocupa todo el bloque. El cumplimiento
-  // acumulado sigue entero en la pantalla de Protocolo, que es donde se mira cuando se
-  // quiere mirar eso.
-  const faltaAlgo = d.protocoloPendientes.length > 0 || d.protocoloHoy.length > 0
-    || pendientes4Sem > 0 || d.protocoloFueraDeRango.length > 0;
-  const protocoloHtml = !faltaAlgo
-    ? `<h3 style="margin:0 0 6px;font-size:14px">Protocolo de aplicaciones</h3>
-       <p style="margin:0 0 20px;font-size:13px;color:#059669">✓ Todo registrado y en rango — esta semana y las 4 anteriores.</p>`
-    : `<h3 style="margin:0 0 8px;font-size:14px">Protocolo de aplicaciones <span style="font-weight:400;color:#9ca3af">(solo lo que falta)</span></h3>
-    ${protoPendHtml}
-    ${pendientes4Sem > 0 && d.protocoloPendientes.length === 0 && d.protocoloHoy.length === 0 ? '' : (pendientes4Sem > 0
-      ? `<p style="margin:0 0 10px;font-size:12.5px;color:#b45309">Y en las últimas 4 semanas quedaron ${pendientes4Sem} sin registrar.</p>`
-      : '')}
-    ${fueraDeRangoHtml}
-    <p style="margin:10px 0 20px;font-size:11px;color:#9ca3af;line-height:1.5">
-      El cumplimiento tarea por tarea de las 4 semanas está en la pantalla de Protocolo. Acá sale solo lo que falta.
+  const detalleProto = [
+    ...d.protocoloPendientes.map((x) => lineaDetalle(
+      `<strong>${x.tarea.nombre}</strong> — sin registrar del ${fmtDiaCorto(x.fecha)}`, '#dc2626')),
+    ...d.protocoloHoy.map((x) => lineaDetalle(
+      `<strong>${x.tarea.nombre}</strong> — ${x.estado === 'sin_decidir' ? 'falta que Marcelo defina qué se aplica' : 'pendiente de hoy'}`, '#92400e')),
+    ...d.protocoloFueraDeRango.map((f) => lineaDetalle(
+      `<strong>${fmtDiaCorto(f.fecha)} · ${f.tarea}</strong>${f.responsable ? ` <span style="color:#9ca3af">(${f.responsable})</span>` : ''}: ${f.motivos.join(' · ')}`, '#b45309')),
+  ].join('');
+
+  const protocoloHtml = `
+    <h3 style="margin:0 0 8px;font-size:14px">Protocolo de aplicaciones</h3>
+    <table cellpadding="0" cellspacing="0" border="0" style="border-collapse:collapse;margin:0 0 ${detalleProto ? '10px' : '6px'}">
+      <tr>
+        ${cuadroProto('Sin registrar', d.protocoloPendientes.length, 'esta semana')}
+        ${cuadroProto('Pendientes hoy', d.protocoloHoy.length, 'sin hacer')}
+        ${cuadroProto('Fuera de rango', d.protocoloFueraDeRango.length, 'mediciones')}
+        ${cuadroProto('4 semanas', pendientes4Sem, 'sin registrar')}
+      </tr>
+    </table>
+    ${detalleProto}
+    <p style="margin:${detalleProto ? '8px' : '0'} 0 20px;font-size:11px;color:#9ca3af">
+      El cumplimiento tarea por tarea está en la pantalla de Protocolo.
     </p>`;
 
   // Lo que se salió de lo normal esta semana, arriba de todo: si algo aparece acá es
@@ -1693,7 +1743,13 @@ export function construirHtml(d: ReporteSemanalData): string {
     </table>
 
 
-    <h3 style="margin:0 0 2px;font-size:14px">Dónde se está perdiendo producto</h3>
+    <h3 style="margin:0 0 2px;font-size:14px">Pérdida de producto</h3>
+    <p style="margin:0 0 8px;font-size:11.5px;color:#9ca3af">
+      Plantas descartadas y qué parte son de las que pasaron por cada etapa. Los puntos de la semana se comparan
+      contra el mes pasado completo, que es la base estable.
+    </p>
+    ${perdidaResumenHtml}
+    <p style="margin:0 0 6px;font-size:12px;font-weight:600;color:#374151">Dónde se pierde</p>
     <p style="margin:0 0 8px;font-size:11.5px;color:#9ca3af">Solo las etapas con descarte. El % es sobre las plantas que pasaron por esa etapa.</p>
     <table style="border-collapse:collapse;width:100%;font-size:13px;margin-bottom:6px">
       <thead><tr style="background:#f5f5f5">
@@ -1712,7 +1768,6 @@ export function construirHtml(d: ReporteSemanalData): string {
     </p>
 
 
-    ${controlFactHtml}
     ${protocoloHtml}
 
     <h3 style="margin:0 0 4px;font-size:14px">Ocupación por nave
@@ -1816,14 +1871,6 @@ export function construirTexto(d: ReporteSemanalData): string {
     L.push('');
   }
 
-  // El control de facturación tiene dos mails propios todos los días; acá no se repite.
-  if (d.kmSemana > 0) {
-    const u = d.ventasSemana.rucula.unidades + d.ventasSemana.lechuga.unidades + d.ventasSemana.albahaca.unidades;
-    L.push(`  Camioneta: ${fmtN(d.kmSemana)} km · ${fmtN(u)} u repartidas · ${(Math.round((u / d.kmSemana) * 10) / 10).toLocaleString('es-AR')} u/km`);
-  } else {
-    L.push('  Camioneta: sin lectura del odómetro esta semana (se pide los jueves).');
-  }
-  L.push('');
   L.push(`🧪 *Protocolo de aplicaciones*`);
   if (d.protocoloPendientes.length === 0 && d.protocoloHoy.length === 0) {
     L.push(`  ✓ Todas las tareas de esta semana quedaron registradas.`);

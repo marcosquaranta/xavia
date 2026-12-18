@@ -13,7 +13,7 @@ import { type OcupacionHistorialRow } from '@/lib/ocupacion';
 import { productividadDeMes, productividadPlantasDeMes } from '@/lib/productividad';
 import { ocupacionMensualPorCultivo, eficienciaSiembraCosechaPorMes, plantasPerdidasPorSubocupacion } from '@/lib/kpisOperativos';
 import { cicloMesPromedio } from '@/lib/estadisticas';
-import { evolucionVentaPorArticulo, evolucionVentaPorCliente, evolucionPrecioPromedio, clientesPrecioVsVolumen, resumenMesActual } from '@/lib/estadisticasVentas';
+import { evolucionVentaPorArticulo, evolucionVentaPorCliente, evolucionPrecioPromedio, clientesPrecioVsVolumen, resumenMesActual, ventasEnRango } from '@/lib/estadisticasVentas';
 import { nombreClienteVisible } from '@/lib/clientes';
 import type { Lote, Movimiento, Ubicacion, VentaDia, ClienteVenta, PrecioVenta, VentaHistorica, Articulo, StockMes, StockCamara, ProductividadDiaria } from '@/lib/types';
 import ProductividadTabla from '@/components/ProductividadTabla';
@@ -32,11 +32,12 @@ import { PROD_KEYS } from '@/lib/articulos';
 import { POSPAQ } from '@/lib/planificacion';
 import { leerPasosManuales, mesDelInforme, type PasoManual } from '@/lib/cierreManual';
 import { saldoPorCliente } from '@/lib/cajones';
+import { kmEnRango, VEHICULO_PARTNER } from '@/lib/kilometraje';
 import { leerArticulosExtra } from '@/lib/articulosVenta';
 import { clientesSinPedir, DIAS_AVISO, DIAS_DESCARTE, type ClienteSinPedir } from '@/lib/clientesSinPedir';
 import { evolucionEnsaladas, tiposDeEnsalada } from '@/lib/ensaladas';
 import EnsaladasMes from '@/components/EnsaladasMes';
-import type { CajonMovimiento } from '@/lib/types';
+import type { CajonMovimiento, KilometrajeVehiculo } from '@/lib/types';
 export const dynamic = 'force-dynamic';
 
 const esRuculaV = (v: string) => { const x = String(v || '').toLowerCase(); return x.includes('rucula') || x.includes('rúcula'); };
@@ -279,6 +280,7 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
   let productividadCache: ProductividadDiaria[] = [];
   let pasosManuales: PasoManual[] = [];
   let cajonesMovs: CajonMovimiento[] = [];
+  let registrosKm: KilometrajeVehiculo[] = [];
   let err: string | null = null;
   try {
     [lotes, movimientos, ubicaciones, ventas, clientes, precios, historicas, articulos, stocks, registrosCamara, productividadCache] = await Promise.all([
@@ -294,6 +296,7 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
     // el mes anterior: lo único que se pierde es adelantarse a un cierre recién tildado.
     pasosManuales = await leerPasosManuales();
     cajonesMovs = await readSheet<CajonMovimiento>('CajonesMovimientos').catch(() => []);
+    registrosKm = await readSheet<KilometrajeVehiculo>('Kilometraje').catch(() => []);
   } catch (e: any) { err = e?.message || 'Error cargando datos'; }
 
   if (err) return (
@@ -535,6 +538,44 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
   // cálculo en cero solo por falta de dato del ciclo.
   const cicloActualMesRep = cicloMesPromedio(lotesRep, movimientos, refDate);
   const finMesSelStr = new Date(anioSel, mesSel, 0);
+  // ── La camioneta, mes contra mes ─────────────────────────────────────────────────
+  //
+  // Marcos, 18-dic-2026: "lo de la camioneta hagamoslo mensualmente mejor, pasalo al
+  // reporte mensual, y pone indicadores de este mes y del anterior".
+  //
+  // Estaba en el reporte semanal y ahí el número engaña: las unidades por km de una semana
+  // dependen de qué clientes tocaron esa semana, no de cómo se está repartiendo. Una
+  // semana con La Gallega y otra sin ella no se pueden comparar, y el reporte las ponía
+  // una al lado de la otra con una flecha. Al mes eso se promedia solo.
+  //
+  // Cuando el mes elegido es el que está corriendo, el mes anterior se corta en el MISMO
+  // día: comparar 18 días contra 31 da una caída que no existe.
+  const camioneta = (() => {
+    const dd = (n: number) => String(n).padStart(2, '0');
+    const diaCorte = esMesActual ? refDate.getDate() : new Date(anioSel, mesSel, 0).getDate();
+    const finAnt = new Date(anioAnteriorNav, mesAnteriorNav, 0).getDate();
+    const rango = (a: number, m: number, hastaDia: number) => ({
+      desde: `${a}-${dd(m)}-01`,
+      hasta: `${a}-${dd(m)}-${dd(Math.min(hastaDia, new Date(a, m, 0).getDate()))}`,
+    });
+    const rAct = rango(anioSel, mesSel, diaCorte);
+    const rAnt = rango(anioAnteriorNav, mesAnteriorNav, esMesActual ? diaCorte : finAnt);
+
+    const unidadesDe = (r: { desde: string; hasta: string }) => {
+      const v = ventasEnRango(ventas, precios, clientes, r.desde, r.hasta, lotes);
+      return v.rucula.unidades + v.lechuga.unidades + v.albahaca.unidades + v.otros.unidades;
+    };
+    const arma = (r: { desde: string; hasta: string }) => {
+      const km = kmEnRango(registrosKm, VEHICULO_PARTNER, r.desde, r.hasta);
+      const u = unidadesDe(r);
+      return { km, u, porKm: km > 0 ? Math.round((u / km) * 10) / 10 : null };
+    };
+    const act = arma(rAct), ant = arma(rAnt);
+    const delta = act.porKm !== null && ant.porKm !== null && ant.porKm > 0
+      ? Math.round(((act.porKm - ant.porKm) / ant.porKm) * 100) : null;
+    return { act, ant, delta, parcial: esMesActual, diaCorte };
+  })();
+
   const plantasPerdidasSubocupacionMes = plantasPerdidasPorSubocupacion(
     ocupHistRows, ubicaciones,
     `${anioSel}-${String(mesSel).padStart(2, '0')}-01`,
@@ -1174,7 +1215,60 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
           </div>
         </div>
 
-
+        {/* ══ LA CAMIONETA ══
+            Vino del reporte semanal (Marcos, 18-dic-2026). Acá el número significa algo:
+            al mes se promedian las semanas con La Gallega y las que no, que es lo que
+            hacía incomparables los números semanales. */}
+        <h2 style={tituloSeccion}>Reparto</h2>
+        <div style={{ ...cardStyle, marginBottom: '14px' }}>
+          <p className="card-title" style={{ margin: '0 0 2px' }}>Camioneta</p>
+          <p className="card-sub" style={{ margin: '0 0 12px' }}>
+            Cuántas unidades se repartieron por kilómetro recorrido. Más es mejor: el mismo viaje rindió más.
+            La lectura del odómetro se carga los viernes desde el Panel.
+            {camioneta.parcial && <> Este mes va hasta el día {camioneta.diaCorte}, y el anterior se corta en el mismo día para que se puedan comparar.</>}
+          </p>
+          {!(camioneta.act.km > 0) ? (
+            <p style={{ margin: 0, fontSize: '13px', color: '#6b7280' }}>
+              Sin lecturas del odómetro en este mes. Sin ese número no se puede saber cuánto se recorrió.
+            </p>
+          ) : (
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '13px' }}>
+              <thead>
+                <tr style={{ borderBottom: '1px solid #e5e7eb' }}>
+                  <th style={{ textAlign: 'left', padding: '5px 4px', fontSize: '10.5px', color: '#6b7280', textTransform: 'uppercase' }}>&nbsp;</th>
+                  <th style={{ textAlign: 'right', padding: '5px 4px', fontSize: '10.5px', color: '#6b7280', textTransform: 'uppercase' }}>Este mes</th>
+                  <th style={{ textAlign: 'right', padding: '5px 4px', fontSize: '10.5px', color: '#6b7280', textTransform: 'uppercase' }}>Mes anterior</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td style={{ padding: '6px 4px', borderBottom: '1px solid #f3f4f6' }}>Kilómetros recorridos</td>
+                  <td style={{ padding: '6px 4px', borderBottom: '1px solid #f3f4f6', textAlign: 'right', fontWeight: 700 }}>{fmt(camioneta.act.km)} km</td>
+                  <td style={{ padding: '6px 4px', borderBottom: '1px solid #f3f4f6', textAlign: 'right', color: '#6b7280' }}>{camioneta.ant.km > 0 ? `${fmt(camioneta.ant.km)} km` : '—'}</td>
+                </tr>
+                <tr>
+                  <td style={{ padding: '6px 4px', borderBottom: '1px solid #f3f4f6' }}>Unidades repartidas</td>
+                  <td style={{ padding: '6px 4px', borderBottom: '1px solid #f3f4f6', textAlign: 'right', fontWeight: 700 }}>{fmt(camioneta.act.u)} u</td>
+                  <td style={{ padding: '6px 4px', borderBottom: '1px solid #f3f4f6', textAlign: 'right', color: '#6b7280' }}>{camioneta.ant.u > 0 ? `${fmt(camioneta.ant.u)} u` : '—'}</td>
+                </tr>
+                <tr>
+                  <td style={{ padding: '8px 4px', fontWeight: 800 }}>Unidades por km</td>
+                  <td style={{ padding: '8px 4px', textAlign: 'right', fontWeight: 800, fontSize: '16px', color: camioneta.delta === null ? '#111827' : camioneta.delta >= 0 ? '#059669' : '#b45309' }}>
+                    {camioneta.act.porKm === null ? '—' : `${camioneta.act.porKm.toLocaleString('es-AR')} u/km`}
+                    {camioneta.delta !== null && (
+                      <span style={{ display: 'block', fontSize: '11.5px', fontWeight: 700 }}>
+                        {camioneta.delta >= 0 ? '↑' : '↓'} {Math.abs(camioneta.delta)}%
+                      </span>
+                    )}
+                  </td>
+                  <td style={{ padding: '8px 4px', textAlign: 'right', color: '#6b7280', fontWeight: 600 }}>
+                    {camioneta.ant.porKm === null ? '—' : `${camioneta.ant.porKm.toLocaleString('es-AR')} u/km`}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          )}
+        </div>
 
         </>)}
 
