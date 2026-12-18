@@ -1027,35 +1027,51 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
               Si lo que corresponde es acreditarle la diferencia de verdad, eso sigue
               siendo la NC del lápiz, que es otra decisión.
 
-              Solo con UNA factura elegida: con varias no hay forma de saber en cuál queda
-              la diferencia, y repartirla sola sería inventar un número. */}
+              Con VARIAS elegidas la diferencia va entera a la más grande. Antes esto no
+              se ofrecía —"con varias la app no puede saber en cuál"— y era verdad, pero la
+              salida que dejaba era peor: Marcos (17-dic-2026) pedía "imputar igual y
+              marcar como pagadas, para no dejar facturas a medio pagar". Tenía dos
+              facturas elegidas, pagaron $53.550 de menos, y el único camino era abrir el
+              lápiz y hacer la cuenta a mano.
+
+              La más grande y no un reparto proporcional: repartir inventa un número en
+              cada factura y deja a todas con un importe que no es el de ningún papel. Esto
+              deja a UNA distinta —la que mejor absorbe la diferencia— y a las demás
+              intactas. La regla se dice en el botón y en el cartel de confirmación, así
+              que no hay nada que adivinar. */}
           {(() => {
             if (dandoPorCobrada) return <p style={{ margin: '0 0 8px', fontSize: '11.5px', color: '#6b7280' }}>Ajustando la factura…</p>;
             const suma = facturas.filter((f) => elegidas.includes(f.numero)).reduce((a, f) => a + f.importe, 0);
             const dif = Math.round(suma) - objetivo;
             if (!(dif > 0) || !suma) return null;
-            if (elegidas.length !== 1) {
+            // La diferencia la absorbe la factura más grande de las elegidas: es la que
+            // seguro la contiene y la que menos se desfigura.
+            const sel = facturas.filter((x) => elegidas.includes(x.numero))
+              .sort((a, b) => b.importe - a.importe);
+            const f = sel[0];
+            if (!f) return null;
+            const varias = sel.length > 1;
+            // Si ni la más grande alcanza, no hay una sola factura que pueda absorberla y
+            // cualquier cosa que haga la app es inventar. Ahí sí, el lápiz.
+            if (Math.round(f.importe) < dif) {
               return (
                 <p style={{ margin: '0 0 8px', fontSize: '10.5px', color: '#6b7280', lineHeight: 1.45 }}>
-                  Si esa diferencia se da por buena, ajustá con el lápiz la factura donde queda:
-                  con varias elegidas la app no puede saber en cuál.
+                  La diferencia es mayor que la más grande de las facturas elegidas: ajustá con el lápiz,
+                  porque no hay una sola donde pueda entrar.
                 </p>
               );
             }
-            const f = facturas.find((x) => x.numero === elegidas[0]);
-            if (!f) return null;
             const queda = Math.round(f.importe) - dif;
             return (
               <div style={{ margin: '0 0 8px' }}>
                 <button type="button" disabled={trabajando}
                   onClick={async () => {
-                    const texto = `Se va a dar por cobrada ${f.numero} igual.
-
-`
-                      + `La factura pasa de ${fmt$(f.importe)} a ${fmt$(queda)} — se resignan ${fmt$(dif)}.
-
-`
-                      + `NO se emite nota de crédito y Xubio no se toca: baja lo que la app le reclama al cliente. ¿Confirmás?`;
+                    const texto = (varias
+                      ? `Se van a dar por cobradas las ${sel.length} facturas elegidas:\n${sel.map((x) => x.numero).join('\n')}\n\n`
+                        + `Los ${fmt$(dif)} que faltan se descuentan de ${f.numero}, que es la más grande: pasa de ${fmt$(f.importe)} a ${fmt$(queda)}. Las otras quedan como están.\n\n`
+                      : `Se va a dar por cobrada ${f.numero} igual.\n\n`
+                        + `La factura pasa de ${fmt$(f.importe)} a ${fmt$(queda)} — se resignan ${fmt$(dif)}.\n\n`)
+                      + `NO se emite nota de crédito y Xubio no se toca: baja lo que la app le reclama al cliente. Después hay que apretar "Confirmar y registrar en Xubio". ¿Confirmás?`;
                     if (!window.confirm(texto)) return;
                     setDandoPorCobrada(true); setErr(null);
                     try {
@@ -1065,7 +1081,9 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
                           numero: f.numero, id_control: idControl,
                           cliente: clientes.find((c) => c.id_control === idControl)?.nombre || '',
                           importeXubio: Math.round(f.importe), importeApp: queda,
-                          motivo: `Cobrada igual: pagaron ${fmt$(dif)} de menos y la diferencia se da por buena`,
+                          motivo: varias
+                            ? `Cobrada igual: pagaron ${fmt$(dif)} de menos contra ${sel.map((x) => x.numero).join(' + ')} y la diferencia se da por buena`
+                            : `Cobrada igual: pagaron ${fmt$(dif)} de menos y la diferencia se da por buena`,
                         }),
                       });
                       const j = await r.json().catch(() => ({}));
@@ -1084,10 +1102,13 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
                     setDandoPorCobrada(false);
                   }}
                   style={{ fontSize: '11.5px', fontWeight: 700, padding: '5px 12px', background: 'white', color: '#92400e', border: '1px solid #fcd34d', borderRadius: '6px', cursor: trabajando ? 'not-allowed' : 'pointer' }}>
-                  Darla por cobrada igual — ajustar {f.numero} a {fmt$(queda)}
+                  {varias
+                    ? `Darlas por cobradas igual — las ${sel.length}, ajustando ${f.numero} a ${fmt$(queda)}`
+                    : `Darla por cobrada igual — ajustar ${f.numero} a ${fmt$(queda)}`}
                 </button>
                 <span style={{ display: 'block', marginTop: '3px', fontSize: '10.5px', color: '#6b7280', lineHeight: 1.45 }}>
-                  Se resignan {fmt$(dif)}. No sale nota de crédito ni se toca Xubio: queda asentado con tu usuario y el motivo.
+                  Se resignan {fmt$(dif)}{varias ? `, descontados de ${f.numero} por ser la más grande` : ''}. Ninguna queda a medio pagar.
+                  No sale nota de crédito ni se toca Xubio: queda asentado con tu usuario y el motivo.
                 </span>
               </div>
             );

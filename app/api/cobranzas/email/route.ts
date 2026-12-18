@@ -402,8 +402,27 @@ export async function POST(req: NextRequest) {
       ? { texto: yaTraeTexto, asunto: String(data?.subject || ''), remitente: String(data?.from || '') }
       : await contenidoDelMail(String(data?.email_id || ''));
 
-    if (!contenido || !contenido.texto) {
-      console.error('[cobranzas/email] sin contenido para', data?.email_id);
+    // ── Los adjuntos se piden ANTES de decidir que el mail no se puede leer ─────────
+    //
+    // Marcos, 17-dic-2026: "hay mails que no se lee el cuerpo del mensaje. Generalmente
+    // son imagenes".
+    //
+    // El aviso entraba vacío —"(no se pudo leer el cuerpo del mensaje)", sin cliente y sin
+    // importe— y había que cargarlo a mano. No era que no se supiera leer la imagen: la
+    // IA ya lee imágenes (ver TIPOS_OK acá arriba). Era que este `return` estaba ARRIBA de
+    // la bajada de adjuntos, así que el adjunto no se pedía nunca. El mail con el cuerpo
+    // vacío se daba por perdido justo cuando todo lo que decía estaba en la foto.
+    //
+    // Ahora se baja primero y el mail se da por ilegible solo si tampoco hay nada adjunto.
+    //
+    // El webhook de Resend trae metadatos, y el campo `attachments` puede no venir aunque
+    // el correo tenga adjuntos, así que se piden siempre. Si no tiene, la lista vuelve
+    // vacía y no se baja nada.
+    const pdfs = await pdfsDelMail(String(data?.email_id || ''));
+    if (pdfs.length) console.log(`[cobranzas/email] ${pdfs.length} adjunto(s) para leer:`, pdfs.map(p => p.nombre).join(', '));
+
+    if ((!contenido || !contenido.texto) && !pdfs.length) {
+      console.error('[cobranzas/email] sin contenido ni adjuntos para', data?.email_id);
       const rSin = await crearItemDesdeAviso({
         texto: '(no se pudo leer el cuerpo del mensaje)',
         asunto: String(data?.subject || ''),
@@ -418,23 +437,16 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, sinContenido: true, resultado: rSin, acuse: acuseSin });
     }
 
-    // Los adjuntos se piden SIEMPRE, no solo cuando el webhook los anuncia.
-    //
-    // El webhook de Resend trae metadatos, y el campo `attachments` puede no venir aunque el
-    // correo tenga adjuntos. Con la condición anterior —bajar solo si `data.attachments`
-    // tenía algo— las órdenes de pago en PDF no se leían nunca: el aviso entraba con lo poco
-    // que dijera el cuerpo del mail y el PDF, que es donde está la información de verdad,
-    // no se miraba. Y no había forma de notarlo desde afuera, porque el aviso igual entraba.
-    //
-    // Cuesta una llamada más a la API de Resend por correo. Es barato al lado de lo que
-    // arregla, y si el correo no tiene adjuntos la lista vuelve vacía y no se baja nada.
-    const pdfs = await pdfsDelMail(String(data?.email_id || ''));
-    if (pdfs.length) console.log(`[cobranzas/email] ${pdfs.length} PDF(s) para leer:`, pdfs.map(p => p.nombre).join(', '));
+    // Lo que se le pasa a la IA. Cuando el cuerpo vino vacío pero hay adjunto, el texto no
+    // es un error: es la aclaración de dónde está el dato. Sin una línea acá, el prompt
+    // recibe una cadena vacía y la IA no tiene de qué agarrarse para empezar.
+    const texto = String(contenido?.texto || '').trim()
+      || '(el mail no trae texto: todo lo que dice está en el adjunto)';
+    const asunto = String(contenido?.asunto || data?.subject || '');
+    const remitente = String(contenido?.remitente || data?.from || '');
 
     const r = await crearItemDesdeAviso({
-      texto: contenido.texto,
-      asunto: contenido.asunto,
-      remitente: contenido.remitente,
+      texto, asunto, remitente,
       origen: 'mail',
       usuario: 'correo reenviado',
       pdfs,
@@ -476,8 +488,8 @@ export async function POST(req: NextRequest) {
     }
 
     const acuse = await acusarRecibo({
-      asunto: contenido.asunto, remitente: contenido.remitente,
-      resultado: r, texto: contenido.texto,
+      asunto, remitente,
+      resultado: r, texto,
       adjuntos: pdfs.map((x) => x.nombre),
       auto,
     });
