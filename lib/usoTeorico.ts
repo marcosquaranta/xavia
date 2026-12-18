@@ -11,6 +11,23 @@ export const DRIVERS = [
   { key: 'planchas_sembradas_lechuga_otras',  label: 'Planchas sembradas — lechuga otras variedades' },
   { key: 'planchas_sembradas_albahaca', label: 'Planchas sembradas — albahaca' },
   { key: 'planchas_sembradas_total',    label: 'Planchas sembradas — total' },
+  // ── Lo mismo pero en cubitos ─────────────────────────────────────────────────────
+  //
+  // Una plancha son 345 cubitos y los dos drivers dicen lo mismo, pero la semilla se
+  // piensa por cubito: Fran escribió la fórmula como "0,045 gramos/cubo × cubitos usados"
+  // (18-dic-2026). Con el driver en planchas ese 0,045 hay que multiplicarlo por 345 y en
+  // la ficha del artículo queda un 15,525 que nadie puede verificar de memoria; con el
+  // driver en cubitos se carga el número tal como él lo escribe y se puede discutir.
+  //
+  // Además no redondea. `planchasDe` hace Math.round del total del mes, así que 42.047
+  // cubitos de rúcula se vuelven 122 planchas = 42.090 cubitos. Es poco, pero es ruido
+  // gratis en un número que se compara contra el consumo real.
+  { key: 'cubitos_sembrados_rucula',          label: 'Cubitos sembrados — rúcula' },
+  { key: 'cubitos_sembrados_lechuga',         label: 'Cubitos sembrados — lechuga (todas)' },
+  { key: 'cubitos_sembrados_lechuga_crespa',  label: 'Cubitos sembrados — lechuga crespa' },
+  { key: 'cubitos_sembrados_lechuga_roble',   label: 'Cubitos sembrados — lechuga hoja de roble' },
+  { key: 'cubitos_sembrados_albahaca',        label: 'Cubitos sembrados — albahaca' },
+  { key: 'cubitos_sembrados_total',           label: 'Cubitos sembrados — total' },
   // OJO: estos 3 incluyen las ventas por KG convertidas a paquete-equivalente. Sirven para
   // insumos que se consumen igual se venda como se venda (semilla, sustrato, fertilizante),
   // NO para packaging: una venta por kg va en cajón y no lleva bolsa, y una bandeja lleva
@@ -73,7 +90,14 @@ export function calcularDriversMes(
   const sembLechuga  = sembrados.filter((l) => !esRucula(l) && !esAlbahaca(l));
   const sembRucula   = sembrados.filter((l) => esRucula(l));
   const sembAlbahaca = sembrados.filter((l) => esAlbahaca(l));
-  const planchasDe = (arr: Lote[]) => Math.round(arr.reduce((a, l) => a + (Number(l.plantines_iniciales) || 0), 0) / CUBOS_POR_PLANCHA);
+  // Un cubito = un plantín cargado. Es el dato crudo, sin pasar por planchas.
+  //
+  // OJO con qué significa: son los cubitos que entraron a un lote REGISTRADO. Los que se
+  // sembraron y se perdieron en la plantinera antes de abrir el lote no están acá, así que
+  // este número es menor que el consumo de espuma del depósito. Si el uso teórico de la
+  // semilla se compara contra el consumo real, esa diferencia aparece como desvío.
+  const cubitosDe = (arr: Lote[]) => arr.reduce((a, l) => a + (Number(l.plantines_iniciales) || 0), 0);
+  const planchasDe = (arr: Lote[]) => Math.round(cubitosDe(arr) / CUBOS_POR_PLANCHA);
   const planchasLechuga = planchasDe(sembLechuga);
   const planchasRucula  = planchasDe(sembRucula);
   const planchasLechugaCrespa = planchasDe(sembLechuga.filter(esCrespa));
@@ -81,6 +105,12 @@ export function calcularDriversMes(
   const planchasLechugaOtras  = planchasDe(sembLechuga.filter((l) => !esCrespa(l) && !esRoble(l)));
 
   const planchasAlbahaca = planchasDe(sembAlbahaca);
+
+  const cubitosRucula = cubitosDe(sembRucula);
+  const cubitosLechuga = cubitosDe(sembLechuga);
+  const cubitosLechugaCrespa = cubitosDe(sembLechuga.filter(esCrespa));
+  const cubitosLechugaRoble = cubitosDe(sembLechuga.filter(esRoble));
+  const cubitosAlbahaca = cubitosDe(sembAlbahaca);
 
   const paqRucula   = cosechados.filter((l) => esRucula(l)).reduce((a, l) => a + (Number(l.unidades_cosechadas) || 0), 0);
   const plantasLech = cosechados.filter((l) => !esRucula(l) && !esAlbahaca(l)).reduce((a, l) => a + (Number(l.unidades_cosechadas) || 0), 0);
@@ -117,6 +147,12 @@ export function calcularDriversMes(
     planchas_sembradas_lechuga_otras: planchasLechugaOtras,
     planchas_sembradas_albahaca: planchasAlbahaca,
     planchas_sembradas_total: planchasRucula + planchasLechuga + planchasAlbahaca,
+    cubitos_sembrados_rucula: cubitosRucula,
+    cubitos_sembrados_lechuga: cubitosLechuga,
+    cubitos_sembrados_lechuga_crespa: cubitosLechugaCrespa,
+    cubitos_sembrados_lechuga_roble: cubitosLechugaRoble,
+    cubitos_sembrados_albahaca: cubitosAlbahaca,
+    cubitos_sembrados_total: cubitosRucula + cubitosLechuga + cubitosAlbahaca,
     paquetes_vendidos_rucula: ventasRango.rucula.unidades,
     paquetes_vendidos_lechuga: ventasRango.lechuga.unidades,
     paquetes_vendidos_total: ventasRango.rucula.unidades + ventasRango.lechuga.unidades,
