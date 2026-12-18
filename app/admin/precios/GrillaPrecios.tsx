@@ -1,7 +1,7 @@
 'use client';
 import { useMemo, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import type { ClienteVenta, PrecioVenta } from '@/lib/types';
 import { ARTICULOS_UNIDAD } from '@/lib/articulos';
 import type { CambioPrecio } from '@/lib/preciosHistorico';
@@ -31,9 +31,51 @@ const KG_LABELS = [
   { key: 'lechuga_kg_roble', label: 'Roble KG' },
 ];
 
-const COLOR: Record<Semaforo, string> = { verde: '#16a34a', amarillo: '#eab308', rojo: '#dc2626' };
+// ── Los dos grupos de la tabla ───────────────────────────────────────────────────────
+//
+// La hoja verde es el negocio: cuatro productos que compra casi todo el mundo y donde un
+// punto de porcentaje son muchos pesos. Las ensaladas, el berro y los microgreens los
+// compran tres o cuatro clientes y tienen otra lógica de precio.
+//
+// Mezclados en una sola tira de columnas, la vista salta de "esto hay que mirarlo todas las
+// semanas" a "esto casi no existe" sin ningún aviso. Una línea vertical alcanza para separar
+// las dos cosas sin agregar un encabezado más.
+const HOJA_VERDE = new Set(['rucula', 'lechuga_crespa', 'hoja_roble', 'albahaca']);
+
+// ── Cuándo un precio está desfasado ──────────────────────────────────────────────────
+//
+// Dos cortes y no uno. Un 4% abajo de la mediana es ruido —redondeos, un aumento que entró
+// una semana después— y pintarlo igual que un 24% hace que el rojo deje de significar algo.
+//
+// Sólo se marca para ABAJO. Cobrar más que la mediana no es un problema que haya que ir a
+// resolver, y pintar de verde a quien paga bien convierte la tabla en un semáforo de dos
+// colores donde la mitad pide atención sin motivo.
+const DESVIO_ROJO = -10;   // % contra la mediana de la columna
+const DESVIO_AMBAR = -1;
+
+const COLOR: Record<Semaforo, { bg: string; fg: string; borde: string }> = {
+  verde: { bg: '#DCFCE7', fg: '#166534', borde: '#86EFAC' },
+  amarillo: { bg: '#FEF3C7', fg: '#92400E', borde: '#FCD34D' },
+  rojo: { bg: '#FEE2E2', fg: '#991B1B', borde: '#FCA5A5' },
+};
+
 const $ = (n: number) => '$' + Math.round(n).toLocaleString('es-AR');
 const fmtDia = (f: string) => { const [y, m, d] = String(f || '').split('-'); return d ? `${d}/${m}/${y.slice(2)}` : f; };
+
+// La facturación en corto. "$9.370.000" ocupa toda la columna y no se lee más rápido que
+// "$9,37M"; lo que hace falta de ese número es el orden de magnitud, para saber cuánto pesa
+// el cliente, y eso lo da el millón con dos decimales.
+function montoCorto(n: number): string {
+  if (n >= 1_000_000) return '$' + (n / 1_000_000).toFixed(2).replace('.', ',') + 'M';
+  if (n >= 1_000) return '$' + Math.round(n / 1_000) + 'K';
+  return $(n);
+}
+
+// El nombre comercial, sin los alias. En la planilla el alias de Poly es
+// "POLY|POLY PN|POLY SUR|…": sirve para que el buscador lo encuentre escrito de cualquier
+// forma, pero en la columna de cliente ocupa tres renglones y empuja toda la tabla hacia
+// abajo. Se muestra el primero y el resto queda en el tooltip.
+const nombreCorto = (s: string) => String(s || '').split('|')[0].trim();
 
 // La mediana y no el promedio. Un cliente con un precio muy fuera de línea —o una casilla en
 // cero— corre el promedio y arrastra la referencia justo cuando más se la necesita. La
@@ -44,6 +86,9 @@ function mediana(xs: number[]): number {
   const m = Math.floor(v.length / 2);
   return v.length % 2 ? v[m] : Math.round((v[m - 1] + v[m]) / 2);
 }
+
+type Filtro = 'todos' | 'aldia' | 'atrasados' | 'criticos' | 'desvio';
+type Orden = 'facturacion' | 'dias';
 
 interface Props {
   clientes: ClienteVenta[];
@@ -66,6 +111,8 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
   const [verKg, setVerKg] = useState(false);
   const [soloActivos, setSoloActivos] = useState(true);
   const [busca, setBusca] = useState('');
+  const [filtro, setFiltro] = useState<Filtro>('todos');
+  const [orden, setOrden] = useState<Orden>('facturacion');
   // De qué cliente se está mirando el historial de aumentos.
   const [historialDe, setHistorialDe] = useState<string | null>(null);
   const [copiado, setCopiado] = useState(false);
@@ -75,24 +122,29 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
 
   const columnas = useMemo(() => {
     const unidad = [
-      ...ARTICULOS_UNIDAD.map((a) => ({ key: a.key, label: a.label })),
-      ...extras.filter((e) => e.unidad === 'unidad').map((e) => ({ key: e.key, label: e.label })),
+      ...ARTICULOS_UNIDAD.map((a) => ({ key: a.key, label: a.label, grupo: HOJA_VERDE.has(a.key) ? 'hoja' : 'elaborado' })),
+      ...extras.filter((e) => e.unidad === 'unidad').map((e) => ({ key: e.key, label: e.label, grupo: 'elaborado' })),
     ];
-    const kg = [...KG_LABELS, ...extras.filter((e) => e.unidad === 'kg').map((e) => ({ key: e.key, label: e.label }))];
+    const kg = [
+      ...KG_LABELS.map((k) => ({ ...k, grupo: 'kg' })),
+      ...extras.filter((e) => e.unidad === 'kg').map((e) => ({ key: e.key, label: e.label, grupo: 'kg' })),
+    ];
     return verKg ? [...unidad, ...kg] : unidad;
   }, [extras, verKg]);
 
   // Una fila por CLIENTE y no por sucursal: el precio es uno solo para todas (decisión de
   // Marcos de hace tiempo), así que una fila por sucursal serían tres copias del mismo
   // número con tres chances de que una quede distinta.
-  const filas = useMemo(() => {
+  //
+  // Esta lista NO tiene aplicado ni el buscador ni las píldoras: es la base sobre la que se
+  // calcula la mediana. Ver `medianas` para por qué.
+  const base = useMemo(() => {
     const porCliente = new Map<string, PrecioVenta>();
     for (const p of precios) {
       const id = String(p.id_control || '').trim();
       if (id && !porCliente.has(id)) porCliente.set(id, p);
     }
     const montoDe = new Map(volumen.map((v) => [String(v.id_control), v.monto]));
-    const q = busca.trim().toLowerCase();
 
     return clientes
       .filter((c) => !soloActivos || String(c.activo) !== 'NO')
@@ -103,9 +155,11 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
         // Los días desde el último aumento de rúcula o lechuga, que es lo que pinta el
         // semáforo. La misma pregunta que contesta el mail quincenal.
         const dias = h.tandas.find((t) => t.subio) ? diasEntre(h.tandas.find((t) => t.subio)!.fecha, hoy) : null;
+        const alias = String(c.alias || c.nombre_display || c.nombre_xubio || id);
         return {
           id,
-          nombre: String(c.alias || c.nombre_display || c.nombre_xubio || id),
+          nombre: alias,
+          nombreVisible: nombreCorto(alias),
           nombreCompleto: String(c.nombre_xubio || ''),
           sucursal: String(fila?.sucursal_obs || c.nombre_xubio || ''),
           // Todas las sucursales del cliente: el guardado escribe en todas.
@@ -116,32 +170,86 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
           semaforo: semaforoDe(dias, DIAS_AMARILLO, DIAS_ROJO),
           inactivo: String(c.activo) === 'NO',
         };
-      })
-      .filter((f) => !q || f.nombre.toLowerCase().includes(q) || f.nombreCompleto.toLowerCase().includes(q))
-      // Del que más compra al que menos, igual que el reporte: la lista tiene que empezar
-      // por donde más pesa cada punto de porcentaje.
-      .sort((a, b) => b.monto - a.monto || a.nombre.localeCompare(b.nombre, 'es'));
-  }, [clientes, precios, historial, volumen, hoy, soloActivos, busca]);
+      });
+  }, [clientes, precios, historial, volumen, hoy, soloActivos]);
 
-  const guardado = (f: typeof filas[number], key: string) => Number((f.fila as any)?.[key]) || 0;
+  const guardado = (f: typeof base[number], key: string) => Number((f.fila as any)?.[key]) || 0;
   const escrito = (id: string, key: string) => edit[`${id}||${key}`];
-  const valor = (f: typeof filas[number], key: string) => {
+  const valor = (f: typeof base[number], key: string) => {
     const e = escrito(f.id, key);
     return e !== undefined ? e : (guardado(f, key) ? String(guardado(f, key)) : '');
   };
 
-  // Las referencias de cada columna, sobre lo que hay EN PANTALLA. Si la mediana se calculara
-  // sobre todos los clientes mientras mirás solo los activos, la referencia no sería la de la
-  // lista que tenés delante.
+  // ── La referencia de cada columna ─────────────────────────────────────────────────
+  //
+  // Se calcula sobre TODOS los clientes activos, no sobre los que quedaron después de
+  // buscar o de tocar una píldora. Antes seguía a la lista filtrada, y mientras el único
+  // filtro era "solo activos" eso tenía sentido. Con el buscador y las píldoras ya no:
+  // escribir "la" en el buscador dejaba tres clientes y la mediana pasaba a ser la de esos
+  // tres, así que los desvíos de la pantalla cambiaban según lo que uno hubiera tipeado.
+  // Una referencia que se mueve cuando filtrás no es una referencia.
   const medianas = useMemo(() => {
     const m: Record<string, number> = {};
-    for (const col of columnas) m[col.key] = mediana(filas.map((f) => Number(valor(f, col.key)) || 0));
+    for (const col of columnas) m[col.key] = mediana(base.map((f) => Number(valor(f, col.key)) || 0));
     return m;
-  }, [columnas, filas, edit]);
+  }, [columnas, base, edit]);
+
+  // Cuánto se despega una casilla de la mediana de su columna. Null = no hay con qué
+  // comparar (sin precio cargado, o la columna entera vacía).
+  const desvioDe = (f: typeof base[number], key: string): number | null => {
+    const med = medianas[key];
+    const n = Number(valor(f, key)) || 0;
+    if (!(med > 0) || !(n > 0)) return null;
+    return Math.round(((n - med) / med) * 100);
+  };
+
+  const tieneDesvio = (f: typeof base[number]) => columnas.some((c) => (desvioDe(f, c.key) ?? 0) <= DESVIO_ROJO);
+
+  // El buscador, aparte de las píldoras: los contadores de las píldoras tienen que contar
+  // sobre lo que el buscador dejó, si no dicen "Críticos (2)" y al tocarlo no aparece
+  // ninguno porque esos dos no matchean lo que estás buscando.
+  const buscados = useMemo(() => {
+    const q = busca.trim().toLowerCase();
+    if (!q) return base;
+    return base.filter((f) => f.nombre.toLowerCase().includes(q) || f.nombreCompleto.toLowerCase().includes(q));
+  }, [base, busca]);
+
+  const conteos = useMemo(() => ({
+    todos: buscados.length,
+    aldia: buscados.filter((f) => f.semaforo === 'verde').length,
+    atrasados: buscados.filter((f) => f.semaforo === 'amarillo').length,
+    criticos: buscados.filter((f) => f.semaforo === 'rojo').length,
+    desvio: buscados.filter(tieneDesvio).length,
+  }), [buscados, medianas, columnas, edit]);
+
+  const filas = useMemo(() => {
+    const porFiltro = buscados.filter((f) => {
+      if (filtro === 'aldia') return f.semaforo === 'verde';
+      if (filtro === 'atrasados') return f.semaforo === 'amarillo';
+      if (filtro === 'criticos') return f.semaforo === 'rojo';
+      if (filtro === 'desvio') return tieneDesvio(f);
+      return true;
+    });
+    return porFiltro.sort((a, b) => {
+      // Por días: del más atrasado al más reciente, y "sin registro" arriba de todo — es
+      // el peor caso, no el mejor, aunque no tenga número.
+      if (orden === 'dias') {
+        const da = a.dias === null ? Infinity : a.dias;
+        const db = b.dias === null ? Infinity : b.dias;
+        if (da !== db) return db - da;
+      }
+      // Del que más compra al que menos: la lista tiene que empezar por donde más pesa
+      // cada punto de porcentaje.
+      return b.monto - a.monto || a.nombre.localeCompare(b.nombre, 'es');
+    });
+  }, [buscados, filtro, orden, medianas, columnas, edit]);
 
   const cambios = useMemo(() => {
     const out: { id: string; nombre: string; sucursales: string[]; nombreCompleto: string; precios: Record<string, number> }[] = [];
-    for (const f of filas) {
+    // Sobre `base` y no sobre `filas`: un precio tocado y después escondido por un filtro
+    // sigue siendo un cambio pendiente. Si esto mirara la lista visible, cambiar de píldora
+    // después de editar perdería las ediciones sin decir nada.
+    for (const f of base) {
       const precs: Record<string, number> = {};
       for (const col of columnas) {
         const e = escrito(f.id, col.key);
@@ -156,9 +264,20 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
       }
     }
     return out;
-  }, [filas, columnas, edit]);
+  }, [base, columnas, edit]);
 
   const totalCeldas = cambios.reduce((a, c) => a + Object.keys(c.precios).length, 0);
+
+  // ── A quiénes les va a pegar el aumento masivo ────────────────────────────────────
+  //
+  // Los marcados QUE ADEMÁS están en la lista, no todos los marcados. Se puede marcar tres
+  // clientes, cambiar de píldora y que dos queden fuera de la vista: el botón diría
+  // "Aplicar a seleccionados (3)" y aumentaría uno. El número de arriba y lo que pasa al
+  // apretar tienen que ser el mismo número.
+  const alcance = useMemo(
+    () => (marcados.size ? filas.filter((f) => marcados.has(f.id)) : filas),
+    [filas, marcados],
+  );
 
   // ── Aumentar a varios de una ──────────────────────────────────────────────────────
   //
@@ -171,17 +290,16 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
   function aplicarPct() {
     const pct = Number(pctMasivo);
     if (!Number.isFinite(pct) || pct === 0) { setMsg({ ok: false, texto: 'Poné un porcentaje distinto de cero.' }); return; }
-    const alcance = marcados.size ? filas.filter((f) => marcados.has(f.id)) : filas;
     if (!alcance.length) return;
     const nuevo = { ...edit };
     let tocadas = 0;
     for (const f of alcance) {
       for (const col of columnas) {
-        const base = Number(valor(f, col.key)) || 0;
+        const bse = Number(valor(f, col.key)) || 0;
         // Una casilla vacía queda vacía: aplicarle un porcentaje a un precio que no existe
         // inventaría un precio, y un precio inventado factura.
-        if (base <= 0) continue;
-        nuevo[`${f.id}||${col.key}`] = String(Math.round((base * (1 + pct / 100)) / 10) * 10);
+        if (bse <= 0) continue;
+        nuevo[`${f.id}||${col.key}`] = String(Math.round((bse * (1 + pct / 100)) / 10) * 10);
         tocadas++;
       }
     }
@@ -223,160 +341,294 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
     || ARTICULOS_UNIDAD.find((a) => a.key === k)?.label
     || k.replace(/_/g, ' ');
 
-  const filaHistorial = historialDe ? filas.find((f) => f.id === historialDe) : null;
+  const filaHistorial = historialDe ? base.find((f) => f.id === historialDe) : null;
   const hist = filaHistorial ? historialDeCliente(historial, filaHistorial.id, null) : null;
 
-  return (
-    <div>
-      {/* ── La barra de arriba ──────────────────────────────────────────────────────── */}
-      <div className="card" style={{ marginBottom: '12px', display: 'flex', gap: '10px', alignItems: 'flex-end', flexWrap: 'wrap' }}>
-        <div>
-          <label style={{ fontSize: '10px' }}>Buscar cliente</label>
-          <input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="nombre…"
-            style={{ fontSize: '12px', padding: '5px 8px', width: '160px' }} />
-        </div>
-        <label style={{ fontSize: '11.5px', color: '#6b7280', cursor: 'pointer', paddingBottom: '6px' }}>
-          <input type="checkbox" checked={verKg} onChange={(e) => setVerKg(e.target.checked)} style={{ marginRight: '4px' }} />
-          ver los precios por cajón
-        </label>
-        <label style={{ fontSize: '11.5px', color: '#6b7280', cursor: 'pointer', paddingBottom: '6px' }}>
-          <input type="checkbox" checked={soloActivos} onChange={(e) => setSoloActivos(e.target.checked)} style={{ marginRight: '4px' }} />
-          solo activos
-        </label>
+  // Todas las de la lista marcadas o ninguna: el checkbox del encabezado.
+  const todasMarcadas = filas.length > 0 && filas.every((f) => marcados.has(f.id));
 
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: '6px', alignItems: 'flex-end' }}>
-          <div>
-            <label style={{ fontSize: '10px' }}>Aumentar {marcados.size ? `${marcados.size} marcados` : 'todos los de la lista'}</label>
-            <div style={{ display: 'flex', gap: '4px' }}>
-              <input type="number" step="0.5" value={pctMasivo} onChange={(e) => setPctMasivo(e.target.value)}
-                placeholder="%" style={{ width: '70px', fontSize: '12px', padding: '5px 8px', textAlign: 'right' }} />
-              <button type="button" className="btn secondary" style={{ fontSize: '11.5px' }} onClick={aplicarPct} disabled={guardando}>
-                Aplicar
-              </button>
-            </div>
+  const PILLS: { k: Filtro; label: string; punto?: string; borde?: string }[] = [
+    { k: 'todos', label: 'Todos' },
+    { k: 'aldia', label: `Al día <${DIAS_AMARILLO}d`, punto: '#16a34a' },
+    { k: 'atrasados', label: `Atrasados +${DIAS_AMARILLO}d`, punto: '#eab308' },
+    { k: 'criticos', label: `Críticos +${DIAS_ROJO}d`, punto: '#dc2626' },
+    { k: 'desvio', label: `Con desvío >${Math.abs(DESVIO_ROJO)}%`, borde: '#FCA5A5' },
+  ];
+
+  return (
+    <div style={{ paddingBottom: cambios.length ? '72px' : 0 }}>
+      {/* Lo único que no se puede hacer con estilos en línea: el hover de las celdas vacías
+          y el de los botones de fila. */}
+      <style>{`
+        .gp-vacia { border-color: transparent !important; background: transparent !important; }
+        .gp-vacia:hover, .gp-vacia:focus { border-color: #CBD5E1 !important; background: #fff !important; }
+        .gp-fila:hover { background: #F8FAFC; }
+        .gp-fila:hover .gp-sticky { background: #F8FAFC !important; }
+        .gp-pill:hover { background: #F1F5F9; }
+      `}</style>
+
+      {/* ── La barra de arriba ──────────────────────────────────────────────────────── */}
+      <div className="card" style={{ marginBottom: '14px', padding: '12px 14px' }}>
+        <div style={{ display: 'flex', gap: '14px', alignItems: 'center', flexWrap: 'wrap' }}>
+          <input value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar cliente…"
+            style={{ fontSize: '12.5px', padding: '7px 11px', width: '210px', borderRadius: '7px', border: '1px solid #E2E8F0' }} />
+
+          <label style={{ fontSize: '12.5px', color: '#475569', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <input type="checkbox" checked={verKg} onChange={(e) => setVerKg(e.target.checked)} />
+            Ver precios por cajón
+          </label>
+          <label style={{ fontSize: '12.5px', color: '#475569', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <input type="checkbox" checked={soloActivos} onChange={(e) => setSoloActivos(e.target.checked)} />
+            Solo activos
+          </label>
+
+          <div style={{ marginLeft: 'auto', display: 'flex', gap: '7px', alignItems: 'center' }}>
+            <span style={{ fontSize: '10px', color: '#94a3b8', textTransform: 'uppercase', letterSpacing: '.04em' }}>
+              Aumentar
+            </span>
+            <input type="number" step="0.5" value={pctMasivo} onChange={(e) => setPctMasivo(e.target.value)}
+              placeholder="%" style={{ width: '72px', fontSize: '12.5px', padding: '7px 9px', textAlign: 'right', borderRadius: '7px', border: '1px solid #E2E8F0' }} />
+            {/* Dice a cuántos le va a pegar ANTES de tocarlo. Un aumento masivo que se
+                aplica a más clientes de los que uno creía se descubre revisando la tabla
+                casilla por casilla, que es justo lo que este botón venía a evitar. */}
+            <button type="button" className="btn" style={{ fontSize: '12.5px', padding: '7px 14px' }}
+              onClick={aplicarPct} disabled={guardando || !alcance.length}>
+              {marcados.size
+                ? `Aplicar a seleccionados (${alcance.length})`
+                : `Aplicar a visibles (${alcance.length})`}
+            </button>
           </div>
+        </div>
+
+        {/* ── Las píldoras ─────────────────────────────────────────────────────────────
+            El atajo a la pregunta que trae a esta pantalla: a quién hay que aumentarle.
+            Antes había que leer el color de cada fila y acordarse de cuáles eran. */}
+        <div style={{ display: 'flex', gap: '7px', marginTop: '11px', flexWrap: 'wrap' }}>
+          {PILLS.map((p) => {
+            const activa = filtro === p.k;
+            const n = conteos[p.k];
+            return (
+              <button key={p.k} type="button" className="gp-pill" onClick={() => setFiltro(p.k)}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: 'pointer',
+                  fontSize: '12px', fontWeight: activa ? 700 : 500, padding: '5px 12px', borderRadius: '999px',
+                  background: activa ? '#2563EB' : '#fff',
+                  color: activa ? '#fff' : '#475569',
+                  border: `1px solid ${activa ? '#2563EB' : (p.borde || '#E2E8F0')}`,
+                }}>
+                {p.punto && <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: activa ? '#fff' : p.punto }} />}
+                {p.label} ({n})
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* ── El semáforo, dicho ──────────────────────────────────────────────────────── */}
-      <p style={{ margin: '0 0 8px', fontSize: '11.5px', color: '#6b7280' }}>
-        {filas.length} clientes, del que más compra al que menos. La barra de color de cada fila son los días desde el
-        último aumento <strong>de rúcula o lechuga</strong> —un ajuste de albahaca no corre el reloj—:{' '}
-        <span style={{ color: COLOR.verde, fontWeight: 700 }}>■ al día</span>{' · '}
-        <span style={{ color: COLOR.amarillo, fontWeight: 700 }}>■ {DIAS_AMARILLO}+ días</span>{' · '}
-        <span style={{ color: COLOR.rojo, fontWeight: 700 }}>■ {DIAS_ROJO}+ o sin registro</span>.
-        Debajo de cada producto, la <strong>mediana</strong> de lo que se le cobra al resto.
-      </p>
-
       {msg && (
-        <p style={{ margin: '0 0 8px', fontSize: '12px', padding: '6px 10px', borderRadius: '5px',
+        <p style={{ margin: '0 0 10px', fontSize: '12px', padding: '7px 11px', borderRadius: '6px',
           background: msg.ok ? '#f0fdf4' : '#fef2f2', color: msg.ok ? '#166534' : '#b91c1c',
           border: `1px solid ${msg.ok ? '#bbf7d0' : '#fecaca'}` }}>{msg.texto}</p>
       )}
 
       {/* ── La tabla ────────────────────────────────────────────────────────────────── */}
-      <div style={{ overflowX: 'auto', border: '1px solid #e5e7eb', borderRadius: '8px' }}>
-        <table style={{ borderCollapse: 'collapse', fontSize: '12px', minWidth: '720px', width: '100%' }}>
+      <div style={{ overflow: 'auto', maxHeight: '72vh', border: '1px solid #E2E8F0', borderRadius: '10px', background: '#fff' }}>
+        <table style={{ borderCollapse: 'separate', borderSpacing: 0, fontSize: '12px', width: '100%' }}>
           <thead>
-            <tr style={{ background: '#f9fafb' }}>
-              <th style={{ padding: '6px 8px', textAlign: 'left', position: 'sticky', left: 0, background: '#f9fafb', zIndex: 2, minWidth: '190px' }}>
-                Cliente
-              </th>
-              {columnas.map((col) => (
-                <th key={col.key} style={{ padding: '6px 8px', textAlign: 'right', whiteSpace: 'nowrap', fontSize: '11px' }}>
-                  {col.label}
-                  {/* La referencia. Es el motivo por el que esta pantalla existe. */}
-                  <span style={{ display: 'block', fontWeight: 400, fontSize: '10px', color: '#9ca3af' }}>
-                    mediana {medianas[col.key] ? $(medianas[col.key]) : '—'}
+            <tr>
+              {/* Pegado arriba Y a la izquierda: el z-index más alto de la tabla, si no al
+                  scrollear en diagonal las celdas de precio le pasan por encima. */}
+              <th style={{
+                padding: '9px 10px', textAlign: 'left', position: 'sticky', top: 0, left: 0, zIndex: 4,
+                background: '#F8FAFC', borderBottom: '1px solid #E2E8F0', borderRight: '1px solid #E2E8F0',
+                width: '250px', minWidth: '250px',
+              }}>
+                {/* El orden cambia la pregunta: por facturación es "dónde pesa", por días
+                    sin aumento es "a quién le debo uno". Las dos se miran acá. */}
+                <button type="button"
+                  onClick={() => setOrden((o) => (o === 'facturacion' ? 'dias' : 'facturacion'))}
+                  title={orden === 'facturacion'
+                    ? 'Ordenado por facturación. Tocá para ordenar por días sin aumento.'
+                    : 'Ordenado por días sin aumento. Tocá para ordenar por facturación.'}
+                  style={{
+                    background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: '#334155',
+                    fontSize: '10.5px', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '.04em',
+                    display: 'inline-flex', alignItems: 'center', gap: '5px',
+                  }}>
+                  Cliente
+                  <span style={{ fontSize: '9.5px', fontWeight: 600, color: '#2563EB', textTransform: 'none', letterSpacing: 0 }}>
+                    ↓ {orden === 'facturacion' ? 'facturación' : 'días'}
                   </span>
-                </th>
-              ))}
+                </button>
+              </th>
+              {columnas.map((col, i) => {
+                const cambiaGrupo = i > 0 && columnas[i - 1].grupo !== col.grupo;
+                return (
+                  <th key={col.key} style={{
+                    padding: '9px 10px', textAlign: 'right', whiteSpace: 'nowrap',
+                    position: 'sticky', top: 0, zIndex: 2, background: '#F8FAFC',
+                    borderBottom: '1px solid #E2E8F0',
+                    borderLeft: cambiaGrupo ? '1px solid #CBD5E1' : undefined,
+                  }}>
+                    <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#334155', textTransform: 'uppercase', letterSpacing: '.03em' }}>
+                      {col.label}
+                    </span>
+                    {/* La referencia. Es el motivo por el que esta pantalla existe. */}
+                    <span style={{ display: 'block', fontWeight: 400, fontSize: '10px', color: '#94a3b8', marginTop: '1px' }}>
+                      Mediana {medianas[col.key] ? $(medianas[col.key]) : '—'}
+                    </span>
+                  </th>
+                );
+              })}
             </tr>
           </thead>
           <tbody>
-            {filas.map((f) => (
-              <tr key={f.id} style={{ borderTop: '1px solid #f3f4f6', opacity: f.inactivo ? 0.55 : 1 }}>
-                <td style={{ padding: '4px 8px', position: 'sticky', left: 0, background: 'white', zIndex: 1, borderLeft: `4px solid ${COLOR[f.semaforo]}` }}>
-                  <label style={{ display: 'flex', gap: '6px', alignItems: 'baseline', cursor: 'pointer' }}>
-                    <input type="checkbox" checked={marcados.has(f.id)}
-                      onChange={(e) => setMarcados((p) => { const n = new Set(p); e.target.checked ? n.add(f.id) : n.delete(f.id); return n; })} />
-                    <span>
-                      <strong style={{ fontSize: '12px' }}>{f.nombre}</strong>
-                      <span style={{ display: 'block', fontSize: '10px', color: '#9ca3af' }}>
-                        {f.monto > 0 ? `${$(f.monto)} en ${diasVolumen} d` : 'sin ventas'}
-                        {' · '}
-                        <span style={{ color: COLOR[f.semaforo], fontWeight: 700 }}>
-                          {f.dias === null ? 'sin registro' : `hace ${f.dias} d`}
-                        </span>
-                      </span>
-                      <span style={{ display: 'block', fontSize: '10px' }}>
-                        <button type="button" onClick={() => { setHistorialDe(f.id); setCopiado(false); }}
-                          style={{ background: 'none', border: 'none', padding: 0, color: '#1d4ed8', cursor: 'pointer', fontSize: '10px' }}>
-                          historial
-                        </button>
-                        {' · '}
-                        <Link href={`/admin/clientes-venta?cliente=${encodeURIComponent(f.id)}`} style={{ color: '#6b7280', fontSize: '10px' }}>
-                          ficha
+            {filas.length === 0 && (
+              <tr><td colSpan={columnas.length + 1} style={{ padding: '26px', textAlign: 'center', color: '#94a3b8', fontSize: '12.5px' }}>
+                Ningún cliente entra en este filtro.
+              </td></tr>
+            )}
+            {filas.map((f) => {
+              const c = COLOR[f.semaforo];
+              return (
+                <tr key={f.id} className="gp-fila" style={{ opacity: f.inactivo ? 0.55 : 1 }}>
+                  <td className="gp-sticky" style={{
+                    padding: '7px 10px', position: 'sticky', left: 0, zIndex: 1, background: '#fff',
+                    borderTop: '1px solid #F1F5F9', borderRight: '1px solid #E2E8F0',
+                    width: '250px', minWidth: '250px',
+                  }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '9px' }}>
+                      <input type="checkbox" checked={marcados.has(f.id)} style={{ flexShrink: 0 }}
+                        onChange={(e) => setMarcados((p) => { const n = new Set(p); e.target.checked ? n.add(f.id) : n.delete(f.id); return n; })} />
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        {/* El nombre abre la ficha y el badge abre el historial: los dos
+                            links de antes ocupaban un renglón más por fila, en una tabla
+                            donde la altura de fila es lo que decide cuántos clientes
+                            entran en una pantalla. */}
+                        <Link href={`/admin/clientes-venta?cliente=${encodeURIComponent(f.id)}`}
+                          title={f.nombre !== f.nombreVisible ? `${f.nombre}\n\nAbrir la ficha` : 'Abrir la ficha'}
+                          style={{
+                            display: 'block', fontSize: '12.5px', fontWeight: 700, color: '#0f172a',
+                            textDecoration: 'none', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis',
+                          }}>
+                          {f.nombreVisible}
                         </Link>
-                      </span>
-                    </span>
-                  </label>
-                </td>
-                {columnas.map((col) => {
-                  const v = valor(f, col.key);
-                  const base = guardado(f, col.key);
-                  const n = Number(v) || 0;
-                  const tocada = escrito(f.id, col.key) !== undefined && Math.round(n) !== Math.round(base);
-                  const med = medianas[col.key];
-                  // Cuánto se despega de la referencia. Solo se marca lo que está claramente
-                  // por debajo: ese es el que se está quedando atrás, y es la pregunta de
-                  // esta pantalla. Por arriba no se marca — cobrar más no es un problema que
-                  // haya que ir a resolver.
-                  const abajo = med > 0 && n > 0 && n < med * 0.95;
-                  return (
-                    <td key={col.key} style={{ padding: '3px 6px', textAlign: 'right' }}>
-                      <input type="number" min="0" value={v}
-                        onChange={(e) => setEdit((p) => ({ ...p, [`${f.id}||${col.key}`]: e.target.value }))}
-                        disabled={guardando}
+                        <span style={{ display: 'block', fontSize: '10.5px', color: '#94a3b8', whiteSpace: 'nowrap' }}>
+                          {f.monto > 0 ? `${montoCorto(f.monto)} (${diasVolumen}d)` : 'sin ventas'}
+                        </span>
+                      </div>
+                      <button type="button" onClick={() => { setHistorialDe(f.id); setCopiado(false); }}
+                        title={f.dias === null
+                          ? 'Sin aumento registrado de rúcula o lechuga. Ver el historial.'
+                          : `${f.dias} días desde el último aumento de rúcula o lechuga. Ver el historial.`}
                         style={{
-                          width: '82px', textAlign: 'right', fontSize: '12px', padding: '3px 5px', borderRadius: '4px',
-                          border: tocada ? `1px solid ${n > base ? '#16a34a' : '#b45309'}` : '1px solid #e5e7eb',
-                          background: tocada ? (n > base ? '#f0fdf4' : '#fffbeb') : 'white',
-                          fontWeight: tocada ? 700 : 400,
-                        }} />
-                      {tocada && base > 0 && (
-                        <span style={{ display: 'block', fontSize: '9.5px', fontWeight: 700, color: n > base ? '#166534' : '#b45309' }}>
-                          {n > base ? '▲' : '▼'} {Math.round(((n - base) / base) * 1000) / 10}%
-                        </span>
-                      )}
-                      {!tocada && abajo && (
-                        <span style={{ display: 'block', fontSize: '9.5px', color: '#b45309' }}
-                          title={`La mediana es ${$(med)}`}>
-                          {Math.round(((n - med) / med) * 100)}% vs mediana
-                        </span>
-                      )}
-                    </td>
-                  );
-                })}
-              </tr>
-            ))}
+                          flexShrink: 0, cursor: 'pointer', fontSize: '11px', fontWeight: 700,
+                          padding: '3px 9px', borderRadius: '999px', minWidth: '40px',
+                          background: c.bg, color: c.fg, border: `1px solid ${c.borde}`,
+                        }}>
+                        {f.dias === null ? 'S/D' : `${f.dias}d`}
+                      </button>
+                    </div>
+                  </td>
+
+                  {columnas.map((col, i) => {
+                    const v = valor(f, col.key);
+                    const bse = guardado(f, col.key);
+                    const n = Number(v) || 0;
+                    const tocada = escrito(f.id, col.key) !== undefined && Math.round(n) !== Math.round(bse);
+                    const dev = desvioDe(f, col.key);
+                    const vacia = !v || n <= 0;
+                    const cambiaGrupo = i > 0 && columnas[i - 1].grupo !== col.grupo;
+
+                    // Una casilla tocada manda sobre el desvío: lo que importa en ese
+                    // momento es qué estás por guardar, no cómo quedó contra la mediana.
+                    let borde = '#E2E8F0', fondo = '#fff';
+                    if (tocada) { borde = '#2563EB'; fondo = '#EFF6FF'; }
+                    else if (dev !== null && dev <= DESVIO_ROJO) { borde = '#FCA5A5'; fondo = '#FEF2F2'; }
+                    else if (dev !== null && dev <= DESVIO_AMBAR) { borde = '#FCD34D'; fondo = '#FFFBEB'; }
+
+                    return (
+                      <td key={col.key} style={{
+                        padding: '5px 8px', textAlign: 'right', borderTop: '1px solid #F1F5F9',
+                        borderLeft: cambiaGrupo ? '1px solid #CBD5E1' : undefined,
+                      }}>
+                        <input type="number" min="0" value={v}
+                          className={vacia && !tocada ? 'gp-vacia' : undefined}
+                          placeholder="—"
+                          onChange={(e) => setEdit((p) => ({ ...p, [`${f.id}||${col.key}`]: e.target.value }))}
+                          disabled={guardando}
+                          style={{
+                            width: '84px', textAlign: vacia && !tocada ? 'center' : 'right',
+                            fontSize: '12.5px', padding: '5px 7px', borderRadius: '6px',
+                            border: `1px solid ${borde}`, background: fondo,
+                            color: '#0f172a', fontWeight: tocada ? 700 : 500,
+                          }} />
+                        {/* Debajo, una sola línea. Tocada: cuánto cambia contra lo guardado.
+                            Sin tocar: cuánto se despega de la mediana. Nunca las dos. */}
+                        {tocada && bse > 0 ? (
+                          <span style={{ display: 'block', fontSize: '10px', fontWeight: 700, marginTop: '1px', color: n > bse ? '#166534' : '#b45309' }}>
+                            {n > bse ? '▲' : '▼'} {Math.round(((n - bse) / bse) * 1000) / 10}%
+                          </span>
+                        ) : !tocada && dev !== null && dev !== 0 ? (
+                          <span style={{
+                            display: 'block', fontSize: '10px', marginTop: '1px',
+                            fontWeight: dev <= DESVIO_AMBAR ? 700 : 500,
+                            color: dev <= DESVIO_ROJO ? '#dc2626' : dev <= DESVIO_AMBAR ? '#b45309' : '#16a34a',
+                          }}>
+                            {dev < 0 ? '▼' : '▲'} {dev > 0 ? '+' : ''}{dev}%
+                          </span>
+                        ) : !tocada && dev === 0 ? (
+                          <span style={{ display: 'block', fontSize: '10px', marginTop: '1px', color: '#cbd5e1' }}>=</span>
+                        ) : (
+                          <span style={{ display: 'block', fontSize: '10px', marginTop: '1px' }}>&nbsp;</span>
+                        )}
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
 
-      {/* ── Guardar ─────────────────────────────────────────────────────────────────── */}
-      <div style={{ display: 'flex', gap: '10px', alignItems: 'center', marginTop: '12px', flexWrap: 'wrap' }}>
-        <button className="btn" onClick={guardar} disabled={guardando || !cambios.length} style={{ fontSize: '13px', fontWeight: 700 }}>
-          {guardando ? 'Guardando…' : cambios.length ? `Guardar ${totalCeldas} ${totalCeldas === 1 ? 'precio' : 'precios'} en ${cambios.length} ${cambios.length === 1 ? 'cliente' : 'clientes'}` : 'Guardar'}
-        </button>
-        {cambios.length > 0 && (
-          <button type="button" onClick={() => { setEdit({}); setMsg(null); }} disabled={guardando}
-            style={{ fontSize: '12px', padding: '5px 12px', background: 'none', border: '1px solid #e5e7eb', borderRadius: '5px', cursor: 'pointer', color: '#6b7280' }}>
-            Descartar los cambios
-          </button>
-        )}
-        {!cambios.length && <span style={{ fontSize: '11.5px', color: '#9ca3af' }}>Tocá una casilla para empezar.</span>}
-      </div>
+      {/* Marcar toda la lista de una. Va abajo y no en el encabezado: el encabezado está
+          pegado arriba y un checkbox ahí se toca sin querer al scrollear. */}
+      {filas.length > 0 && (
+        <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', marginTop: '9px', fontSize: '11.5px', color: '#64748b', cursor: 'pointer' }}>
+          <input type="checkbox" checked={todasMarcadas}
+            onChange={(e) => setMarcados(e.target.checked ? new Set(filas.map((f) => f.id)) : new Set())} />
+          Marcar los {filas.length} de la lista
+        </label>
+      )}
+
+      {/* ── La barra de guardar ─────────────────────────────────────────────────────────
+          Flotante y abajo: con 16 clientes y diez columnas, el botón al pie de la tabla
+          quedaba fuera de pantalla justo cuando había cambios para guardar. */}
+      {cambios.length > 0 && (
+        <div style={{
+          position: 'fixed', left: 0, right: 0, bottom: 0, zIndex: 40,
+          background: '#0f172a', color: '#fff', padding: '12px 20px',
+          display: 'flex', alignItems: 'center', gap: '14px', flexWrap: 'wrap',
+          boxShadow: '0 -4px 16px rgba(15,23,42,.18)',
+        }}>
+          <strong style={{ fontSize: '13.5px' }}>
+            {totalCeldas} {totalCeldas === 1 ? 'precio modificado' : 'precios modificados'}
+          </strong>
+          <span style={{ fontSize: '12px', color: '#94a3b8' }}>
+            en {cambios.length} {cambios.length === 1 ? 'cliente' : 'clientes'}
+          </span>
+          <div style={{ marginLeft: 'auto', display: 'flex', gap: '9px', alignItems: 'center' }}>
+            <button type="button" onClick={() => { setEdit({}); setMsg(null); }} disabled={guardando}
+              style={{ fontSize: '12.5px', padding: '7px 14px', background: 'none', border: '1px solid #475569', borderRadius: '7px', cursor: 'pointer', color: '#cbd5e1' }}>
+              Descartar
+            </button>
+            <button type="button" onClick={guardar} disabled={guardando}
+              style={{ fontSize: '12.5px', fontWeight: 700, padding: '7px 16px', background: '#2563EB', border: 'none', borderRadius: '7px', cursor: 'pointer', color: '#fff' }}>
+              {guardando ? 'Guardando…' : 'Guardar cambios'}
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* ── El historial de un cliente ──────────────────────────────────────────────────
           Marcos: «que los clientes tengan un historial de aumentos para ver, por si se
@@ -389,7 +641,7 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
           <div className="card" style={{ maxWidth: '620px', width: '100%', maxHeight: '80vh', overflowY: 'auto', background: 'white' }}
             onClick={(e) => e.stopPropagation()}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: '8px' }}>
-              <p className="card-title" style={{ margin: 0 }}>Aumentos de {filaHistorial.nombre}</p>
+              <p className="card-title" style={{ margin: 0 }}>Aumentos de {filaHistorial.nombreVisible}</p>
               <button type="button" onClick={() => setHistorialDe(null)}
                 style={{ background: 'none', border: 'none', fontSize: '12px', color: '#2563eb', cursor: 'pointer' }}>Cerrar</button>
             </div>

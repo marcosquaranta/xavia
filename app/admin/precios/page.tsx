@@ -47,6 +47,7 @@ export default async function PreciosPage() {
   ]);
 
   const extras = await leerArticulosExtra().catch(() => []);
+  const activos = clientes.filter((c) => String(c.activo) !== 'NO').length;
   const hoy = fechaArgentinaHoy();
   const vol = clientesPrecioVsVolumen(ventas, precios, clientes, lotes, new Date(hoy + 'T12:00:00'), DIAS_VOLUMEN);
 
@@ -54,8 +55,39 @@ export default async function PreciosPage() {
     <>
       <Header user={user} current="admin" />
       <div className="container">
-        <h1 className="page-title">Precios</h1>
-        <p className="page-subtitle">Todos los clientes y todos los productos, en una tabla</p>
+        {/* ── El título, con las reglas guardadas en el ícono ────────────────────────
+            Las reglas del semáforo y de la mediana estaban en un párrafo de cinco
+            renglones arriba de la tabla. Se leen una vez y después ocupan la altura que
+            necesitan las dos primeras filas de clientes, que es lo que uno viene a mirar.
+            Acá quedan a un hover de distancia, que es la frecuencia con la que hacen
+            falta. */}
+        <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+          <div>
+            <h1 className="page-title" style={{ display: 'flex', alignItems: 'center', gap: '7px' }}>
+              Precios
+              <span
+                title={'Ordenados de mayor a menor compra de los últimos ' + DIAS_VOLUMEN + ' días.\n\n'
+                  + 'El reloj de días cuenta desde el último aumento DE RÚCULA O LECHUGA: un ajuste de '
+                  + 'albahaca no lo corre. Verde hasta 30 días, ámbar de 30 a 59, rojo de 60 en adelante '
+                  + 'o sin registro.\n\n'
+                  + 'Debajo de cada producto, la mediana de lo que se le cobra al resto de los clientes '
+                  + 'activos. Mediana y no promedio: una casilla muy fuera de línea corre el promedio y '
+                  + 'arrastra la referencia justo cuando más se la necesita.'}
+                style={{
+                  display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+                  width: '17px', height: '17px', borderRadius: '50%', border: '1px solid #cbd5e1',
+                  color: '#64748b', fontSize: '11px', fontWeight: 700, cursor: 'help', flexShrink: 0,
+                }}>i</span>
+            </h1>
+            <p className="page-subtitle">Todos los clientes y todos los productos, en una tabla</p>
+          </div>
+          <span style={{
+            fontSize: '11.5px', color: '#64748b', background: '#f8fafc', border: '1px solid #e2e8f0',
+            borderRadius: '999px', padding: '5px 12px', whiteSpace: 'nowrap', marginTop: '4px',
+          }}>
+            {activos} {activos === 1 ? 'cliente activo' : 'clientes activos'} · Actualizado hoy
+          </span>
+        </div>
         <GrillaPrecios
           clientes={clientes}
           precios={precios}
