@@ -310,7 +310,7 @@ export interface ParFechaCliente { id_control: string; fecha: string }
 // ══ El cliente que no se factura hasta la manana ══════════════════════════════════════
 //
 // Una sola definicion, porque la miran cuatro lugares: esta funcion para no emitir, la
-// pasada de las 8 para emitir, la pantalla de historial para decir por que esa venta sigue
+// pasada de la mañana para emitir, la pantalla de historial para decir por que esa venta sigue
 // ahi, y la ficha del cliente. Ver el comentario de `comprobante_diferido` en lib/types.ts
 // para por que no alcanza con diferir el CAE.
 export function esperaLaManana(cliente?: { comprobante_diferido?: string } | null): boolean {
@@ -334,12 +334,12 @@ export async function emitirPendientes(
     // (ver lib/facturaDuplicada.ts). Nunca se infieren acá: tienen que venir de un click.
     permitirDuplicados?: string[];
     // Emitir TAMBIÉN los clientes que esperan a la mañana (ver `esperaLaManana`). Lo usan
-    // dos cosas y nada más: la pasada de las 8, que es para qué existe el diferido, y el
+    // dos cosas y nada más: la pasada de la mañana, que es para qué existe el diferido, y el
     // botón "Facturar así" de la pantalla, que es un click explícito de Marcos diciendo
     // "esta sale ahora". Todo lo demás —el reparto, el cierre de las 14, la carga de
     // ventas— los saltea, que es el punto.
     incluirDiferidos?: boolean;
-    // Emitir SOLO esos clientes, y ninguno más. Es la pasada de las 8: a esa hora puede
+    // Emitir SOLO esos clientes, y ninguno más. Es la pasada de la mañana: a esa hora puede
     // haber otras ventas PENDIENTE por razones que no tienen nada que ver (Xubio caído
     // anoche, un cliente sin CUIT), y facturarlas de rebote sería emitir comprobantes que
     // nadie pidió a esa hora.
@@ -384,7 +384,7 @@ export async function emitirPendientes(
     // El cliente espera a la mañana y esta corrida no es la de la mañana: se queda
     // PENDIENTE, sin comprobante y sin numero reservado.
     if (difiere && !conDif) return false;
-    // La corrida de las 8 no factura de rebote lo que quedó colgado por otra razón.
+    // La corrida de la mañana no factura de rebote lo que quedó colgado por otra razón.
     if (!difiere && soloDif) return false;
     return true;
   });
@@ -647,7 +647,7 @@ export async function emitirPendientes(
         transaccionid: res.transaccionid, numero: res.numeroDocumento || '', esA, cae: res.cae,
         cliente: cliente as any, etiqueta: nombre,
         // Marca de la ficha (ver comprobante_diferido en lib/types.ts). La factura se crea
-        // igual; el CAE y el mail los hace la pasada de las 8, para que hasta entonces se
+        // igual; el CAE y el mail los hace la pasada de la mañana, para que hasta entonces se
         // pueda corregir en Xubio sin nota de crédito.
       });
       const caeFinal = completado.cae;

@@ -10,7 +10,15 @@ import { nombreClienteVisible } from '@/lib/clientes';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
-// ══ Las 8 de la mañana: facturar lo que esperó a propósito ════════════════════════════
+// ══ Las 7 de la mañana: facturar lo que esperó a propósito ════════════════════════════
+//
+// La hora la fija SOLO el cron de vercel.json: `esperaLaManana` mira el flag de la ficha,
+// no el reloj. Si se cambia el horario, se cambia ahí y se corrigen estos comentarios.
+//
+// Estuvo a las 8 hasta el 21-dic-2026, cuando Marcos la adelantó una hora. Vercel dispara
+// los crons en algún momento DENTRO de la hora programada, no al minuto: con el horario
+// anterior la factura de La Gallega salía siempre cerca de las 8:41, así que con este hay
+// que esperarla cerca de las 7:40, no a las 7 en punto.
 //
 // Hay clientes cuya ficha dice `comprobante_diferido = SI` (hoy, La Gallega). Sus ventas no
 // se facturan el día que se cargan: al cargarlas quedan marcadas PENDIENTE —en
@@ -35,15 +43,20 @@ export const maxDuration = 300;
 // pasar casi todos los días.
 //
 // No creando el comprobante no hay número reservado y no hay nada fuera de orden: la factura
-// sale a las 8 con el número que le toca a las 8. Y el margen para corregir queda igual —se
+// sale a la mañana con el número que le toca a esa hora. Y el margen para corregir queda
+// igual —se
 // corrige la VENTA en la app, que es más fácil que corregir un comprobante en Xubio.
+//
+// Adelantar la hora no come nada de ese margen: el margen es la tarde y la noche ANTERIORES,
+// no la mañana. Entre que cierra el reparto y que sale la factura sigue habiendo toda la
+// noche.
 //
 // ── Por qué `soloDiferidos` ──
 //
-// A las 8 puede haber otras ventas PENDIENTE por razones que no tienen nada que ver: Xubio
-// caído anoche, un cliente sin CUIT, una fila marcada a mano. Facturarlas de rebote sería
-// emitir comprobantes que nadie pidió a esa hora. Esas las levanta el cierre de las 14, que
-// es su lugar.
+// A esta hora puede haber otras ventas PENDIENTE por razones que no tienen nada que ver:
+// Xubio caído anoche, un cliente sin CUIT, una fila marcada a mano. Facturarlas de rebote
+// sería emitir comprobantes que nadie pidió a esta hora. Esas las levanta el cierre de las
+// 14, que es su lugar.
 //
 // `ver=1` muestra qué facturaría sin emitir nada. Es la única forma de probar esto sin
 // mandarle comprobantes a AFIP.
@@ -69,7 +82,7 @@ export async function GET(req: NextRequest) {
     const nombreDe = new Map(clientes.map((c) => [c.id_control, nombreClienteVisible(c) || c.id_control]));
     // ── Solo lo que ya se entrega hoy o antes ──────────────────────────────────────
     //
-    // Las ventas se cargan la tarde anterior, así que a las 8 lo normal es que la fecha de
+    // Las ventas se cargan la tarde anterior, así que a esta hora lo normal es que la fecha de
     // la venta sea HOY: se entrega en un rato y la factura tiene que estar. Pero si alguien
     // carga de madrugada una venta para mañana, emitirla acá sería facturar una entrega que
     // todavía no pasó, y con la fecha de hoy (`fechaDeFactura` no deja poner fechas futuras).
@@ -133,7 +146,7 @@ export async function GET(req: NextRequest) {
     const filasMal = errores.map((e) => `<li style="margin:0 0 6px"><strong>${e.cliente}</strong>${e.fechaVenta ? ` (${e.fechaVenta})` : ''} — ${e.error}</li>`).join('');
 
     const html = `<div style="font-family:system-ui,-apple-system,sans-serif;max-width:640px;margin:0 auto;padding:24px">
-      <h2 style="margin:0 0 4px;font-size:18px;color:#111827">Facturas de las 8</h2>
+      <h2 style="margin:0 0 4px;font-size:18px;color:#111827">Facturas de la ma&ntilde;ana</h2>
       <p style="margin:0 0 20px;font-size:13px;color:#6b7280">
         Ventas que esperaron a la mañana a propósito, como dice la ficha del cliente.
         ${emitidas.length} emitida${emitidas.length === 1 ? '' : 's'} por ${fmt(total)}.
@@ -164,7 +177,7 @@ export async function GET(req: NextRequest) {
       body: JSON.stringify({
         from: 'Xavia App <ventas@xavia.com.ar>',
         to: destinatarios,
-        subject: `Facturas de las 8 — ${emitidas.length} emitida${emitidas.length === 1 ? '' : 's'}`
+        subject: `Facturas de la mañana — ${emitidas.length} emitida${emitidas.length === 1 ? '' : 's'}`
           + `${errores.length ? ` · ${errores.length} CON ERROR` : ''}`,
         html,
       }),
