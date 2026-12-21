@@ -172,7 +172,14 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
       ...KG_LABELS.map((k) => ({ ...k, grupo: 'kg' })),
       ...extras.filter((e) => e.unidad === 'kg').map((e) => ({ key: e.key, label: e.label, grupo: 'kg' })),
     ];
-    return verKg ? [...unidad, ...kg] : unidad;
+    // Los KG van entre la hoja y los elaborados, no al final de todo (Marcos, 21-dic-2026).
+    // Rúcula, crespa y roble por cajón son el MISMO producto que las tres primeras columnas
+    // vendido de otra forma: pegados a ellas se comparan de un vistazo, y mandados al final
+    // quedaban del otro lado de las ensaladas, fuera de la pantalla y con 445px de scroll
+    // horizontal en el medio. Las ensaladas y el berro quedan últimos: son otro negocio.
+    const hoja = unidad.filter((c) => c.grupo === 'hoja');
+    const elaborado = unidad.filter((c) => c.grupo === 'elaborado');
+    return verKg ? [...hoja, ...kg, ...elaborado] : [...hoja, ...elaborado];
   }, [extras, verKg]);
 
   // Una fila por CLIENTE y no por sucursal: el precio es uno solo para todas (decisión de
@@ -197,7 +204,11 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
         const h = historialDeCliente(historial, id, PRODUCTOS_QUE_CUENTAN);
         // Los días desde el último aumento de rúcula o lechuga, que es lo que pinta el
         // semáforo. La misma pregunta que contesta el mail quincenal.
-        const dias = h.tandas.find((t) => t.subio) ? diasEntre(h.tandas.find((t) => t.subio)!.fecha, hoy) : null;
+        // La tanda más reciente que SUBIÓ. De ahí salen las dos cosas que dice la píldora:
+        // hace cuánto fue y de cuánto fue. Los días solos dicen que hace 60 que no se toca,
+        // pero no si lo último fue un 3% o un 30%, que es lo que decide si hay que aumentar.
+        const ultima = h.tandas.find((t) => t.subio);
+        const dias = ultima ? diasEntre(ultima.fecha, hoy) : null;
         const alias = String(c.alias || c.nombre_display || c.nombre_xubio || id);
         return {
           id,
@@ -210,6 +221,8 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
           fila,
           monto: montoDe.get(id) || 0,
           dias,
+          ultimoPct: ultima ? ultima.pctPromedio : null,
+          ultimaFecha: ultima ? ultima.fecha : '',
           semaforo: semaforoDe(dias, DIAS_AMARILLO, DIAS_ROJO),
           inactivo: String(c.activo) === 'NO',
         };
@@ -233,6 +246,8 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
     fila: filaLista(filasLista),
     monto: 0,
     dias: null as number | null,
+    ultimoPct: null as number | null,
+    ultimaFecha: '',
     semaforo: 'verde' as Semaforo,
     inactivo: false,
   }), [filasLista]);
@@ -405,22 +420,57 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
   // cambia es si el próximo guardado de la lista lo alcanza. Los precios que tiene hoy se
   // quedan como están, y el que recién entra sigue mostrando los suyos hasta que la lista
   // se guarde — que es cuando de verdad se decide pisarlos.
-  async function toggleLista(id: string, nombre: string, entra: boolean) {
-    setMsg(null);
-    try {
-      const r = await fetch('/api/admin/clientes-venta', {
-        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id_control: id, lista_precio: entra ? 'SI' : '' }),
-      });
-      if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error || 'No se pudo guardar.');
-      setMsg({ ok: true, texto: entra
-        ? `${nombre} sigue la lista común. Sus precios no cambiaron: van a cambiar la próxima vez que guardes la lista, salvo los que tenga distintos.`
-        : `${nombre} salió de la lista común. Se queda con los precios que tiene ahora.` });
-      router.refresh();
-    } catch (e: any) {
-      setMsg({ ok: false, texto: e?.message || 'No se pudo guardar.' });
+  // ── Entrar o salir de la lista, de a uno o de a muchos ────────────────────────────
+  //
+  // Una sola función para los dos botones —el de la fila y el de la barra de seleccionados—
+  // y no una por cada uno. Son la misma operación: si mañana entrar a la lista tiene que
+  // hacer algo más, hacerlo en dos lugares es hacerlo bien en uno.
+  //
+  // Va de a uno contra la planilla a propósito. Son cinco clientes, no quinientos, y un
+  // PATCH por cliente deja claro cuál falló si falla uno; un lote a medias sobre Sheets
+  // dejaría la mitad adentro sin saber cuál mitad.
+  async function toggleListaIds(ids: string[], entra: boolean) {
+    if (!ids.length) return;
+    setGuardando(true); setMsg(null);
+    const nombreDe = (id: string) => base.find((f) => f.id === id)?.nombreVisible || id;
+    // Se guardan los IDS que fallaron y no sus nombres: dos clientes pueden mostrarse con
+    // el mismo nombre corto, y entonces un fallo de uno taparía al otro en el recuento.
+    const fallados: string[] = [];
+    const hechos: string[] = [];
+    for (const id of ids) {
+      try {
+        const r = await fetch('/api/admin/clientes-venta', {
+          method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id_control: id, lista_precio: entra ? 'SI' : '' }),
+        });
+        if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error || 'error');
+        hechos.push(id);
+      } catch { fallados.push(id); }
     }
+    setGuardando(false);
+    const n = hechos.length;
+    const quien = n === 1 ? nombreDe(hechos[0]) : `${n} clientes`;
+    if (fallados.length) {
+      setMsg({ ok: false, texto: `No se pudo con ${fallados.map(nombreDe).join(', ')}.` + (n ? ` Sí con ${quien}.` : '') });
+    } else {
+      setMsg({ ok: true, texto: entra
+        ? `${quien} ${n === 1 ? 'sigue' : 'siguen'} la lista común. Los precios NO cambiaron todavía: van a cambiar la próxima vez que guardes la lista, salvo los que tengan un precio distinto al de ella.`
+        : `${quien} ${n === 1 ? 'salió' : 'salieron'} de la lista común. Se ${n === 1 ? 'queda' : 'quedan'} con los precios que ${n === 1 ? 'tiene' : 'tienen'} ahora.` });
+      setMarcados(new Set());
+    }
+    router.refresh();
   }
+
+  // De los marcados, quiénes pueden entrar y quiénes pueden salir. Los botones cuentan eso
+  // y no los marcados: marcar cinco donde tres ya están adentro y leer "Pasar a la lista
+  // común (5)" es el botón mintiendo sobre lo que va a hacer.
+  const aLista = useMemo(() => {
+    const ids = [...marcados];
+    return {
+      entran: ids.filter((id) => !idsLista.has(id)),
+      salen: ids.filter((id) => idsLista.has(id)),
+    };
+  }, [marcados, idsLista]);
 
   async function guardar() {
     if (!cambios.length) return;
@@ -534,6 +584,38 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
             </button>
           </div>
         </div>
+
+        {/* ── Lo que se puede hacer con los marcados ───────────────────────────────────
+            Aparece solo cuando hay alguno. Sin esto, pasar cinco clientes a la lista común
+            era abrir cinco filas y tocar cinco veces "propio". */}
+        {marcados.size > 0 && (
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: '9px', marginTop: '11px', flexWrap: 'wrap',
+            padding: '8px 12px', borderRadius: '8px', background: '#F0FDF4', border: '1px solid #BBF7D0',
+          }}>
+            <span style={{ fontSize: '12.5px', fontWeight: 700, color: '#166534' }}>
+              {marcados.size} {marcados.size === 1 ? 'marcado' : 'marcados'}
+            </span>
+            <button type="button" className="btn" disabled={guardando || !aLista.entran.length}
+              onClick={() => toggleListaIds(aLista.entran, true)}
+              style={{ fontSize: '12.5px', padding: '6px 13px' }}>
+              Pasar a la lista común ({aLista.entran.length})
+            </button>
+            <button type="button" disabled={guardando || !aLista.salen.length}
+              onClick={() => toggleListaIds(aLista.salen, false)}
+              style={{
+                fontSize: '12.5px', padding: '6px 13px', borderRadius: '7px', cursor: 'pointer',
+                background: '#fff', color: '#166534', border: '1px solid #BBF7D0',
+                opacity: aLista.salen.length ? 1 : 0.5,
+              }}>
+              Sacar de la lista ({aLista.salen.length})
+            </button>
+            <button type="button" onClick={() => setMarcados(new Set())} disabled={guardando}
+              style={{ fontSize: '12px', background: 'none', border: 'none', color: '#15803d', cursor: 'pointer', marginLeft: 'auto' }}>
+              Desmarcar todos
+            </button>
+          </div>
+        )}
 
         {/* ── Las píldoras ─────────────────────────────────────────────────────────────
             El atajo a la pregunta que trae a esta pantalla: a quién hay que aumentarle.
@@ -718,7 +800,7 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
                               cliente, que es donde se ve cuánto pesa y qué precios tiene.
                               En una pantalla aparte habría que acordarse de los dos. */}
                           <button type="button"
-                            onClick={() => toggleLista(f.id, f.nombreVisible, !idsLista.has(f.id))}
+                            onClick={() => toggleListaIds([f.id], !idsLista.has(f.id))}
                             title={idsLista.has(f.id)
                               ? 'Sigue la lista común. Tocá para sacarlo: se queda con los precios que tiene.'
                               : 'Tiene precios propios. Tocá para que siga la lista común.'}
@@ -734,13 +816,25 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
                       <button type="button" onClick={() => { setHistorialDe(f.id); setCopiado(false); }}
                         title={f.dias === null
                           ? 'Sin aumento registrado de rúcula o lechuga. Ver el historial.'
-                          : `${f.dias} días desde el último aumento de rúcula o lechuga. Ver el historial.`}
+                          : `${f.dias} días desde el último aumento de rúcula o lechuga`
+                            + (f.ultimoPct ? `, del ${Math.round(f.ultimoPct * 10) / 10}% promedio (${fmtDia(f.ultimaFecha)})` : '')
+                            + '. Ver el historial.'}
                         style={{
                           flexShrink: 0, cursor: 'pointer', fontSize: '11px', fontWeight: 700,
                           padding: '3px 9px', borderRadius: '999px', minWidth: '40px',
                           background: c.bg, color: c.fg, border: `1px solid ${c.borde}`,
+                          lineHeight: 1.25,
                         }}>
                         {f.dias === null ? 'S/D' : `${f.dias}d`}
+                        {/* De cuánto fue ese último aumento. "60d" solo dice que hace mucho
+                            que no se toca; con el "+8%" al lado se sabe además si lo último
+                            fue un ajuste de nada o uno de verdad, que es lo que decide si
+                            hay que volver a aumentar o todavía no. */}
+                        {f.ultimoPct ? (
+                          <span style={{ display: 'block', fontSize: '9.5px', fontWeight: 600, opacity: 0.85 }}>
+                            +{Math.round(f.ultimoPct * 10) / 10}%
+                          </span>
+                        ) : null}
                       </button>
                     </div>
                   </td>
@@ -795,7 +889,8 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
                             excepción
                           </span>
                         ) : !tocada && dev !== null && dev !== 0 ? (
-                          <span style={{
+                          <span title={`${dev > 0 ? 'Arriba' : 'Abajo'} de la MEDIANA de la columna (${$(medianas[col.key] || 0)}), que es el precio del medio de todos los clientes. No es el promedio: un precio muy fuera de línea corre el promedio y no la mediana.`}
+                            style={{
                             display: 'block', fontSize: '10px', marginTop: '1px',
                             fontWeight: dev <= DESVIO_AMBAR ? 700 : 500,
                             color: dev <= DESVIO_ROJO ? '#dc2626' : dev <= DESVIO_AMBAR ? '#b45309' : '#16a34a',
