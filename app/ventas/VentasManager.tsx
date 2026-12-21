@@ -1,5 +1,5 @@
 'use client';
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import VentasPorCliente from './VentasPorCliente';
 import { choquesDeCarga } from '@/lib/cargaMezclada';
 import Link from 'next/link';
@@ -326,9 +326,29 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
     setLimpiando(false);
   }
 
-  useEffect(()=>{
-    setLoading(true);setMsg(null);
-    fetch(`/api/ventas/fecha?fecha=${fecha}`).then(r=>r.json()).then((data:VentaDia[])=>{
+  // ── Lo que la pantalla muestra es lo que hay en la planilla ────────────────────────
+  //
+  // Esto era un useEffect y nada mas: se sembraba al entrar y al cambiar de fecha. El
+  // problema aparecia despues de precargar. Precargar GUARDA la venta y, con fecha de hoy
+  // o de mañana, no factura nada: la fila queda en la planilla, sin exportar, esperando al
+  // reparto. Pero la tarjeta se limpiaba igual —se borraba del estado local, que es lo
+  // unico que lee `q()`— y el cliente volvia a decir "sin cargar".
+  //
+  // Para el que esta cargando eso se ve exactamente como que se perdio la venta. Y lo que
+  // venia despues era peor: el boton "Cargar ventas" manda lo que la pantalla TIENE y el
+  // servidor lo compara contra la planilla, asi que las filas invisibles salian como
+  // "esta en la planilla sin facturar pero NO estaba en lo que revisaste" y no se cargaba
+  // nada. (Marcos, 21-dic-2026, cargando el 22/12: "pongo precargar en otros clientes y se
+  // borra lo que puse y no queda cargado".)
+  //
+  // Ahora no se limpia nunca a mano: despues de cada operacion se vuelve a leer la fecha y
+  // la pantalla queda mostrando lo que la planilla tiene sin facturar. Las dos cosas salen
+  // de la misma lectura, asi que no pueden discrepar. Lo que SE facturo desaparece solo,
+  // porque esta lectura solo trae las filas sin exportar — y lo que fallo al facturar se
+  // queda a la vista, que antes tambien se borraba.
+  const cargarDelDia = useCallback((silencioso=false)=>{
+    if(!silencioso){setLoading(true);setMsg(null);}
+    return fetch(`/api/ventas/fecha?fecha=${fecha}`).then(r=>r.json()).then((data:VentaDia[])=>{
       const c:Ctds={}; const ckg:CKG={};
       for(const v of data){
         const key=`${v.id_control}__${v.sucursal}`;
@@ -359,8 +379,9 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       }
       ctdsKgLive.current = ckg;
       setCtds(c); setCtdsKg(ckg); setEsts({}); setEstsKg({}); setPrefijo(nuevoPrefijo);
-    }).catch(()=>{}).finally(()=>setLoading(false));
+    }).catch(()=>{}).finally(()=>{ if(!silencioso) setLoading(false); });
   },[fecha,pedidosFijos]);
+  useEffect(()=>{ cargarDelDia(); },[cargarDelDia]);
 
   // Ventas del mismo día de la semana pasada (para la comparación por cliente) — se
   // recalcula según la fecha seleccionada, no según "hoy" (si no, la comparación quedaba
@@ -594,7 +615,10 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
           + (errFact.length ? `\n\n⚠ No se pudo facturar:\n${errFact.map((e: any) => `• ${e.cliente}: ${e.error}`).join('\n')}` : '')
           + `\n\nEl resto se factura cuando el reparto confirme la entrega. Lo que nadie confirme, a las 14.`);
         setMsg(null);
-        setCtds({});setEsts({});setCtdsKg({});ctdsKgLive.current={};setFc({});
+        // Lo mismo que en la tarjeta por cliente: con `soloCargar` no se facturó nada, así
+        // que vaciar la pantalla haría desaparecer ventas que están cargadas y vivas.
+        setEsts({});setEstsKg({});setFc({});
+        await cargarDelDia(true);
         cargarVentasSemana();
         setExp(false);
         return;
@@ -616,7 +640,11 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       // terminar siempre en la misma pantalla.
       if (!j.acuse) setMsg({t: nErr>0 && nEmit===0 ? 'err' : 'ok', s: txt});
       else setMsg(null);
-      setCtds({});setEsts({});setCtdsKg({});ctdsKgLive.current={};setFc({});
+      // Acá sí se emitió. Releer en vez de vaciar hace la diferencia justo cuando algo
+      // falla: lo que se facturó desaparece solo (queda exportado) y lo que NO se pudo
+      // emitir se queda en pantalla, cargado, en vez de borrarse junto con el resto.
+      setEsts({});setEstsKg({});setFc({});
+      await cargarDelDia(true);
       cargarVentasSemana();
     }catch(err:any){setMsg({t:'err',s:err.message});}
     setExp(false);
@@ -683,10 +711,16 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
             : alCargar.length
               ? `\n\nFacturado y enviado al cliente:\n${alCargar.map((x)=>`• ${x}`).join('\n')}`
               : '\n\nQueda cargada, todavía SIN facturar. La factura sale cuando el reparto confirme la entrega, o a las 14 si nadie la toca.'));
-      // Solo se limpia lo de ESE cliente: lo que haya tipeado para otros sigue ahí.
-      const suyas=new Set(filas.filter(f=>String(f.id_control)===String(idControl)).map(f=>`${f.id_control}__${f.sucursal}`));
-      setCtds(p=>Object.fromEntries(Object.entries(p).filter(([k])=>!suyas.has(k))) as any);
-      setCtdsKg(p=>{const n=Object.fromEntries(Object.entries(p).filter(([k])=>!suyas.has(k)));ctdsKgLive.current=n as any;return n as any;});
+      // ── No se borra nada: se vuelve a leer la planilla ───────────────────────────
+      //
+      // Antes se limpiaba del estado local lo de ESE cliente, dando por hecho que ya no
+      // hacía falta mostrarlo. Con fecha de hoy o de mañana eso es falso: precargar guarda
+      // la venta y no factura, así que la fila sigue viva y sin facturar — y la tarjeta
+      // pasaba a decir "sin cargar" como si se hubiera perdido.
+      //
+      // Releer deja las dos cosas iguales por construcción: lo facturado se va solo (esta
+      // lectura trae únicamente lo no exportado) y lo precargado se queda a la vista.
+      await cargarDelDia(true);
       cargarVentasSemana();
       setExp(false);
       return {ok:true};
