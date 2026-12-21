@@ -4,6 +4,17 @@ a { color: #059669; text-decoration: none; }
 button { cursor: pointer; font-family: inherit; font-size: 13px; }
 button:disabled { cursor: not-allowed; opacity: 0.6; }
 input, select, textarea { font-family: inherit; font-size: 13px; padding: 8px 10px; border: 1px solid #e5e7eb; border-radius: 6px; background: white; width: 100%; }
+/* Un checkbox no es un campo de texto. El width:100% de la linea de arriba tambien le
+   pegaba a el, asi que cada casilla se estiraba hasta el ancho de lo que la contuviera.
+   En la grilla de Precios media 229px: se comia la celda entera, dejaba el nombre del
+   cliente en 0px de ancho —invisible, aunque estaba ahi— y empujaba el badge de dias
+   encima de la columna de rucula. La barra de filtros de esa misma pantalla partia sus
+   etiquetas en tres renglones por lo mismo. Visto en produccion el 21-dic-2026 y
+   confirmado midiendo la celda en el navegador. */
+input[type="checkbox"], input[type="radio"] {
+  width: 16px; height: 16px; min-width: 16px; padding: 0; flex-shrink: 0;
+  accent-color: #059669; vertical-align: middle;
+}
 input:focus, select:focus, textarea:focus { outline: none; border-color: #059669; box-shadow: 0 0 0 3px rgba(5,150,105,0.1); }
 input:disabled { background: #f9fafb; color: #6b7280; cursor: not-allowed; }
 label { display: block; font-size: 11px; margin-bottom: 4px; color: #6b7280; text-transform: uppercase; letter-spacing: 0.3px; }

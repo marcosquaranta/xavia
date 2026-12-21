@@ -1,5 +1,5 @@
 'use client';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import type { ClienteVenta, PrecioVenta } from '@/lib/types';
@@ -108,7 +108,8 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
   const [edit, setEdit] = useState<Record<string, string>>({});
   const [guardando, setGuardando] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; texto: string } | null>(null);
-  const [verKg, setVerKg] = useState(false);
+  // Null mientras nadie haya tocado el tilde: ahi manda lo que diga la planilla.
+  const [verKgManual, setVerKgManual] = useState<boolean | null>(null);
   const [soloActivos, setSoloActivos] = useState(true);
   const [busca, setBusca] = useState('');
   const [filtro, setFiltro] = useState<Filtro>('todos');
@@ -119,6 +120,45 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
   // El aumento masivo que se está por aplicar.
   const [pctMasivo, setPctMasivo] = useState('');
   const [marcados, setMarcados] = useState<Set<string>>(new Set());
+
+  // ── Las columnas por cajon no son un extra ──────────────────────────────────────
+  //
+  // Hay clientes que compran SOLO por cajon, y sus precios viven unicamente en las
+  // columnas KG. Con el tilde apagado la grilla les mostraba un guion en TODAS las
+  // casillas, como si no tuvieran ningun precio cargado. Eso le pegaba justo a los mas
+  // grandes: al 21-dic-2026, Mamina ($10,82M en 60 dias, el primero por facturacion) y
+  // Select Food ($5,54M, el quinto) se veian vacios enteros.
+  //
+  // Asi que el tilde arranca prendido si la planilla tiene alguno de esos, y apagado si
+  // no hay ninguno. Tocarlo manda sobre eso: lo que se decide aca es solo con que vista
+  // se abre la pantalla, no que puede mirar uno.
+  const hayClienteSoloKg = useMemo(() => {
+    const keysKg = [...KG_LABELS.map((k) => k.key), ...extras.filter((e) => e.unidad === 'kg').map((e) => e.key)];
+    const keysUnidad = [...ARTICULOS_UNIDAD.map((a) => a.key), ...extras.filter((e) => e.unidad === 'unidad').map((e) => e.key)];
+    const cargado = (p: PrecioVenta, k: string) => Number((p as unknown as Record<string, unknown>)[k]) > 0;
+    return precios.some((p) => keysKg.some((k) => cargado(p, k)) && !keysUnidad.some((k) => cargado(p, k)));
+  }, [precios, extras]);
+  const verKg = verKgManual ?? hayClienteSoloKg;
+
+  // ── Que el tilde del cajon se note ──────────────────────────────────────────────
+  //
+  // Las columnas KG se agregan AL FINAL, y la tabla no entra en la pantalla: al tildar
+  // pasa de 1.052 a 1.478 px de ancho, con 445 px de scroll a la derecha. Las columnas
+  // nuevas aparecian fuera de la vista, asi que desde el asiento de Marcos tildar la
+  // casilla no hacia nada —fue literalmente lo que reporto el 21-dic-2026— y lo unico
+  // que podia concluir es que el tilde estaba roto. Ahora la tabla se corre sola hasta
+  // donde aparecieron, y vuelve al principio al destildar.
+  //
+  // No corre en el primer render: si la pantalla ya abre con las KG a la vista (porque
+  // hay clientes que solo compran por cajon), arrancar con la tabla scrolleada a la
+  // derecha esconderia la rucula, que es por lo que se entra aca.
+  const cajaTabla = useRef<HTMLDivElement | null>(null);
+  const yaMontado = useRef(false);
+  useEffect(() => {
+    if (!yaMontado.current) { yaMontado.current = true; return; }
+    const el = cajaTabla.current;
+    if (el) el.scrollTo({ left: verKg ? el.scrollWidth : 0, behavior: 'smooth' });
+  }, [verKg]);
 
   const columnas = useMemo(() => {
     const unidad = [
@@ -374,7 +414,7 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
             style={{ fontSize: '12.5px', padding: '7px 11px', width: '210px', borderRadius: '7px', border: '1px solid #E2E8F0' }} />
 
           <label style={{ fontSize: '12.5px', color: '#475569', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <input type="checkbox" checked={verKg} onChange={(e) => setVerKg(e.target.checked)} />
+            <input type="checkbox" checked={verKg} onChange={(e) => setVerKgManual(e.target.checked)} />
             Ver precios por cajón
           </label>
           <label style={{ fontSize: '12.5px', color: '#475569', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '6px' }}>
@@ -431,7 +471,7 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
       )}
 
       {/* ── La tabla ────────────────────────────────────────────────────────────────── */}
-      <div style={{ overflow: 'auto', maxHeight: '72vh', border: '1px solid #E2E8F0', borderRadius: '10px', background: '#fff' }}>
+      <div ref={cajaTabla} style={{ overflow: 'auto', maxHeight: '72vh', border: '1px solid #E2E8F0', borderRadius: '10px', background: '#fff' }}>
         <table style={{ borderCollapse: 'separate', borderSpacing: 0, fontSize: '12px', width: '100%' }}>
           <thead>
             <tr>
