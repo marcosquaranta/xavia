@@ -13,7 +13,7 @@ import {
 import { nombreClienteVisible } from '@/lib/clientes';
 import { HOJA_COBROS, type CobroRegistrado } from '@/lib/cobros';
 import { getCuentas, getCobranzas, getComprobantes, type CuentaXubio } from '@/lib/xubio';
-import { facturasPorCliente, type FacturaCliente } from '@/lib/facturasCliente';
+import { facturasPorCliente, notasSinAplicar, notasYaAplicadas, type FacturaCliente, type NotaSuelta } from '@/lib/facturasCliente';
 import { cuentasFaltantes } from '@/lib/cuentasCobro';
 import { sugerirCombinaciones } from '@/lib/conciliacionCobro';
 import { claveComprobante } from '@/lib/comprobantes';
@@ -235,6 +235,11 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
   // Separado del anterior a propósito: uno es lo poco que la bandeja necesita siempre, el
   // otro es el detalle completo que solo se arma cuando se abre el resumen.
   const impagasCliente: Record<string, FacturaCliente[]> = {};
+  // Las notas de crédito vivas en Xubio que no le bajan ninguna factura a nadie. No
+  // cambian ningún número de esta pantalla: se muestran al lado de la deuda, porque hasta
+  // ahora no restaban Y no se veían, que es lo que hacía que el total no se pudiera
+  // explicar. Ver notasSinAplicar() en lib/facturasCliente.ts.
+  let notasSueltas: Record<string, NotaSuelta[]> = {};
   let cuentasXubio: CuentaXubio[] = [];
   let errorCuentas: string | null = null;
   // Cuánto debe cada cliente y desde cuándo. Sale de las MISMAS facturas que ya se arman
@@ -251,6 +256,10 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
     // sabía y no lo decía.
     const cortesReparto = new Map<string, { numero: string; fecha: string; importe: number; restaba: number }>();
     const todas = facturasPorCliente(comps, cobros, clientes, saldadasSet, cobs, imputadas, ajustes, { cortes: cortesReparto });
+    // Las mismas correcciones que ya se usaron para restar deciden qué cuenta como
+    // aplicada: lo que resta y lo que queda suelto tienen que salir de la misma fuente, o
+    // una nota podría figurar en los dos lados o en ninguno.
+    notasSueltas = notasSinAplicar(comps, clientes, notasParaDeuda, notasYaAplicadas(ajustes));
     cortesPorCliente = Object.fromEntries(cortesReparto);
     for (const [id, fs] of Object.entries(todas)) {
       // Impaga = ni imputada desde la app, ni cubierta por los cobros de Xubio, ni dada por
@@ -595,6 +604,7 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
                 }))
                 .sort((a, b) => a.nombre.localeCompare(b.nombre))}
               facturasPorCliente={impagasCliente}
+              notasSueltas={notasSueltas}
               conRecordatorio={[...conRecordatorio]}
               revisiones={revisionesUI}
               diasRevisionVieja={DIAS_REVISION_VIEJA}

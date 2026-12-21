@@ -436,3 +436,108 @@ export function facturasPorCliente(
   if (diagnostico) diagnostico.cobradoSinImputar = cobradoPorCliente;
   return out;
 }
+
+// ── Las notas de crédito que no le bajan la deuda a nadie ────────────────────────────
+//
+// Una NC solo baja una factura si la app la tiene linkeada: fila en NotasCredito, estado
+// 'emitida', y `numero_factura` apuntando a la factura. Si falta cualquiera de esas tres
+// cosas, la nota no resta nada — y hasta el 21-dic-2026 TAMPOCO SE VEÍA. Esa es la parte
+// grave: el cliente figuraba debiendo el bruto y no había nada en pantalla que explicara
+// por qué, ni que avisara que existía un crédito dando vueltas.
+//
+// Marcos lo encontró con Refinería (CARLOS AVALLE en Xubio) el 21-dic-2026. Cuatro
+// facturas por $423.215, y dos notas de $124.544,55 cada una emitidas el 12/12 contra la
+// 1079. En Xubio las dos están vivas, sin marca de baja. En la app las dos figuran
+// 'anulada', así que no restaban nada y la pantalla decía $423.216.
+//
+// Hay tres maneras de quedar afuera y las tres pasan seguido:
+//
+//   · ANULADA EN LA APP, VIVA EN XUBIO. Alguien marcó la fila; el comprobante fiscal
+//     sigue existiendo. Gana Xubio: el cliente descuenta lo que dice ARCA.
+//   · SIN FACTURA ASIGNADA. El barrido de CAE registra las notas emitidas fuera de la app,
+//     pero no puede saber qué factura acreditan: Xubio no lo expone. Quedan con
+//     `numero_factura` vacío. Al 21-dic-2026 eran cinco: tres de La Gallega y dos de
+//     Rosental.
+//   · NI SIQUIERA REGISTRADA. Está en Xubio y no en la hoja.
+//
+// Esto NO las imputa. No puede: a qué factura va una nota suelta es una decisión, y
+// decidirla sola sería inventar plata movida de lugar. Lo que hace es mostrarlas al lado
+// de la deuda, con el motivo, para que la decisión se pueda tomar mirando el dato.
+
+export interface NotaSuelta {
+  numero: string;
+  fecha: string;
+  // Lo que acredita, en positivo y según Xubio: es el número con IVA que el cliente
+  // descuenta de verdad. La hoja de la app guarda el neto y da 10,5% menos.
+  importe: number;
+  motivo: string;
+}
+
+export function notasSinAplicar(
+  comprobantes: any[],
+  clientes: ClienteVenta[],
+  // La hoja NotasCredito, solo para poder decir POR QUÉ cada una quedó afuera.
+  notasApp: { numero_nc?: string; numero_factura?: string; estado?: string; usuario?: string }[],
+  // Claves de las notas que YA se están restando de alguna factura.
+  aplicadas: Set<string>,
+): Record<string, NotaSuelta[]> {
+  const porNombre = indicePorNombre(clientes);
+  const filaDe = new Map<string, { numero_factura?: string; estado?: string; usuario?: string }>();
+  for (const n of notasApp || []) {
+    const k = claveComprobante(n?.numero_nc);
+    if (!k) continue;
+    // Si el mismo número está varias veces, gana la que tenga factura asignada: es la que
+    // explica mejor por qué debería estar restando.
+    const previa = filaDe.get(k);
+    if (!previa || (!String(previa.numero_factura || '').trim() && String(n?.numero_factura || '').trim())) {
+      filaDe.set(k, n);
+    }
+  }
+
+  const out: Record<string, NotaSuelta[]> = {};
+  for (const c of comprobantes || []) {
+    if (Number(c?.tipo) !== 3) continue;
+    if (c?.baja) continue;
+    const k = claveComprobante(c?.numeroDocumento ?? c?.numero);
+    if (!k || aplicadas.has(k)) continue;
+    const id = porNombre.get(norm(nombreClienteComprobante(c)));
+    if (!id) continue;
+    const importe = Math.abs(Math.round(Number(c?.importetotal ?? c?.importe) || 0));
+    if (importe <= 0) continue;
+
+    const fila = filaDe.get(k);
+    const estado = String(fila?.estado || '').trim().toLowerCase();
+    let motivo: string;
+    if (!fila) {
+      motivo = 'Está en Xubio y no en la app: se emitió por afuera y nadie la registró.';
+    } else if (estado && estado !== 'emitida') {
+      motivo = `En la app figura ${estado}, pero en Xubio está viva. Manda Xubio: es el comprobante que ARCA autorizó.`;
+    } else if (!String(fila.numero_factura || '').trim()) {
+      motivo = String(fila.usuario || '').includes('cron')
+        ? 'Sin factura asignada: la registró el barrido de CAE, que no puede saber cuál acredita.'
+        : 'Sin factura asignada.';
+    } else {
+      motivo = `Apunta a ${fila.numero_factura}, que no está en esta lista.`;
+    }
+
+    const l = out[id] || [];
+    l.push({ numero: String(c?.numeroDocumento ?? c?.numero ?? ''), fecha: soloFecha(c?.fecha), importe, motivo });
+    out[id] = l;
+  }
+  for (const l of Object.values(out)) l.sort((a, b) => (a.fecha < b.fecha ? 1 : -1));
+  return out;
+}
+
+// Las claves de las notas que SÍ se están restando, sacadas de las correcciones ya
+// calculadas. Se arma acá para que "aplicada" quiera decir exactamente lo mismo de los dos
+// lados: lo que resta y lo que queda suelto salen de la misma fuente.
+export function notasYaAplicadas(correcciones: Map<string, CorreccionFactura>): Set<string> {
+  const s = new Set<string>();
+  for (const c of correcciones.values()) {
+    for (const n of c.notas || []) {
+      const k = claveComprobante(n.numero);
+      if (k) s.add(k);
+    }
+  }
+  return s;
+}
