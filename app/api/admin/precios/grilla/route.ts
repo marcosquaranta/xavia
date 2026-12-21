@@ -42,6 +42,9 @@ export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const pedidos: CambioPedido[] = Array.isArray(body?.cambios) ? body.cambios : [];
+    // Pisar las excepciones, solo en este guardado. No se guarda en ningun lado: viene
+    // marcado desde la pantalla cada vez que se quiere, y se apaga al terminar.
+    const forzarLista = body?.forzar_lista === true;
     if (!pedidos.length) return NextResponse.json({ error: 'sin_cambios' }, { status: 400 });
 
     const clavesTodas = [...PROD_KEYS, ...(await leerArticulosExtra()).map((a) => a.key)];
@@ -70,6 +73,7 @@ export async function POST(req: NextRequest) {
     // que escribiera por un atajo propio seria una segunda forma de cambiar un precio, y
     // el dia que los numeros no cierren habria dos lugares donde buscar.
     let respetadas: ReparticionLista['respetadas'] = [];
+    let pisadas: ReparticionLista['pisadas'] = [];
     let repartidos = 0;
     const idxLista = pedidos.findIndex((p) => esFilaLista(p));
     // Se saca de la cola: su fila va a PreciosLista y no a Precios, así que no puede pasar
@@ -77,8 +81,9 @@ export async function POST(req: NextRequest) {
     const pedidoLista = idxLista >= 0 ? pedidos.splice(idxLista, 1)[0] : undefined;
     if (pedidoLista) {
       const clientes = await readSheet<ClienteVenta>('Clientes').catch(() => [] as ClienteVenta[]);
-      const rep = repartirLista(pedidoLista.precios || {}, filaLista(filasLista), clientes, precios);
+      const rep = repartirLista(pedidoLista.precios || {}, filaLista(filasLista), clientes, precios, { forzar: forzarLista });
       respetadas = rep.respetadas;
+      pisadas = rep.pisadas;
       const nombreDe = new Map(clientes.map((c) => [String(c.id_control), String((c as any).nombre_xubio || '')]));
       const clave = (id: string, suc: string) => `${id}||${suc}`;
       const yaPedido = new Map(pedidos.map((p) => [clave(String(p.id_control || '').trim(), String(p.sucursal_obs || '').trim()), p]));
@@ -221,6 +226,7 @@ export async function POST(req: NextRequest) {
       // nombro tiene que decir a cuantos toco.
       repartidos,
       respetadas,
+      pisadas,
       // Con nombre y no solo un número: si quedó a medias, hay que poder decir cuáles.
       fallados,
     }, { status: fallados.length && !guardados.length ? 500 : 200 });

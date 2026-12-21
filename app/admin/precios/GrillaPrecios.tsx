@@ -110,6 +110,10 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
   // no una comparación de toda la tabla contra sí misma.
   const [edit, setEdit] = useState<Record<string, string>>({});
   const [guardando, setGuardando] = useState(false);
+  // Pisar las excepciones en el próximo guardado. Es de una vez: se apaga sola al guardar.
+  // Un "ignorar siempre las excepciones" haría que la excepción no signifique nada, y
+  // entonces no hace falta la excepción.
+  const [forzarLista, setForzarLista] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; texto: string } | null>(null);
   // Null mientras nadie haya tocado el tilde: ahi manda lo que diga la planilla.
   const [verKgManual, setVerKgManual] = useState<boolean | null>(null);
@@ -350,6 +354,36 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
 
   const totalCeldas = cambios.reduce((a, c) => a + Object.keys(c.precios).length, 0);
 
+  // ── Pisar las excepciones: alinear a todos con la lista ───────────────────────────
+  //
+  // Forzar no manda solo las celdas editadas: manda la lista ENTERA. "Pisar las
+  // excepciones" quiere decir que después de guardar nadie que siga la lista tenga un
+  // precio distinto al de ella, y eso no se consigue con las dos celdas que uno tocó —
+  // la excepción de Pablito en crespa sobreviviría porque nadie tocó crespa, y para
+  // alcanzarla habría que escribir otro número y volver atrás.
+  //
+  // Se arma sobre TODAS las claves y no sobre `columnas`: con el tilde del cajón apagado
+  // las columnas KG no están en la grilla, y forzar se saltearía justo las tres celdas
+  // que más excepciones tienen.
+  const clavesTodas = useMemo(() => [
+    ...ARTICULOS_UNIDAD.map((a) => a.key),
+    ...KG_LABELS.map((k) => k.key),
+    ...extras.map((e) => e.key),
+  ], [extras]);
+
+  const pedidoListaForzado = useMemo(() => {
+    if (!forzarLista) return null;
+    const precs: Record<string, number> = {};
+    for (const k of clavesTodas) {
+      const g = guardado(listaUI, k);
+      if (g > 0) precs[k] = g;
+    }
+    // Lo que se está escribiendo ahora le gana a lo guardado.
+    const editado = cambios.find((c) => c.id === ID_LISTA);
+    if (editado) Object.assign(precs, editado.precios);
+    return Object.keys(precs).length ? precs : null;
+  }, [forzarLista, clavesTodas, listaUI, cambios]);
+
   // ── Qué va a pasar si guardás la lista, ANTES de guardarla ────────────────────────
   //
   // Guardar la lista le cambia el precio a clientes que no están tocados en pantalla, y la
@@ -362,10 +396,10 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
   // hecha acá daría un número que a veces no coincide con lo que después pasa, y un aviso
   // que miente es peor que no tener aviso.
   const previoLista = useMemo(() => {
-    const dela = cambios.find((c) => c.id === ID_LISTA);
+    const dela = pedidoListaForzado ?? cambios.find((c) => c.id === ID_LISTA)?.precios;
     if (!dela) return null;
-    return repartirLista(dela.precios, listaUI.fila, clientes, precios);
-  }, [cambios, listaUI, clientes, precios]);
+    return repartirLista(dela, listaUI.fila, clientes, precios, { forzar: forzarLista });
+  }, [cambios, pedidoListaForzado, forzarLista, listaUI, clientes, precios]);
 
   // ── A quiénes les va a pegar el aumento masivo ────────────────────────────────────
   //
@@ -480,8 +514,28 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
     if (previoLista && previoLista.destinos.length) {
       const n = previoLista.destinos.length;
       const r = previoLista.respetadas.length;
+      const pis = previoLista.pisadas;
+      // Las pisadas se nombran UNA POR UNA, con el precio que tenían y el que van a tener.
+      // Forzar borra decisiones que alguien tomó a mano; "4 celdas" no deja ver cuáles ni
+      // permite darse cuenta de que una de ellas era el precio negociado de alguien.
+      const detalle = pis.slice(0, 12).map((x) => {
+        const quien = base.find((f) => f.id === x.id_control)?.nombreVisible || x.id_control;
+        const flecha = x.precioLista < x.precioCliente ? '  ◀ BAJA' : '';
+        return `· ${quien} — ${etiqueta(x.producto)}: ${$(x.precioCliente)} → ${$(x.precioLista)}${flecha}`;
+      }).join('\n');
+      // Las que BAJAN, aparte y primero. Alinear con la lista no es lo mismo que aumentar:
+      // a quien hoy cobra más que la lista, forzar le baja el precio. Es plata que se deja
+      // de facturar, y es el único efecto de este botón que nadie espera al tocarlo.
+      const bajan = pis.filter((x) => x.precioLista < x.precioCliente);
       const ok = window.confirm(
         `La lista común le va a cambiar el precio a ${n} ${n === 1 ? 'cliente' : 'clientes'} que la ${n === 1 ? 'sigue' : 'siguen'}.`
+        + (bajan.length
+          ? `\n\n⚠ A ${bajan.length === 1 ? 'UNA CELDA LE BAJA' : `${bajan.length} CELDAS LES BAJA`} EL PRECIO: hoy cobran más que la lista.`
+          : '')
+        + (pis.length
+          ? `\n\nPISA ${pis.length} ${pis.length === 1 ? 'EXCEPCIÓN' : 'EXCEPCIONES'}:\n${detalle}`
+            + (pis.length > 12 ? `\n… y ${pis.length - 12} más.` : '')
+          : '')
         + (r ? `\n\n${r} ${r === 1 ? 'celda queda' : 'celdas quedan'} sin tocar por tener un precio distinto al de la lista.` : '')
         + `\n\nTodo queda registrado en el historial de precios, cliente por cliente.`,
       );
@@ -494,7 +548,17 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
         body: JSON.stringify({
           // Una entrada por sucursal: la hoja tiene una fila por sucursal y el precio va
           // igual en todas.
-          cambios: cambios.flatMap((c) => c.sucursales.map((suc) => ({
+          forzar_lista: forzarLista,
+          // Con forzar, el pedido de la lista lleva la lista entera y no solo lo editado.
+          // Si además no se tocó ninguna celda de la lista, igual hay que mandarla: "pisar
+          // las excepciones" sin cambiar ningún precio es alinear a todos con lo que la
+          // lista ya dice, que es una operación válida y la más común de las dos.
+          cambios: [
+            ...cambios.map((c) => (c.id === ID_LISTA && pedidoListaForzado ? { ...c, precios: pedidoListaForzado } : c)),
+            ...(pedidoListaForzado && !cambios.some((c) => c.id === ID_LISTA)
+              ? [{ id: ID_LISTA, nombre: NOMBRE_LISTA, nombreCompleto: '', sucursales: [SUCURSAL_LISTA], precios: pedidoListaForzado }]
+              : []),
+          ].flatMap((c) => c.sucursales.map((suc) => ({
             id_control: c.id, nombre_cliente: c.nombreCompleto, sucursal_obs: suc, precios: c.precios,
           }))),
         }),
@@ -509,11 +573,16 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
         // celdas dejó intactas por ser excepción. Si no, la lista mueve plata en silencio.
         const rep = Number(j?.repartidos) || 0;
         const resp = Array.isArray(j?.respetadas) ? j.respetadas.length : 0;
+        const pis = Array.isArray(j?.pisadas) ? j.pisadas.length : 0;
         setMsg({ ok: true, texto: `✓ ${totalCeldas} ${totalCeldas === 1 ? 'precio guardado' : 'precios guardados'} en ${cambios.length} ${cambios.length === 1 ? 'cliente' : 'clientes'}.`
           + (rep ? ` La lista común bajó a ${rep} ${rep === 1 ? 'fila' : 'filas'} más.` : '')
+          + (pis ? ` Se ${pis === 1 ? 'pisó 1 excepción' : `pisaron ${pis} excepciones`}: ${pis === 1 ? 'quedó' : 'quedaron'} con el precio de la lista. Está en el historial, cliente por cliente.` : '')
           + (resp ? ` ${resp} ${resp === 1 ? 'celda quedó' : 'celdas quedaron'} sin tocar por ser excepción.` : '') });
         setEdit({});
         setMarcados(new Set());
+        // El tilde se apaga solo. Dejarlo prendido haría que el siguiente guardado —uno
+        // cualquiera, de una celda— pisara todas las excepciones sin que nadie lo pidiera.
+        setForzarLista(false);
       }
       router.refresh();
     } catch (e: any) {
@@ -728,10 +797,26 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
                     : `${idsLista.size} ${idsLista.size === 1 ? 'cliente la sigue' : 'clientes la siguen'}`}
                 </span>
                 {previoLista && (
-                  <span style={{ display: 'block', fontSize: '10px', marginTop: '2px', fontWeight: 700, color: '#1d4ed8' }}>
+                  <span style={{ display: 'block', fontSize: '10px', marginTop: '2px', fontWeight: 700, color: previoLista.pisadas.length ? '#7c3aed' : '#1d4ed8' }}>
                     al guardar: {previoLista.destinos.length} {previoLista.destinos.length === 1 ? 'cliente' : 'clientes'}
-                    {previoLista.respetadas.length > 0 && `, ${previoLista.respetadas.length} exc.`}
+                    {previoLista.pisadas.length > 0 && `, pisa ${previoLista.pisadas.length} exc.`}
+                    {previoLista.respetadas.length > 0 && `, respeta ${previoLista.respetadas.length} exc.`}
                   </span>
+                )}
+                {/* ── Pisar las excepciones, por esta vez ──────────────────────────────
+                    Aparece solo si hay alguna excepción que pisar: un tilde que no hace
+                    nada invita a probarlo para ver qué hace, y lo que hace es irreversible
+                    salvo yendo al historial. Al tildarlo, la lista entera —no solo lo que
+                    estés editando— baja a todos los que la siguen. */}
+                {idsLista.size > 0 && (
+                  <label title="Alinea a TODOS los que siguen la lista con el precio de la lista, incluidas las celdas que hoy tienen otro precio. Vale solo para este guardado: después se apaga."
+                    style={{ display: 'flex', alignItems: 'center', gap: '5px', marginTop: '4px', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={forzarLista} disabled={guardando}
+                      onChange={(e) => setForzarLista(e.target.checked)} />
+                    <span style={{ fontSize: '10.5px', fontWeight: forzarLista ? 700 : 500, color: forzarLista ? '#7c3aed' : '#64748b' }}>
+                      pisar las excepciones
+                    </span>
+                  </label>
                 )}
               </td>
               {columnas.map((col, i) => {

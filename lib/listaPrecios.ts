@@ -114,6 +114,17 @@ export interface ReparticionLista {
   destinos: { id_control: string; precios: Record<string, number> }[];
   // Las celdas que quedaron afuera por ser excepción, para poder decirlo.
   respetadas: { id_control: string; producto: string; precioCliente: number }[];
+  // Las que se pisaron porque se forzó. Se informan una por una, con el precio que tenían:
+  // forzar borra una decisión que alguien tomó a mano, y el único rastro que queda es el
+  // historial. Decir cuántas fueron no alcanza — hay que poder ver cuáles.
+  pisadas: { id_control: string; producto: string; precioCliente: number; precioLista: number }[];
+}
+
+export interface OpcionesReparto {
+  // Pisar las excepciones en ESTE guardado. No se guarda en ningún lado: es una decisión
+  // de una vez, no un modo. Un "ignorar siempre las excepciones" convertiría la excepción
+  // en algo que no significa nada, y entonces no hace falta la excepción.
+  forzar?: boolean;
 }
 
 // A qué clientes les toca el precio nuevo de la lista.
@@ -126,7 +137,9 @@ export function repartirLista(
   listaVieja: PrecioVenta | undefined,
   clientes: ClienteVenta[],
   precios: PrecioVenta[],
+  opciones?: OpcionesReparto,
 ): ReparticionLista {
+  const forzar = !!opciones?.forzar;
   const sigue = clientesDeLista(clientes);
   const porCliente = new Map<string, PrecioVenta>();
   for (const p of precios || []) {
@@ -139,6 +152,7 @@ export function repartirLista(
 
   const destinos: ReparticionLista['destinos'] = [];
   const respetadas: ReparticionLista['respetadas'] = [];
+  const pisadas: ReparticionLista['pisadas'] = [];
 
   for (const [id, fila] of porCliente) {
     const paraEste: Record<string, number> = {};
@@ -148,8 +162,11 @@ export function repartirLista(
       // Excepción contra la lista VIEJA: el cliente tenía algo distinto de lo que la
       // lista decía, así que alguien lo decidió a mano y la lista no lo pisa.
       if (esExcepcion(actual, vieja)) {
-        respetadas.push({ id_control: id, producto, precioCliente: num(actual) });
-        continue;
+        if (!forzar) {
+          respetadas.push({ id_control: id, producto, precioCliente: num(actual) });
+          continue;
+        }
+        pisadas.push({ id_control: id, producto, precioCliente: num(actual), precioLista: num(valor) });
       }
       if (num(actual) === num(valor)) continue; // ya lo tiene
       paraEste[producto] = valor;
@@ -157,5 +174,5 @@ export function repartirLista(
     if (Object.keys(paraEste).length) destinos.push({ id_control: id, precios: paraEste });
   }
 
-  return { destinos, respetadas };
+  return { destinos, respetadas, pisadas };
 }
