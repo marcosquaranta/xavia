@@ -369,7 +369,6 @@ export interface Destacado {
 
 // Para los links del mail. Un mail no tiene origen: una ruta relativa no lleva a ningún
 // lado desde Gmail.
-const BASE_APP = 'https://xavia-self.vercel.app';
 
 const UMBRAL_CLIENTE_PCT = 30;      // % de cambio de un cliente semana vs. semana
 const UMBRAL_CLIENTE_UNIDADES = 150; // ...y además tiene que mover volumen, para que un
@@ -1623,16 +1622,24 @@ export function construirHtml(d: ReporteSemanalData): string {
   // todo lo que sea Juan Pablo abajo de un título que diga Juan Pablo Ventas y todo lo
   // operativo abajo de uno que diga Operaciones Marcelo".
   //
-  // Y abajo de cada bloque, el botón para contestar: cada uno abre SUS temas, escribe una
-  // línea en cada uno y manda el resumen. Sin eso el reporte es de una sola dirección —
+  // Y abajo de cada bloque, cómo contestar. Sin eso el reporte es de una sola dirección —
   // sale, se lee, y lo que cada uno hizo al respecto no vuelve nunca.
+  //
+  // Hasta el 21-dic-2026 esto era un botón verde que abría /reporte/responder en la app.
+  // Marcos lo sacó: "que tenga que entrar a la app para contestar es una cagada". Tenía
+  // razón y el costo era invisible desde acá — para contestar una línea había que abrir el
+  // navegador, iniciar sesión y encontrar la pantalla, cuando el mail ya estaba abierto.
+  //
+  // Ahora se contesta respondiendo el mail. Para que eso funcione el envío lleva `reply_to`
+  // con los mismos destinatarios del reporte (ver más abajo): el reporte sale de
+  // ventas@xavia.com.ar, que ya no recibe —el 18-dic-2026 rebotó con 550 una respuesta de
+  // Juan Pablo— así que sin reply_to el "Responder" se pierde.
   const bloqueArea = (area: AreaDestacado, titulo: string, quien: string) => {
     const items = d.destacados.filter((x) => x.area === area);
     if (!items.length) {
       return `<p style="margin:0 0 6px;font-size:13.5px;font-weight:800;color:#111">${titulo}</p>
         <p style="margin:0 0 16px;font-size:12.5px;color:#059669">Sin nada fuera de lo normal esta semana.</p>`;
     }
-    const link = `${BASE_APP}/reporte/responder?area=${area}`;
     return `<p style="margin:0 0 6px;font-size:13.5px;font-weight:800;color:#111">${titulo}</p>
       <table style="border-collapse:collapse;width:100%;font-size:13px;margin-bottom:10px">
         ${items.map((x) => `<tr>
@@ -1643,13 +1650,8 @@ export function construirHtml(d: ReporteSemanalData): string {
           </td>
         </tr>`).join('')}
       </table>
-      <p style="margin:0 0 20px">
-        <a href="${link}" style="display:inline-block;background:#166534;color:#fff;text-decoration:none;font-size:12.5px;font-weight:700;padding:7px 14px;border-radius:6px">
-          ${quien}: responder mis temas
-        </a>
-        <span style="display:block;margin-top:4px;font-size:11px;color:#9ca3af">
-          Se abre la lista con un renglón para contestar cada uno. Al terminar manda el resumen por mail.
-        </span>
+      <p style="margin:0 0 20px;padding:8px 12px;border-left:3px solid #166534;background:#f0fdf4;font-size:12.5px;color:#374151">
+        <strong>${quien}:</strong> contestá <strong>respondiendo este mail</strong>. La respuesta le llega a todo el equipo.
       </p>`;
   };
 
@@ -1960,9 +1962,11 @@ export async function enviarReporteSemanal(): Promise<{ ok: boolean; error?: str
     if (!destinatarios.length) return { ok: false, error: 'email_reporte_semanal no tiene ningún mail válido' };
     const datos = await obtenerDatosReporteSemanal();
 
-    // Las alertas de la semana quedan guardadas antes de mandar el mail: el botón "responder
-    // mis temas" las lee de la planilla, no del mail. Si falla, el reporte sale igual —
-    // perder el mail del viernes por no poder escribir una hoja sería peor.
+    // Las alertas de la semana quedan guardadas antes de mandar el mail. Ya no es para el
+    // botón —desde el 21-dic-2026 se contesta respondiendo el mail— pero la pantalla
+    // /reporte/responder las sigue leyendo de la planilla, y además es el único registro de
+    // qué se marcó cada viernes. Si falla, el reporte sale igual: perder el mail del viernes
+    // por no poder escribir una hoja sería peor.
     await guardarAlertasDeLaSemana(datos.fechaGenerado, datos.destacados).catch(() => {});
 
     const html = construirHtml(datos);
@@ -1973,6 +1977,10 @@ export async function enviarReporteSemanal(): Promise<{ ok: boolean; error?: str
       body: JSON.stringify({
         from: 'Xavia App <ventas@xavia.com.ar>',
         to: destinatarios,
+        // Sin esto el "Responder" va a ventas@, que no recibe: rebota con 550 y la
+        // respuesta se pierde sin que nadie se entere. Van los mismos destinatarios del
+        // reporte, así que contestar es responder y le llega al equipo entero.
+        reply_to: destinatarios,
         subject: `Reporte semanal — Xavia — ${datos.fechaGenerado}`,
         html,
         text,
