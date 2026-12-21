@@ -618,6 +618,10 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
         .gp-vacia:hover, .gp-vacia:focus { border-color: #CBD5E1 !important; background: #fff !important; }
         .gp-fila:hover { background: #F8FAFC; }
         .gp-fila:hover .gp-sticky { background: #F8FAFC !important; }
+        /* El hover no puede borrar la marca de la lista: si al pasar el mouse la fila
+           deja de verse verde, lo que uno mira es justo lo que pierde el dato. */
+        .gp-lista:hover { background: #ECFDF3; }
+        .gp-lista:hover .gp-sticky { background: #ECFDF3 !important; }
         .gp-pill:hover { background: #F1F5F9; }
       `}</style>
 
@@ -855,10 +859,23 @@ export default function GrillaPrecios({ clientes, precios, filasLista = [], hist
 
             {filas.map((f) => {
               const c = COLOR[f.semaforo];
+              // Los de la lista común, con el fondo marcado. Saber quién la sigue decide si
+              // a ese cliente se le toca el precio acá o arriba, en la fila de la lista, y
+              // leerlo en la palabra "común" de la celda del nombre obliga a mirar fila por
+              // fila. El fondo se ve sin leer.
+              //
+              // Un verde muy lavado a propósito: las celdas ya usan color para el desvío
+              // (rojo y ámbar) y para las excepciones (violeta). Un verde fuerte acá
+              // competiría con eso y la tabla pasaría a tener cuatro cosas gritando.
+              const enLista = idsLista.has(f.id);
+              const fondoFila = enLista ? '#F6FDF9' : undefined;
               return (
-                <tr key={f.id} className="gp-fila" style={{ opacity: f.inactivo ? 0.55 : 1 }}>
+                <tr key={f.id} className={enLista ? 'gp-fila gp-lista' : 'gp-fila'}
+                  style={{ opacity: f.inactivo ? 0.55 : 1, background: fondoFila }}>
                   <td className="gp-sticky" style={{
-                    padding: '7px 10px', position: 'sticky', left: 0, zIndex: 1, background: '#fff',
+                    padding: '7px 10px', position: 'sticky', left: 0, zIndex: 1,
+                    background: fondoFila || '#fff',
+                    borderLeft: enLista ? '3px solid #86EFAC' : undefined,
                     borderTop: '1px solid #F1F5F9', borderRight: '1px solid #E2E8F0',
                     width: '250px', minWidth: '250px',
                   }}>
