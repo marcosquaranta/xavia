@@ -40,7 +40,7 @@ export async function POST(req: NextRequest) {
         periodo_desde: h.desde, periodo_hasta: h.hasta,
         kwh: h.kwh,
         // El importe queda vacío a propósito: de estos períodos sólo quedó el consumo.
-        importe: '', medidor: '', usuario: user.email, fecha_carga: hoy,
+        importe: h.importe ?? '', medidor: h.medidor ?? '', usuario: user.email, fecha_carga: hoy,
         nota: h.nota || '',
       })));
       return NextResponse.json({ ok: true, cargados: HISTORICO_ENERGIA.length });

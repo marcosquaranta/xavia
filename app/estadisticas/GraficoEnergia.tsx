@@ -1,7 +1,7 @@
 'use client';
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { DIAS_PERIODO_CORTO, type PuntoEnergia, type DesvioGastos } from '@/lib/consumoEnergia';
+import { periodoComparable, type PuntoEnergia, type DesvioGastos } from '@/lib/consumoEnergia';
 
 // ── El gráfico de consumo eléctrico ──────────────────────────────────────────────────
 //
@@ -108,7 +108,7 @@ export default function GraficoEnergia({ serie, desvios, diasSinCargar, esAdmin 
   const aConfirmar = serie.filter((p) => /confirmar/i.test(p.nota));
   // Períodos que no duran lo que dura una boleta normal. Su barra no se puede comparar
   // con las de al lado, y es justo lo que uno hace mirando un gráfico de barras.
-  const cortos = serie.filter((p) => p.dias < DIAS_PERIODO_CORTO);
+  const raros = serie.filter((p) => !periodoComparable(p.dias));
 
   return (
     <div className="card" style={{ margin: 0 }}>
@@ -142,12 +142,13 @@ export default function GraficoEnergia({ serie, desvios, diasSinCargar, esAdmin 
           puede estar torcido justo en ese tramo.
         </p>
       )}
-      {cortos.length > 0 && (
+      {raros.length > 0 && (
         <p style={{ margin: '8px 0 0', fontSize: '12px', padding: '7px 11px', borderRadius: '6px', background: '#fffbeb', border: '1px solid #fde68a', color: '#92400e' }}>
-          <strong>Ojo con la barra de {cortos.map((p) => p.label).join(' · ')}:</strong>{' '}
-          {cortos.map((p) => `${p.dias} días`).join(' · ')}, contra los ~60 de una boleta normal. El alto de la
-          barra es el consumo del período entero, así que al lado de las otras se lee más de lo que fue.
-          Para comparar, mirá la columna <strong>kWh/día</strong> de la tabla.
+          <strong>Ojo con {raros.length === 1 ? 'la barra' : 'las barras'} de{' '}
+          {raros.map((p) => `${p.label} (${p.dias} días)`).join(' · ')}:</strong>{' '}
+          una boleta normal son ~60. El alto de la barra es el consumo del período entero, no el ritmo, así
+          que al lado de las otras se lee {raros.every((p) => p.dias > 60) ? 'más' : 'distinto'} de lo que fue.
+          Para comparar, mirá la columna <strong>kWh/día</strong>.
         </p>
       )}
       {/* El control que reemplaza a separar la categoría del EERR. Avisa, no bloquea. */}
@@ -215,7 +216,7 @@ export default function GraficoEnergia({ serie, desvios, diasSinCargar, esAdmin 
             {serie.length === 0 && (
               <button type="button" className="btn secondary" style={{ fontSize: '12px' }} disabled={guardando}
                 onClick={() => enviar({ accion: 'precargar_historico' })}>
-                Precargar los 16 bimestres de 2024-2026
+                Precargar los 15 períodos de 2024-2026
               </button>
             )}
           </div>
@@ -317,7 +318,7 @@ export default function GraficoEnergia({ serie, desvios, diasSinCargar, esAdmin 
                       {p.label}
                       {p.nota && <span style={{ marginLeft: '6px', fontSize: '10px', color: '#b45309', fontWeight: 400 }}>({p.nota})</span>}
                     </td>
-                    <td style={{ padding: '5px 8px', textAlign: 'right', color: p.dias < DIAS_PERIODO_CORTO ? '#b45309' : '#9ca3af', fontWeight: p.dias < DIAS_PERIODO_CORTO ? 700 : 400 }}>{p.dias}</td>
+                    <td style={{ padding: '5px 8px', textAlign: 'right', color: periodoComparable(p.dias) ? '#9ca3af' : '#b45309', fontWeight: periodoComparable(p.dias) ? 400 : 700 }}>{p.dias}</td>
                     <td style={{ padding: '5px 8px', textAlign: 'right', fontWeight: 700 }}>{n0(p.kwh)}</td>
                     <td style={{ padding: '5px 8px', textAlign: 'right', fontWeight: 700, color: '#1d4ed8' }}>{n0(p.kwhPorDia)}</td>
                     <td style={{ padding: '5px 8px', textAlign: 'right', color: p.importe === null ? '#cbd5e1' : '#374151' }}>

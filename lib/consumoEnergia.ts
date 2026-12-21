@@ -66,15 +66,27 @@ export const PLANTAS_MIN_RATIO = 5000;
 
 // ── Cuándo una barra no se puede comparar con las de al lado ─────────────────────────
 //
-// La boleta normal son unos 60 días. La primera de la cuenta (marzo 2026, desde el alta
-// del medidor) son 20, y mete 8.237 kWh: la barra sale segunda más alta de todo el
-// gráfico cuando en realidad es el período más corto. Leída al lado de las otras dice
-// lo contrario de lo que pasó.
+// La boleta normal son unos 60 días, y mientras todas midan lo mismo las barras se pueden
+// comparar de un vistazo. Cuando una no, el alto de la barra deja de significar lo que
+// parece: es el consumo del período entero, no el ritmo.
+//
+// Pasa de los dos lados. Mar–Jun 26 son 83 días —son los bimestres 3/26 y 4/26 unidos,
+// porque la lectura del medidor del 14-04-2026 partía el tramo en 412 y 96 kWh/día y no
+// se sostiene— y su barra sale la más alta de todo el gráfico con 14.280 kWh, cuando en
+// ritmo diario (172) está apenas arriba de los 155 del bimestre siguiente. Al revés
+// pasaría con un período corto, como el 3/26 suelto antes de unirlo: 20 días y una barra
+// que se leía como un pico.
 //
 // No se corrige el número —esos kWh se consumieron y se pagaron— pero sí se avisa, y la
 // tabla muestra los días y el consumo diario, que es lo único comparable entre períodos
 // de distinto largo.
 export const DIAS_PERIODO_CORTO = 40;
+export const DIAS_PERIODO_LARGO = 75;
+
+/** ¿El alto de esta barra se puede comparar con el de las de al lado? */
+export function periodoComparable(dias: number): boolean {
+  return dias >= DIAS_PERIODO_CORTO && dias <= DIAS_PERIODO_LARGO;
+}
 
 export interface ConsumoEnergiaRow {
   id: string;
@@ -332,30 +344,51 @@ export function bloqueEnergiaHtml(serie: PuntoEnergia[], ultimos = 6): string {
 
 // ── Lo que pasó antes de que existiera esta pantalla ─────────────────────────────────
 //
-// Las boletas de 2024, 2025 y lo que va de 2026, que Marcos tenía en una planilla aparte.
-// Van sin importe a propósito: de esos períodos sólo quedó anotado el consumo, y poner un
-// importe estimado para que la línea de tarifa no tenga huecos sería inventar el dato
-// justo en la serie contra la que se va a comparar todo lo que venga.
+// Esto es lo que quedó cargado en la hoja el 21-dic-2026, y está acá para que se pueda
+// reconstruir si alguna vez se vacía. Son dos cosas distintas y conviene no confundirlas.
+//
+// DE 2026 SON BOLETAS DE VERDAD. Cuenta 2147101 de la EPE, XAVIA LIFE S.R.L., Alfredo
+// Schilla 1215 Galpón, medidor 1245614. Fechas reales de lectura —que NO son bimestres de
+// calendario: la EPE lee cerca del 14— e importe total de la boleta. Esa cuenta se dio de
+// alta el 25-03-2026 y no existe nada anterior: pedirle a la EPE cualquier período de 2025
+// devuelve vacío.
+//
+// El primer tramo son los bimestres 3/26 y 4/26 UNIDOS, por decisión de Marcos: la lectura
+// del 14-04-2026 (103.687) partía el tramo en 412 y 96 kWh/día, cuando a los lados hay 124
+// y 155, y no se sostiene. El total sí es seguro porque lo da el medidor —95.450 a 109.730
+// son 14.280 kWh, justo la suma de las dos boletas—, así que lo que se tiró fue la raya
+// del medio, no el consumo.
+//
+// LO DE 2024-2025 NO ES DE ESTE MEDIDOR. Sale de una planilla de Marcos, con fechas de
+// calendario y sin importe: de esos períodos sólo quedó anotado el consumo, y poner un
+// importe estimado para que la línea de tarifa no tenga huecos sería inventar el dato justo
+// en la serie contra la que se va a comparar todo lo que venga. Marcos pidió cargarlos igual
+// el 21-dic-2026, sabiendo que son de otra cuenta; la nota de cada fila lo dice.
 //
 // OJO con los dos dic-ene: 6.682 kWh exacto en 2024-25 y en 2025-26. Que dos bimestres de
 // verano den idénticos al kWh es muy poco probable y huele a copiado en la planilla de
-// origen. Quedan cargados con la nota "a confirmar" y la pantalla los muestra marcados,
-// hasta que Marcos chequee las boletas.
-export const HISTORICO_ENERGIA: { desde: string; hasta: string; kwh: number; nota?: string }[] = [
-  { desde: '2024-02-01', hasta: '2024-03-31', kwh: 2160 },
-  { desde: '2024-04-01', hasta: '2024-05-31', kwh: 2106 },
-  { desde: '2024-06-01', hasta: '2024-07-31', kwh: 2310 },
-  { desde: '2024-08-01', hasta: '2024-09-30', kwh: 4336 },
-  { desde: '2024-10-01', hasta: '2024-11-30', kwh: 4793 },
-  { desde: '2024-12-01', hasta: '2025-01-31', kwh: 6682, nota: 'a confirmar' },
-  { desde: '2025-02-01', hasta: '2025-03-31', kwh: 4772 },
-  { desde: '2025-04-01', hasta: '2025-05-31', kwh: 4008 },
-  { desde: '2025-06-01', hasta: '2025-07-31', kwh: 3475 },
-  { desde: '2025-08-01', hasta: '2025-09-30', kwh: 4593 },
-  { desde: '2025-10-01', hasta: '2025-11-30', kwh: 4458 },
-  { desde: '2025-12-01', hasta: '2026-01-31', kwh: 6682, nota: 'a confirmar' },
-  { desde: '2026-02-01', hasta: '2026-03-31', kwh: 8237 },
-  { desde: '2026-04-01', hasta: '2026-05-31', kwh: 6043 },
-  { desde: '2026-06-01', hasta: '2026-07-31', kwh: 7299 },
-  { desde: '2026-08-01', hasta: '2026-09-30', kwh: 9296 },
+// origen. Quedan marcados "a confirmar" y la pantalla los muestra así.
+//
+// Entre el 01-02-2026 y el 25-03-2026 hay un hueco de verdad: la cuenta del galpón todavía
+// no existía. No se rellena.
+export const HISTORICO_ENERGIA: {
+  desde: string; hasta: string; kwh: number; nota?: string; importe?: number; medidor?: string;
+}[] = [
+  // De la planilla, otro medidor, sin importe.
+  { desde: '2024-02-01', hasta: '2024-03-31', kwh: 2160, nota: 'De la planilla de Marcos, no de boleta. Otro medidor: la cuenta del galpon arranca en 03-2026.' },
+  { desde: '2024-04-01', hasta: '2024-05-31', kwh: 2106, nota: 'De la planilla de Marcos, no de boleta. Otro medidor: la cuenta del galpon arranca en 03-2026.' },
+  { desde: '2024-06-01', hasta: '2024-07-31', kwh: 2310, nota: 'De la planilla de Marcos, no de boleta. Otro medidor: la cuenta del galpon arranca en 03-2026.' },
+  { desde: '2024-08-01', hasta: '2024-09-30', kwh: 4336, nota: 'De la planilla de Marcos, no de boleta. Otro medidor: la cuenta del galpon arranca en 03-2026.' },
+  { desde: '2024-10-01', hasta: '2024-11-30', kwh: 4793, nota: 'De la planilla de Marcos, no de boleta. Otro medidor: la cuenta del galpon arranca en 03-2026.' },
+  { desde: '2024-12-01', hasta: '2025-01-31', kwh: 6682, nota: 'De la planilla de Marcos, no de boleta. Los dos dic-ene dan 6.682 exacto: a confirmar.' },
+  { desde: '2025-02-01', hasta: '2025-03-31', kwh: 4772, nota: 'De la planilla de Marcos, no de boleta. Otro medidor: la cuenta del galpon arranca en 03-2026.' },
+  { desde: '2025-04-01', hasta: '2025-05-31', kwh: 4008, nota: 'De la planilla de Marcos, no de boleta. Otro medidor: la cuenta del galpon arranca en 03-2026.' },
+  { desde: '2025-06-01', hasta: '2025-07-31', kwh: 3475, nota: 'De la planilla de Marcos, no de boleta. Otro medidor: la cuenta del galpon arranca en 03-2026.' },
+  { desde: '2025-08-01', hasta: '2025-09-30', kwh: 4593, nota: 'De la planilla de Marcos, no de boleta. Otro medidor: la cuenta del galpon arranca en 03-2026.' },
+  { desde: '2025-10-01', hasta: '2025-11-30', kwh: 4458, nota: 'De la planilla de Marcos, no de boleta. Otro medidor: la cuenta del galpon arranca en 03-2026.' },
+  { desde: '2025-12-01', hasta: '2026-01-31', kwh: 6682, nota: 'De la planilla de Marcos, no de boleta. Los dos dic-ene dan 6.682 exacto: a confirmar.' },
+  // Boletas reales de la cuenta 2147101. Fechas de lectura e importe total.
+  { desde: '2026-03-26', hasta: '2026-06-16', kwh: 14280, importe: 6228799.73, medidor: '1245614', nota: 'Bimestres 3/26 y 4/26 juntos: la lectura del 14-04-2026 no se sostiene. El medidor da el total del tramo (95.450 a 109.730 = 14.280).' },
+  { desde: '2026-06-17', hasta: '2026-08-14', kwh: 7299, importe: 3208243.02, medidor: '1245614', nota: 'Factura EPE 5/26.' },
+  { desde: '2026-08-15', hasta: '2026-10-13', kwh: 9296, importe: 4486412.58, medidor: '1245614', nota: 'Factura EPE 6/26.' },
 ];
