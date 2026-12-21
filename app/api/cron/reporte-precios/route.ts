@@ -8,6 +8,7 @@ import { evolucionPrecioPromedio } from '@/lib/estadisticasVentas';
 import { HOJA_PRECIOS_HIST, CAMPOS_PRECIO, type CambioPrecio } from '@/lib/preciosHistorico';
 import { armarReporte, atrasados, semaforoDe, type FilaReportePrecios, type Semaforo } from '@/lib/reportePrecios';
 import { destinatariosDe } from '@/lib/avisosConfig';
+import { clientesDeLista } from '@/lib/listaPrecios';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 
 export const dynamic = 'force-dynamic';
@@ -55,6 +56,44 @@ const DIAS_DE_GRACIA = 3;
 // uno no tape al otro. El que estaba guardado antes de esto es un '2026-11' pelado, que no
 // coincide con ninguno — así que la primera corrida después del cambio manda, que es lo
 // que corresponde.
+// ── Por qué el período se guarda con una "q" adelante ───────────────────────────────
+//
+// Porque Google Sheets convierte "2026-12-20" en una FECHA. La celda deja de tener ese
+// texto y pasa a tener el número de serie 46376, y leerla devuelve 46376. La comparación
+// `yaMandado === periodo` entonces es 46376 === '2026-12-20', que es falsa SIEMPRE.
+//
+// Eso es lo que pasó el 20 y el 21 de diciembre de 2026: el reporte salió los dos días, con
+// el mismo asunto, y habría salido también el 22 y el 23 hasta agotar los días de gracia.
+// El bug no estaba en la lógica de "ya se mandó" —que es correcta— sino en que la planilla
+// le cambiaba el tipo al dato entre que se escribía y se leía. Una verificación que relee
+// la hoja no lo agarra: relee 46376 y concluye, con razón, que no se guardó lo que se
+// quiso guardar. Informaba el problema todos los días en el JSON del cron, donde nadie lo
+// veía, mientras el mail salía igual.
+//
+// Con la "q" adelante, "q2026-12-20" no es ninguna fecha y Sheets lo deja como texto.
+const MARCA = 'q';
+
+// Lo que está guardado, convertido a un período comparable. Entiende las tres formas que
+// puede tener hoy la celda: la nueva con "q", el texto pelado, y el número de serie que
+// dejaron las corridas viejas. Entender el número de serie no es por prolijidad: sin eso,
+// la primera corrida después de este arreglo mandaría el reporte una vez más —la tercera
+// del período— antes de empezar a frenar.
+function normalizarPeriodo(v: any): string {
+  const t = String(v ?? '').trim();
+  if (!t) return '';
+  if (/^\d+(\.\d+)?$/.test(t)) {
+    const serial = Math.round(Number(t));
+    // El rango de fechas razonables. Un número fuera de esto no es una fecha mal guardada,
+    // es otra cosa, y adivinarle un significado sería peor que no entenderlo.
+    if (serial > 20000 && serial < 80000) {
+      // Sheets cuenta los días desde el 30-dic-1899.
+      return new Date(Date.UTC(1899, 11, 30) + serial * 86400000).toISOString().slice(0, 10);
+    }
+    return t;
+  }
+  return t.startsWith(MARCA) ? t.slice(MARCA.length) : t;
+}
+
 function periodoDe(hoy: string): string {
   const dia = Number(hoy.slice(8, 10));
   // De atrás para adelante: el día 20 cae dentro de la gracia del 20, no del 5.
@@ -160,7 +199,7 @@ export async function GET(req: NextRequest) {
     // Lo que se guarda como "ya se mandó". Si hoy no toca, igual hace falta un texto para
     // el modo `ver`/`forzar`: se usa el mes, que es lo que había antes.
     const mes = periodo || mesDe(hoy);
-    const yaMandado = String(config.find((c) => String(c.clave).trim() === CLAVE_ULTIMO)?.valor || '').trim();
+    const yaMandado = normalizarPeriodo(config.find((c) => String(c.clave).trim() === CLAVE_ULTIMO)?.valor);
     if (!soloVer && !forzar) {
       if (!periodo) {
         return NextResponse.json({ ok: true, enviado: false, hoy,
@@ -177,6 +216,9 @@ export async function GET(req: NextRequest) {
     // Misma función que usa la pantalla de estadísticas. Si acá se contara distinto, el mail
     // y la pantalla ordenarían los mismos clientes en distinto orden, y el que compara las
     // dos no sabe a cuál creerle.
+    // Quiénes siguen la lista común. Ver lib/listaPrecios.ts.
+    const deLista = clientesDeLista(clientes);
+
     const vol = clientesPrecioVsVolumen(ventas, precios, clientes, lotes, new Date(hoy + 'T12:00:00'), DIAS_VOLUMEN);
 
     // Cuánto compró cada cliente de cada producto, para poder ponderar el porcentaje por lo
@@ -272,7 +314,7 @@ export async function GET(req: NextRequest) {
       const celda = `padding:8px 10px;border-bottom:1px solid #f0f0f0;vertical-align:top;background:${color.fondo}`;
       return `<tr>
         <td style="${celda};border-left:4px solid ${color.borde}">
-          <a href="${URL_FICHA(f.id_control)}" style="color:#111;text-decoration:none"><strong>${f.nombre}</strong></a><br>
+          <a href="${URL_FICHA(f.id_control)}" style="color:#111;text-decoration:none"><strong>${f.nombre}</strong></a>${deLista.has(String(f.id_control)) ? ` <span style="font-size:10px;font-weight:700;color:#166534;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:3px;padding:1px 4px">común</span>` : ''}<br>
           <span style="color:#9ca3af;font-size:11.5px">${fmt$(f.monto)} en ${DIAS_VOLUMEN} días</span><br>
           <a href="${URL_FICHA(f.id_control)}" style="color:#1d4ed8;text-decoration:none;font-size:11px;font-weight:700">Editar precios &rarr;</a>
         </td>
@@ -372,6 +414,35 @@ export async function GET(req: NextRequest) {
             ${atrasadosL.slice(0, 8).map((f) => `<a href="${URL_FICHA(f.id_control)}" style="color:#7f1d1d">${f.nombre}</a> (${f.ultimaSuba ? `${f.ultimaSuba.diasDesde} d` : 'sin registro'})`).join(' · ')}${atrasadosL.length > 8 ? ` y ${atrasadosL.length - 8} más` : ''}
           </p>
         </div>` : ''}
+
+        ${(() => {
+          // ── Los de la lista común, juntos ──────────────────────────────────────────
+          //
+          // El reporte existe para decidir a quién aumentarle, y desde que existe la lista
+          // común ese "a quién" cambió de forma: a estos no se les aumenta de a uno. Sin
+          // decirlo, el mail los muestra como cinco filas sueltas y el trabajo se hace cinco
+          // veces, que es exactamente lo que la lista vino a evitar.
+          const enLista = activos.filter((f) => deLista.has(String(f.id_control)));
+          if (!enLista.length) return '';
+          const montoLista = enLista.reduce((a, f) => a + f.monto, 0);
+          const atrasadosEnLista = enLista.filter((f) => semaforoDe(f.ultimaSuba?.diasDesde ?? null, DIAS_AMARILLO, DIAS_ROJO) !== 'verde').length;
+          return `
+        <div style="margin:0 0 18px;padding:11px 13px;background:#f0fdf4;border:1px solid #bbf7d0;border-radius:7px">
+          <p style="margin:0 0 4px;font-size:13.5px;font-weight:800;color:#166534">
+            ${enLista.length} ${enLista.length === 1 ? 'cliente sigue' : 'clientes siguen'} la lista común — ${fmt$(montoLista)} en ${DIAS_VOLUMEN} días
+          </p>
+          <p style="margin:0 0 6px;font-size:12.5px;color:#15803d">
+            ${enLista.map((f) => `<a href="${URL_FICHA(f.id_control)}" style="color:#15803d">${f.nombre}</a>`).join(' · ')}
+          </p>
+          <p style="margin:0;font-size:12px;color:#15803d">
+            A estos se les aumenta de una sola vez: cambiás el precio en la fila
+            <strong>Lista común</strong> y baja a todos. ${atrasadosEnLista
+              ? `<strong>${atrasadosEnLista} de ${enLista.length} ${atrasadosEnLista === 1 ? 'está atrasado' : 'están atrasados'}</strong>, así que tocando una fila se ${atrasadosEnLista === 1 ? 'arregla' : 'arreglan'}.`
+              : 'Hoy están todos al día.'}
+            <a href="${URL_GRILLA}" style="color:#166534;font-weight:700">Abrir la grilla &rarr;</a>
+          </p>
+        </div>`;
+        })()}
 
         <table style="border-collapse:collapse;width:100%;font-size:13px">
           <thead><tr style="background:#f5f5f5">
@@ -485,12 +556,16 @@ export async function GET(req: NextRequest) {
 async function guardarUltimoMes(mes: string): Promise<boolean> {
   const { updateRow, appendRowObj, readSheet } = await import('@/lib/sheets');
   try {
-    const ok = await updateRow('Configuracion', 'clave', CLAVE_ULTIMO, { valor: mes }).catch(() => false);
-    if (!ok) await appendRowObj('Configuracion', { clave: CLAVE_ULTIMO, valor: mes });
+    // Con la marca adelante, para que Sheets no lo convierta en fecha. Ver MARCA.
+    const guardar = MARCA + mes;
+    const ok = await updateRow('Configuracion', 'clave', CLAVE_ULTIMO, { valor: guardar }).catch(() => false);
+    if (!ok) await appendRowObj('Configuracion', { clave: CLAVE_ULTIMO, valor: guardar });
     // La confirmación: lo que importa no es que la escritura no tirara error, sino que el
-    // valor esté. Son cosas distintas cuando se escribe en una planilla por API.
+    // valor esté. Son cosas distintas cuando se escribe en una planilla por API. Se compara
+    // normalizado por lo mismo de siempre: lo que se lee no tiene por qué ser lo que se
+    // escribió, y lo que importa es que signifique el mismo período.
     const filas = await readSheet<ConfigItem>('Configuracion').catch(() => [] as ConfigItem[]);
-    return filas.some((c) => String(c.clave).trim() === CLAVE_ULTIMO && String(c.valor).trim() === mes);
+    return filas.some((c) => String(c.clave).trim() === CLAVE_ULTIMO && normalizarPeriodo(c.valor) === mes);
   } catch (e) {
     console.error('[cron/reporte-precios] no se pudo guardar el último mes:', e);
     return false;
