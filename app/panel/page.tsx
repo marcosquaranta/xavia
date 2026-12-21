@@ -9,7 +9,8 @@ import type { Lote, Movimiento, Ubicacion, Variedad, VentaDia, ClienteVenta, Pre
 import { calcularPlan, tareasDelDia, siembraDelDia, parseReparto, REPARTO_DEFAULT, MARGEN_SIEMBRA, type SiembraHoy } from '@/lib/planificacion';
 import { calcularCapacidad, diasCicloDefault, trasplantesAgrupados, cosechasAgrupadas, type GrupoLotes } from '@/lib/planificacionServer';
 import { evolucionVentaPorArticulo, resumenMesActual } from '@/lib/estadisticasVentas';
-import { generarAlertas, motivoAlertaCosecha, alertasStockBajo, type MotivoAlertaCosecha } from '@/lib/alertasPanel';
+import { generarAlertas, motivoAlertaCosecha, alertasStockBajo, alertaEnergiaPendiente, type MotivoAlertaCosecha } from '@/lib/alertasPanel';
+import { HOJA_ENERGIA, type ConsumoEnergiaRow } from '@/lib/consumoEnergia';
 import { leerPendientes } from '@/lib/notasPendientes';
 import { leerDescartes, sinDescartadas } from '@/lib/alertasDescartadas';
 import DescartarAlerta from '@/components/DescartarAlerta';
@@ -297,6 +298,16 @@ export default async function PanelPage() {
       ...alertas,
       ...sinDescartadas(alertasStockPanel, descartesPanel, hoy.getFullYear(), hoy.getMonth() + 1).map(a => ({ ...a, href: '/stocks' })),
     ];
+  } catch {}
+
+  // La boleta de luz sin cargar. Es de las pocas de este bloque que no se resuelve en el
+  // galpón, pero sí se resuelve HOY y en dos minutos: es buscar la boleta y tipear dos
+  // números. Lo que se pierde si no se hace es el bimestre entero, porque el papel
+  // después no aparece.
+  try {
+    const filasEnergia = await readSheet<ConsumoEnergiaRow>(HOJA_ENERGIA).catch(() => [] as ConsumoEnergiaRow[]);
+    const aEnergia = alertaEnergiaPendiente(filasEnergia, hoy.toISOString().slice(0, 10));
+    if (aEnergia) alertas = [...alertas, aEnergia];
   } catch {}
 
   // ── Notas de crédito esperando el OK ────────────────────────────────────

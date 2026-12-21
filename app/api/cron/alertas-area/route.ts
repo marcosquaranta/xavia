@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { isAdmin } from '@/lib/auth';
 import { readSheet } from '@/lib/sheets';
 import type { Lote, Articulo, StockMes, ClienteVenta, PrecioVenta, VentaDia, ConfigItem, Gasto, CajonMovimiento , Ubicacion } from '@/lib/types';
-import { generarAlertas, alertasStockBajo, alertasCobrosComprometidos } from '@/lib/alertasPanel';
+import { generarAlertas, alertasStockBajo, alertasCobrosComprometidos, alertaEnergiaPendiente } from '@/lib/alertasPanel';
+import { HOJA_ENERGIA, type ConsumoEnergiaRow } from '@/lib/consumoEnergia';
 import { comprometidasDeBandeja } from '@/lib/comprometidas';
 import { HOJA_BANDEJA, type ItemBandeja } from '@/lib/bandejaCobranzas';
 import { claveComprobante } from '@/lib/comprobantes';
@@ -126,6 +127,14 @@ export async function GET(req: NextRequest) {
       for (const a of sinDescartadas(alertasStock, descartes, hoy.getFullYear(), hoy.getMonth() + 1)) {
         todas.push({ area: 'stocks', tipo: a.tipo, msg: a.msg, href: a.href || '/stocks' });
       }
+    } catch { /* idem */ }
+
+    // ── La boleta de luz ──
+    // Se engancha acá y no en un cron propio: es un aviso cada dos meses.
+    try {
+      const filas = await readSheet<ConsumoEnergiaRow>(HOJA_ENERGIA).catch(() => [] as ConsumoEnergiaRow[]);
+      const a = alertaEnergiaPendiente(filas, hoy.toISOString().slice(0, 10));
+      if (a) todas.push({ area: 'stocks', tipo: a.tipo, msg: a.msg, href: a.href || '/estadisticas' });
     } catch { /* idem */ }
 
     // ── Ventas ──

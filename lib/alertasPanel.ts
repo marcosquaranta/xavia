@@ -1,5 +1,6 @@
 import type { Lote, Articulo, StockMes, Movimiento } from './types';
 import { calcularUsoTeorico, type DriversMes } from './usoTeorico';
+import { diasSinCargarEnergia, type ConsumoEnergiaRow } from './consumoEnergia';
 
 // categoria 'lote_atraso' = atraso puntual de trasplante/cosecha de un lote — ese detalle
 // ya se ve en las secciones "Cosechar"/"Trasplantar" del home (con su propio color por
@@ -402,4 +403,27 @@ export function alertasStockBajo(
   }
 
   return alertas;
+}
+
+// ── Falta cargar la boleta de luz ────────────────────────────────────────────────────
+//
+// Marcos lo pidió explícitamente (14-dic-2026). Sin esto la serie se llena a los tirones:
+// alguien se acuerda cada tanto, carga tres boletas juntas de memoria y el eje queda con
+// huecos que después nadie puede reconstruir, porque la boleta de papel ya no está.
+//
+// No tiene cron propio: se engancha en lo que ya corre —el Panel y el mail de alertas de
+// área— porque un cron nuevo para un aviso cada dos meses es más cosas que pueden fallar
+// que las que resuelve.
+//
+// El umbral y la cuenta viven en lib/consumoEnergia.ts, igual que el resto.
+export function alertaEnergiaPendiente(registros: ConsumoEnergiaRow[], hoy: string): Alerta | null {
+  const dias = diasSinCargarEnergia(registros, hoy);
+  if (dias === null) return null;
+  return {
+    tipo: 'warn', categoria: 'general',
+    msg: `Hace ${dias} días que terminó el último período de luz cargado. La boleta es bimestral: `
+      + 'probablemente haya una sin cargar, y sin ella el consumo por planta de ese bimestre no existe.',
+    href: '/estadisticas',
+    clave: 'energia_pendiente',
+  };
 }

@@ -22,6 +22,11 @@ import Header from '@/components/Header';
 import GraficoEvolucion from './GraficoEvolucion';
 import GraficoCiclosMesadas from './GraficoCiclosMesadas';
 import GraficoPesaje from './GraficoPesaje';
+import GraficoEnergia from './GraficoEnergia';
+import {
+  HOJA_ENERGIA, serieEnergia, desviosContraGastos, diasSinCargarEnergia, type ConsumoEnergiaRow,
+} from '@/lib/consumoEnergia';
+import type { Gasto } from '@/lib/types';
 import GraficoBarrasApiladas from '@/components/GraficoBarrasApiladas';
 export const dynamic = 'force-dynamic';
 
@@ -48,6 +53,10 @@ export default async function EstadisticasPage({ searchParams }: { searchParams:
   let registrosCamara: StockCamara[] = [];
   let productividadCache: ProductividadDiaria[] = [];
   let ventas: VentaDia[] = [];
+  // La luz y los gastos: la boleta se carga acá y el importe se cruza contra la categoría
+  // energia_agua de Gastos. Las dos hojas pueden no existir todavía.
+  let energia: ConsumoEnergiaRow[] = [];
+  let gastos: Gasto[] = [];
   let err: string | null = null;
   try {
     [lotes, movimientos, ubicaciones, configRows, registrosKm, ocupacionHistorial, registrosCamara, productividadCache, ventas] = await Promise.all([
@@ -60,6 +69,10 @@ export default async function EstadisticasPage({ searchParams }: { searchParams:
       readSheet<ProductividadDiaria>('ProductividadDiaria').catch(() => []),
       readSheet<VentaDia>('Ventas').catch(() => []),
     ]);
+    [energia, gastos] = await Promise.all([
+      readSheet<ConsumoEnergiaRow>(HOJA_ENERGIA).catch(() => []),
+      readSheet<Gasto>('Gastos').catch(() => []),
+    ]);
   } catch (e: any) { err = e?.message || 'Error cargando datos'; }
 
   if (err) return (
@@ -70,6 +83,13 @@ export default async function EstadisticasPage({ searchParams }: { searchParams:
   );
 
   const hoy = new Date();
+
+  // ── La luz ────────────────────────────────────────────────────────────────────────
+  // Una sola cuenta: esta misma serie es la que arma el bloque del informe de cierre y la
+  // que mira la alerta de boleta pendiente. Ver lib/consumoEnergia.ts.
+  const serieEn = serieEnergia(energia, lotes);
+  const desviosEn = desviosContraGastos(serieEn, gastos);
+  const diasSinEnergia = diasSinCargarEnergia(energia, new Date().toISOString().slice(0, 10));
   const nombreMes = hoy.toLocaleDateString('es-AR', { month: 'long', year: 'numeric' });
 
   // Productividad por mes (últimos 12 meses) = paquetes cosechados ÷ horas-hombre reales,
@@ -872,6 +892,14 @@ export default async function EstadisticasPage({ searchParams }: { searchParams:
             <p className="card-title" style={{ margin:'0 0 2px' }}>Evolución de ciclos</p>
             <p className="card-sub" style={{ margin:'0 0 10px' }}>Días F2 promedio · {PERIODO_LABEL[periodo].toLowerCase()}</p>
             <GraficoEvolucion series={evo.series} labels={evo.labels} hoyIdx={evo.hoyIdx} />
+          </div>
+
+          {/* ── La luz ───────────────────────────────────────────────────────────────
+              Va a lo ancho y no en la grilla de dos columnas: son dieciséis bimestres con
+              tres series y una tabla, y a media pantalla las etiquetas de los períodos se
+              pisan unas con otras. */}
+          <div style={{ gridColumn: '1 / -1' }}>
+            <GraficoEnergia serie={serieEn} desvios={desviosEn} diasSinCargar={diasSinEnergia} esAdmin={user.rol === 'admin'} />
           </div>
 
           <div className="card" style={{ margin:0 }}>

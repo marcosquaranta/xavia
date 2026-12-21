@@ -3,12 +3,14 @@ import type { OrigenAplicacion } from './origenAplicacion';
 import { LINEAS_VARIABLE, FIJOS, type EERR } from './eerr';
 import { readSheet } from './sheets';
 import { destinatariosDe } from './avisosConfig';
-import type { ConfigItem, Gasto, CajonMovimiento, ClienteVenta } from './types';
+import type { ConfigItem, Gasto, CajonMovimiento, ClienteVenta, Lote } from './types';
 import { saldoPorCliente } from './cajones';
 
 // Los cierres van a los cuatro, no a una casilla sola. Se carga en la hoja
 // Configuracion desde Admin -> Avisos por mail: una direccion personal de otra
 // persona no se versiona en el repo.
+import { bloqueEnergiaHtml, resumenEnergia, serieEnergia, HOJA_ENERGIA, type PuntoEnergia, type ConsumoEnergiaRow } from './consumoEnergia';
+
 export const CLAVE_INFORME_CIERRE = 'email_informe_cierre';
 
 // ── Informe del cierre mensual, por mail y A PEDIDO ───────────────────────────────────
@@ -439,6 +441,18 @@ export interface ContextoCierre {
   serie?: MesParaFocos[];
   // Cajones entregados y no devueltos, a hoy.
   cajonesAfuera?: number | null;
+  // ── La luz ──────────────────────────────────────────────────────────────────────
+  //
+  // Viene armada de afuera y no se calcula acá: es la MISMA serie que dibuja la pantalla
+  // de Estadísticas (lib/consumoEnergia.ts). Si el mail hiciera su propia cuenta, tarde o
+  // temprano diría un número distinto del de la pantalla y no habría forma de saber cuál
+  // está bien.
+  //
+  // El EERR es mensual y la boleta es bimestral, así que esto no cuadra con ninguna línea
+  // del cuadro de arriba: es un bloque aparte, que contesta si el gasto de luz del mes
+  // viene de consumir más o de que subió la tarifa. La categoría energia_agua del EERR
+  // sigue entera, sin tocar.
+  energia?: PuntoEnergia[];
 }
 
 export function construirHtmlCierre(
@@ -499,6 +513,8 @@ export function construirHtmlCierre(
       subir en plata y pesar menos, si las ventas subieron más que él.
     </p>
 
+    ${bloqueEnergiaHtml(ctx.energia || [])}
+
     ${flujoHtml(fondos)}
 
     ${avisos.length === 0 ? '' : `
@@ -511,7 +527,7 @@ export function construirHtmlCierre(
   </div>`;
 }
 
-export function construirTextoCierre(act: MesEERR, ant: MesEERR): string {
+export function construirTextoCierre(act: MesEERR, ant: MesEERR, energia: PuntoEnergia[] = []): string {
   const L: string[] = [`*Cierre de ${act.label}* (vs. ${ant.label})`, ''];
   for (const f of filasDelInforme(act, ant)) {
     if (f.nivel === 'detalle') continue;  // en texto, solo los totales y los resultados
@@ -521,6 +537,10 @@ export function construirTextoCierre(act: MesEERR, ant: MesEERR): string {
     if (dif === 0) { L.push(`${f.label}: ${$(f.monto)} (igual)`); continue; }
     L.push(`${f.label}: ${$(f.monto)} (${dif > 0 ? '+' : '−'}${$(Math.abs(dif))}${pct === null ? '' : `, ${pct > 0 ? '↑' : '↓'}${Math.abs(pct)}%`})`);
   }
+  // La luz, en una línea. En texto no hay gráfico que valga: lo único que viaja es la
+  // frase, que es de todos modos lo que se lee del bloque en el mail.
+  const rEn = resumenEnergia(energia);
+  if (rEn) L.push('', `⚡ ${rEn.frase}`);
   if (!act.previsionesConfirmadas) L.push('', '⚠️ Previsiones sin confirmar: el resultado no las incluye.');
   return L.join('\n');
 }
@@ -569,6 +589,22 @@ export async function enviarInformeCierre(anio: number, mes: number, destino?: s
       } catch { return null; }
     })();
 
+    // La luz. Los lotes se leen acá: `cargarDatosHistorico` no los trae —el EERR no los
+    // necesita para la plata— y sin ellos el ratio de kWh por planta saldría vacío
+    // siempre, que es justo el número por el que este bloque existe.
+    //
+    // Si la hoja no existe todavía, el bloque no sale y el resto del informe va igual: un
+    // informe de cierre no se cae por un gráfico.
+    const energia = await (async () => {
+      try {
+        const [filas, lotes] = await Promise.all([
+          readSheet<ConsumoEnergiaRow>(HOJA_ENERGIA),
+          readSheet<Lote>('Lotes').catch(() => [] as Lote[]),
+        ]);
+        return serieEnergia(filas, lotes);
+      } catch { return [] as PuntoEnergia[]; }
+    })();
+
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
       headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
@@ -576,8 +612,8 @@ export async function enviarInformeCierre(anio: number, mes: number, destino?: s
         from: 'Xavia App <ventas@xavia.com.ar>',
         to: destinatarios,
         subject: `Cierre ${act.label} — Xavia`,
-        html: construirHtmlCierre(act, ant, null, d.datos.gastos, { serie, cajonesAfuera }),
-        text: construirTextoCierre(act, ant),
+        html: construirHtmlCierre(act, ant, null, d.datos.gastos, { serie, cajonesAfuera, energia }),
+        text: construirTextoCierre(act, ant, energia),
       }),
     });
     if (!res.ok) {
