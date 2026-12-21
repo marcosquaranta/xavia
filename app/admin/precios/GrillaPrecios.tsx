@@ -7,6 +7,7 @@ import { ARTICULOS_UNIDAD } from '@/lib/articulos';
 import type { CambioPrecio } from '@/lib/preciosHistorico';
 import { historialDeCliente, textoParaCliente } from '@/lib/historialPrecios';
 import { semaforoDe, diasEntre, type Semaforo } from '@/lib/reportePrecios';
+import { ID_LISTA, NOMBRE_LISTA, SUCURSAL_LISTA, clientesDeLista, esExcepcion, filaLista, repartirLista } from '@/lib/listaPrecios';
 
 // ── La grilla ────────────────────────────────────────────────────────────────────────
 //
@@ -93,6 +94,8 @@ type Orden = 'facturacion' | 'dias';
 interface Props {
   clientes: ClienteVenta[];
   precios: PrecioVenta[];
+  // La hoja PreciosLista: una sola fila, la de la lista común.
+  filasLista?: PrecioVenta[];
   historial: CambioPrecio[];
   hoy: string;
   diasVolumen: number;
@@ -100,7 +103,7 @@ interface Props {
   extras: { key: string; label: string; unidad: string }[];
 }
 
-export default function GrillaPrecios({ clientes, precios, historial, hoy, diasVolumen, volumen, extras }: Props) {
+export default function GrillaPrecios({ clientes, precios, filasLista = [], historial, hoy, diasVolumen, volumen, extras }: Props) {
   const router = useRouter();
   // Lo escrito, por "id||producto". Solo lo TOCADO: una casilla sin entrada acá vale lo que
   // dice la planilla. Así "cuántos cambios hay para guardar" es el tamaño de este objeto y
@@ -213,9 +216,30 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
       });
   }, [clientes, precios, historial, volumen, hoy, soloActivos]);
 
-  const guardado = (f: typeof base[number], key: string) => Number((f.fila as any)?.[key]) || 0;
+  // ── La lista de precio común ──────────────────────────────────────────────────────
+  //
+  // Una fila más, con la misma forma que las de los clientes, para que `valor`, `guardado`,
+  // `escrito` y `cambios` la traten igual que a cualquier otra sin saber que es especial.
+  // Lo único que la distingue es dónde se dibuja y que no entra en las medianas: una
+  // referencia que se calcule contra sí misma no es una referencia.
+  const idsLista = useMemo(() => clientesDeLista(clientes), [clientes]);
+  const listaUI = useMemo(() => ({
+    id: ID_LISTA,
+    nombre: NOMBRE_LISTA,
+    nombreVisible: NOMBRE_LISTA,
+    nombreCompleto: '',
+    sucursal: SUCURSAL_LISTA,
+    sucursales: [SUCURSAL_LISTA],
+    fila: filaLista(filasLista),
+    monto: 0,
+    dias: null as number | null,
+    semaforo: 'verde' as Semaforo,
+    inactivo: false,
+  }), [filasLista]);
+
+  const guardado = (f: { fila?: any }, key: string) => Number((f.fila as any)?.[key]) || 0;
   const escrito = (id: string, key: string) => edit[`${id}||${key}`];
-  const valor = (f: typeof base[number], key: string) => {
+  const valor = (f: { id: string; fila?: any }, key: string) => {
     const e = escrito(f.id, key);
     return e !== undefined ? e : (guardado(f, key) ? String(guardado(f, key)) : '');
   };
@@ -236,7 +260,7 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
 
   // Cuánto se despega una casilla de la mediana de su columna. Null = no hay con qué
   // comparar (sin precio cargado, o la columna entera vacía).
-  const desvioDe = (f: typeof base[number], key: string): number | null => {
+  const desvioDe = (f: { id: string; fila?: any }, key: string): number | null => {
     const med = medianas[key];
     const n = Number(valor(f, key)) || 0;
     if (!(med > 0) || !(n > 0)) return null;
@@ -289,7 +313,10 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
     // Sobre `base` y no sobre `filas`: un precio tocado y después escondido por un filtro
     // sigue siendo un cambio pendiente. Si esto mirara la lista visible, cambiar de píldora
     // después de editar perdería las ediciones sin decir nada.
-    for (const f of base) {
+    // La lista va al final a propósito: así el endpoint ya tiene en la cola los cambios
+    // hechos a mano cuando le toca repartirla, y una celda tocada a mano en el mismo
+    // guardado le gana al reparto. Ver el comentario de repartirLista en la API.
+    for (const f of [...base, listaUI]) {
       const precs: Record<string, number> = {};
       for (const col of columnas) {
         const e = escrito(f.id, col.key);
@@ -304,9 +331,26 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
       }
     }
     return out;
-  }, [base, columnas, edit]);
+  }, [base, listaUI, columnas, edit]);
 
   const totalCeldas = cambios.reduce((a, c) => a + Object.keys(c.precios).length, 0);
+
+  // ── Qué va a pasar si guardás la lista, ANTES de guardarla ────────────────────────
+  //
+  // Guardar la lista le cambia el precio a clientes que no están tocados en pantalla, y la
+  // primera vez se los cambia a TODOS los que la siguen —todavía no hay ninguna celda que
+  // coincida con una lista que no existía, así que no hay ninguna excepción que respetar—.
+  // Un guardado que mueve plata de gente que nadie nombró tiene que decirlo antes y no
+  // después.
+  //
+  // Se calcula con la MISMA función que usa el servidor para repartir. Una cuenta parecida
+  // hecha acá daría un número que a veces no coincide con lo que después pasa, y un aviso
+  // que miente es peor que no tener aviso.
+  const previoLista = useMemo(() => {
+    const dela = cambios.find((c) => c.id === ID_LISTA);
+    if (!dela) return null;
+    return repartirLista(dela.precios, listaUI.fila, clientes, precios);
+  }, [cambios, listaUI, clientes, precios]);
 
   // ── A quiénes les va a pegar el aumento masivo ────────────────────────────────────
   //
@@ -314,9 +358,19 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
   // clientes, cambiar de píldora y que dos queden fuera de la vista: el botón diría
   // "Aplicar a seleccionados (3)" y aumentaría uno. El número de arriba y lo que pasa al
   // apretar tienen que ser el mismo número.
+  //
+  // Y la lista entra cuando el aumento va "a visibles". Tiene que entrar: si se le aplica
+  // +5% a todos los clientes y la lista se queda en el precio viejo, los que la siguen
+  // pasan a diferir de ella —o sea, se vuelven excepciones todos juntos— y el próximo
+  // guardado de la lista les devolvería el precio de antes. Con los dos subiendo el mismo
+  // porcentaje sobre la misma base y el mismo redondeo, siguen coincidiendo.
+  //
+  // Cuando hay clientes marcados no entra: ahí el aumento es para esos y nadie más.
   const alcance = useMemo(
-    () => (marcados.size ? filas.filter((f) => marcados.has(f.id)) : filas),
-    [filas, marcados],
+    () => (marcados.size
+      ? filas.filter((f) => marcados.has(f.id))
+      : [...filas, ...(listaUI.fila ? [listaUI] : [])]),
+    [filas, marcados, listaUI],
   );
 
   // ── Aumentar a varios de una ──────────────────────────────────────────────────────
@@ -347,8 +401,42 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
     setMsg({ ok: true, texto: `${pct > 0 ? '+' : ''}${pct}% aplicado a ${tocadas} casillas de ${alcance.length} ${alcance.length === 1 ? 'cliente' : 'clientes'}. Revisalas y guardá.` });
   }
 
+  // Sumar o sacar un cliente de la lista común. No toca ningún precio: lo único que
+  // cambia es si el próximo guardado de la lista lo alcanza. Los precios que tiene hoy se
+  // quedan como están, y el que recién entra sigue mostrando los suyos hasta que la lista
+  // se guarde — que es cuando de verdad se decide pisarlos.
+  async function toggleLista(id: string, nombre: string, entra: boolean) {
+    setMsg(null);
+    try {
+      const r = await fetch('/api/admin/clientes-venta', {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id_control: id, lista_precio: entra ? 'SI' : '' }),
+      });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({})))?.error || 'No se pudo guardar.');
+      setMsg({ ok: true, texto: entra
+        ? `${nombre} sigue la lista común. Sus precios no cambiaron: van a cambiar la próxima vez que guardes la lista, salvo los que tenga distintos.`
+        : `${nombre} salió de la lista común. Se queda con los precios que tiene ahora.` });
+      router.refresh();
+    } catch (e: any) {
+      setMsg({ ok: false, texto: e?.message || 'No se pudo guardar.' });
+    }
+  }
+
   async function guardar() {
     if (!cambios.length) return;
+    // Se pregunta solo cuando la lista toca clientes que no están tocados a mano: ahí el
+    // guardado hace algo que no se ve en pantalla. Si solo se editó la fila de la lista y
+    // no alcanza a nadie, no hay nada que confirmar.
+    if (previoLista && previoLista.destinos.length) {
+      const n = previoLista.destinos.length;
+      const r = previoLista.respetadas.length;
+      const ok = window.confirm(
+        `La lista común le va a cambiar el precio a ${n} ${n === 1 ? 'cliente' : 'clientes'} que la ${n === 1 ? 'sigue' : 'siguen'}.`
+        + (r ? `\n\n${r} ${r === 1 ? 'celda queda' : 'celdas quedan'} sin tocar por tener un precio distinto al de la lista.` : '')
+        + `\n\nTodo queda registrado en el historial de precios, cliente por cliente.`,
+      );
+      if (!ok) return;
+    }
     setGuardando(true); setMsg(null);
     try {
       const r = await fetch('/api/admin/precios/grilla', {
@@ -366,7 +454,14 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
       if (j?.fallados?.length) {
         setMsg({ ok: false, texto: `Se guardaron ${j.guardados}, pero fallaron: ${j.fallados.map((x: any) => x.cliente).join(', ')}. Los que fallaron siguen con el precio viejo.` });
       } else {
-        setMsg({ ok: true, texto: `✓ ${totalCeldas} ${totalCeldas === 1 ? 'precio guardado' : 'precios guardados'} en ${cambios.length} ${cambios.length === 1 ? 'cliente' : 'clientes'}.` });
+        // Lo que repartió la lista se dice aparte: un guardado que terminó tocando
+        // clientes que nadie nombró en pantalla tiene que decir a cuántos tocó, y cuántas
+        // celdas dejó intactas por ser excepción. Si no, la lista mueve plata en silencio.
+        const rep = Number(j?.repartidos) || 0;
+        const resp = Array.isArray(j?.respetadas) ? j.respetadas.length : 0;
+        setMsg({ ok: true, texto: `✓ ${totalCeldas} ${totalCeldas === 1 ? 'precio guardado' : 'precios guardados'} en ${cambios.length} ${cambios.length === 1 ? 'cliente' : 'clientes'}.`
+          + (rep ? ` La lista común bajó a ${rep} ${rep === 1 ? 'fila' : 'filas'} más.` : '')
+          + (resp ? ` ${resp} ${resp === 1 ? 'celda quedó' : 'celdas quedaron'} sin tocar por ser excepción.` : '') });
         setEdit({});
         setMarcados(new Set());
       }
@@ -527,6 +622,70 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
                 Ningún cliente entra en este filtro.
               </td></tr>
             )}
+            {/* ── La lista común, fija arriba de todo ──────────────────────────────────
+                Un precio escrito una vez que baja a todos los que la siguen. Va acá
+                adentro y no en una pantalla aparte porque lo que se quiere al tocarla es
+                verla contra los precios de los demás: cuánto es "el precio común" solo
+                quiere decir algo al lado de lo que paga cada uno.
+
+                No pisa las excepciones. Al guardar, solo se actualizan los clientes cuya
+                celda valía lo MISMO que la lista antes del cambio; el que tenía otra cosa
+                la sigue teniendo, y se ve marcada en violeta más abajo. */}
+            <tr>
+              <td className="gp-sticky" style={{
+                padding: '7px 10px', position: 'sticky', left: 0, zIndex: 1, background: '#F0FDF4',
+                borderTop: '1px solid #F1F5F9', borderRight: '1px solid #E2E8F0',
+                borderBottom: '2px solid #BBF7D0', width: '250px', minWidth: '250px',
+              }}>
+                <span style={{ display: 'block', fontSize: '12.5px', fontWeight: 800, color: '#166534' }}>
+                  {NOMBRE_LISTA}
+                </span>
+                <span style={{ display: 'block', fontSize: '10.5px', color: '#15803d' }}>
+                  {idsLista.size === 0
+                    ? 'todavía no la sigue nadie'
+                    : `${idsLista.size} ${idsLista.size === 1 ? 'cliente la sigue' : 'clientes la siguen'}`}
+                </span>
+                {previoLista && (
+                  <span style={{ display: 'block', fontSize: '10px', marginTop: '2px', fontWeight: 700, color: '#1d4ed8' }}>
+                    al guardar: {previoLista.destinos.length} {previoLista.destinos.length === 1 ? 'cliente' : 'clientes'}
+                    {previoLista.respetadas.length > 0 && `, ${previoLista.respetadas.length} exc.`}
+                  </span>
+                )}
+              </td>
+              {columnas.map((col, i) => {
+                const v = valor(listaUI, col.key);
+                const bse = guardado(listaUI, col.key);
+                const n = Number(v) || 0;
+                const tocada = escrito(ID_LISTA, col.key) !== undefined && Math.round(n) !== Math.round(bse);
+                const vacia = !v || n <= 0;
+                const cambiaGrupo = i > 0 && columnas[i - 1].grupo !== col.grupo;
+                return (
+                  <td key={col.key} style={{
+                    padding: '5px 8px', textAlign: 'right', background: '#F0FDF4',
+                    borderTop: '1px solid #F1F5F9', borderBottom: '2px solid #BBF7D0',
+                    borderLeft: cambiaGrupo ? '1px solid #CBD5E1' : undefined,
+                  }}>
+                    <input type="number" min="0" value={v} placeholder="—"
+                      title={`Precio común de ${col.label}. Al guardar baja a los clientes que siguen la lista y tienen hoy el precio viejo de la lista.`}
+                      onChange={(e) => setEdit((p) => ({ ...p, [`${ID_LISTA}||${col.key}`]: e.target.value }))}
+                      disabled={guardando}
+                      style={{
+                        width: '84px', textAlign: vacia && !tocada ? 'center' : 'right',
+                        fontSize: '12.5px', padding: '5px 7px', borderRadius: '6px',
+                        border: `1px solid ${tocada ? '#2563EB' : '#BBF7D0'}`,
+                        background: tocada ? '#EFF6FF' : '#fff',
+                        color: '#0f172a', fontWeight: tocada ? 800 : 700,
+                      }} />
+                    {tocada && bse > 0 && (
+                      <span style={{ display: 'block', fontSize: '10px', fontWeight: 700, marginTop: '1px', color: n > bse ? '#166534' : '#b45309' }}>
+                        {n > bse ? '▲' : '▼'} {Math.round(((n - bse) / bse) * 1000) / 10}%
+                      </span>
+                    )}
+                  </td>
+                );
+              })}
+            </tr>
+
             {filas.map((f) => {
               const c = COLOR[f.semaforo];
               return (
@@ -554,6 +713,22 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
                         </Link>
                         <span style={{ display: 'block', fontSize: '10.5px', color: '#94a3b8', whiteSpace: 'nowrap' }}>
                           {f.monto > 0 ? `${montoCorto(f.monto)} (${diasVolumen}d)` : 'sin ventas'}
+                          {' · '}
+                          {/* Entrar y salir de la lista se decide mirando la fila del
+                              cliente, que es donde se ve cuánto pesa y qué precios tiene.
+                              En una pantalla aparte habría que acordarse de los dos. */}
+                          <button type="button"
+                            onClick={() => toggleLista(f.id, f.nombreVisible, !idsLista.has(f.id))}
+                            title={idsLista.has(f.id)
+                              ? 'Sigue la lista común. Tocá para sacarlo: se queda con los precios que tiene.'
+                              : 'Tiene precios propios. Tocá para que siga la lista común.'}
+                            style={{
+                              background: 'none', border: 'none', padding: 0, cursor: 'pointer',
+                              fontSize: '10.5px', fontWeight: idsLista.has(f.id) ? 700 : 400,
+                              color: idsLista.has(f.id) ? '#166534' : '#cbd5e1',
+                            }}>
+                            {idsLista.has(f.id) ? 'común' : 'propio'}
+                          </button>
                         </span>
                       </div>
                       <button type="button" onClick={() => { setHistorialDe(f.id); setCopiado(false); }}
@@ -578,11 +753,17 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
                     const dev = desvioDe(f, col.key);
                     const vacia = !v || n <= 0;
                     const cambiaGrupo = i > 0 && columnas[i - 1].grupo !== col.grupo;
+                    // Una celda de un cliente de la lista que NO vale lo que la lista: eso
+                    // es una excepción, y la lista no la va a pisar. No hace falta
+                    // registrarla en ningún lado — el dato ya está en el precio.
+                    const excepcion = idsLista.has(f.id)
+                      && esExcepcion(bse, guardado(listaUI, col.key));
 
                     // Una casilla tocada manda sobre el desvío: lo que importa en ese
                     // momento es qué estás por guardar, no cómo quedó contra la mediana.
                     let borde = '#E2E8F0', fondo = '#fff';
                     if (tocada) { borde = '#2563EB'; fondo = '#EFF6FF'; }
+                    else if (excepcion) { borde = '#C4B5FD'; fondo = '#F5F3FF'; }
                     else if (dev !== null && dev <= DESVIO_ROJO) { borde = '#FCA5A5'; fondo = '#FEF2F2'; }
                     else if (dev !== null && dev <= DESVIO_AMBAR) { borde = '#FCD34D'; fondo = '#FFFBEB'; }
 
@@ -607,6 +788,11 @@ export default function GrillaPrecios({ clientes, precios, historial, hoy, diasV
                         {tocada && bse > 0 ? (
                           <span style={{ display: 'block', fontSize: '10px', fontWeight: 700, marginTop: '1px', color: n > bse ? '#166534' : '#b45309' }}>
                             {n > bse ? '▲' : '▼'} {Math.round(((n - bse) / bse) * 1000) / 10}%
+                          </span>
+                        ) : excepcion ? (
+                          <span title={`La lista dice ${$(guardado(listaUI, col.key))}. Este precio quedó aparte, así que guardar la lista no lo toca. Para que vuelva a seguirla, poné el mismo número que la lista.`}
+                            style={{ display: 'block', fontSize: '10px', marginTop: '1px', fontWeight: 700, color: '#7c3aed' }}>
+                            excepción
                           </span>
                         ) : !tocada && dev !== null && dev !== 0 ? (
                           <span style={{

@@ -53,6 +53,8 @@ export async function PATCH(req: NextRequest) {
     const columnasComprobante = ['comprobante_diferido', 'email_copia_comprobante', 'email_nc'].filter((k) => k in fields);
     if (columnasComprobante.length) await asegurarColumnas('Clientes', columnasComprobante);
     if ('punto_entrega' in fields) await asegurarColumna('Clientes', 'punto_entrega');
+    // Quien sigue la lista de precio comun. Ver lib/listaPrecios.ts.
+    if ('lista_precio' in fields) await asegurarColumna('Clientes', 'lista_precio');
     // Datos de cobranza, editables desde la ficha del cliente además de desde Cobranzas: es
     // la misma columna de la misma hoja, así que no hay dos verdades posibles.
     const columnasCobranza = ['email', 'email_cobranza', 'recordatorio_cobro', 'retencion_ganancias_pct'].filter((k) => k in fields);

@@ -1,8 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isAdmin, getCurrentUser } from '@/lib/auth';
-import { appendRowObj, asegurarHoja, readRaw, readSheet, setRowByHeader } from '@/lib/sheets';
+import { appendRowObj, asegurarColumnas, asegurarHoja, readRaw, readSheet, setRowByHeader } from '@/lib/sheets';
 import { HOJA_PRECIOS_HIST, HEADERS_PRECIOS_HIST, detectarCambios, type CambioPrecio } from '@/lib/preciosHistorico';
-import type { PrecioVenta } from '@/lib/types';
+import type { ClienteVenta, PrecioVenta } from '@/lib/types';
+import { COL_LISTA, HOJA_LISTA, ID_LISTA, esFilaLista, filaLista, repartirLista, type ReparticionLista } from '@/lib/listaPrecios';
 import { PROD_KEYS } from '@/lib/articulos';
 import { leerArticulosExtra } from '@/lib/articulosVenta';
 import { asegurarColumnasArticulos } from '@/lib/articulosSheets';
@@ -46,10 +47,94 @@ export async function POST(req: NextRequest) {
     const clavesTodas = [...PROD_KEYS, ...(await leerArticulosExtra()).map((a) => a.key)];
     const validas = new Set(clavesTodas);
 
+    // La columna que dice quien sigue la lista comun. Se asegura al guardar y no al leer:
+    // es el unico momento en que importa que exista.
+    await asegurarColumnas('Clientes', [COL_LISTA]).catch(() => {});
+
     const precios = await readSheet<PrecioVenta>('Precios');
+    const filasLista = await readSheet<PrecioVenta>(HOJA_LISTA).catch(() => [] as PrecioVenta[]);
     const raw = await readRaw('Precios');
     const headers = raw[0] || [];
     const idxId = headers.indexOf('id_control'), idxSuc = headers.indexOf('sucursal_obs');
+
+    // ── La lista comun reparte sola ────────────────────────────────────────────────
+    //
+    // Si entre los cambios viene la fila de la lista, se agregan a la cola los clientes
+    // que la siguen. No se decide nada nuevo aca: repartirLista() ya sabe a quien le toca
+    // —al que tenia el precio VIEJO de la lista— y a quien no —al que tenia otra cosa,
+    // que es por definicion una excepcion puesta a mano—.
+    //
+    // Se agregan como pedidos normales a proposito. Asi escriben por el mismo camino que
+    // todo lo demas, quedan en el mismo historial de precios con su propia fila por
+    // cliente, y si uno falla se reporta con nombre igual que cualquier otro. Una lista
+    // que escribiera por un atajo propio seria una segunda forma de cambiar un precio, y
+    // el dia que los numeros no cierren habria dos lugares donde buscar.
+    let respetadas: ReparticionLista['respetadas'] = [];
+    let repartidos = 0;
+    const idxLista = pedidos.findIndex((p) => esFilaLista(p));
+    // Se saca de la cola: su fila va a PreciosLista y no a Precios, así que no puede pasar
+    // por el bucle de abajo, que escribe clientes.
+    const pedidoLista = idxLista >= 0 ? pedidos.splice(idxLista, 1)[0] : undefined;
+    if (pedidoLista) {
+      const clientes = await readSheet<ClienteVenta>('Clientes').catch(() => [] as ClienteVenta[]);
+      const rep = repartirLista(pedidoLista.precios || {}, filaLista(filasLista), clientes, precios);
+      respetadas = rep.respetadas;
+      const nombreDe = new Map(clientes.map((c) => [String(c.id_control), String((c as any).nombre_xubio || '')]));
+      const clave = (id: string, suc: string) => `${id}||${suc}`;
+      const yaPedido = new Map(pedidos.map((p) => [clave(String(p.id_control || '').trim(), String(p.sucursal_obs || '').trim()), p]));
+      for (const d of rep.destinos) {
+        const sucs = precios.filter((x) => String(x.id_control) === d.id_control).map((x) => String(x.sucursal_obs || '').trim()).filter(Boolean);
+        for (const suc of sucs) {
+          const existente = yaPedido.get(clave(d.id_control, suc));
+          if (existente) {
+            // Alguien toco a mano una celda de este cliente en el mismo guardado. Esa mano
+            // gana: es una excepcion que se esta creando justo ahora, y la lista no la pisa.
+            existente.precios = { ...d.precios, ...(existente.precios || {}) };
+            continue;
+          }
+          const nuevo: CambioPedido = {
+            id_control: d.id_control,
+            nombre_cliente: nombreDe.get(d.id_control) || '',
+            sucursal_obs: suc,
+            precios: d.precios,
+          };
+          pedidos.push(nuevo);
+          yaPedido.set(clave(d.id_control, suc), nuevo);
+          repartidos++;
+        }
+      }
+    }
+
+    // Y recién ahora se escribe la fila de la lista, en su hoja. Después de repartir y
+    // antes del bucle: si se escribiera primero, `filaLista` ya devolvería los valores
+    // nuevos y nadie quedaría como "venía siguiendo la lista".
+    if (pedidoLista) {
+      const anterior = filaLista(filasLista);
+      const camposLista: Record<string, any> = {
+        id_control: ID_LISTA,
+        nombre_cliente: 'Lista comun',
+        sucursal_obs: String(pedidoLista.sucursal_obs || 'COMUN'),
+        ...Object.fromEntries(clavesTodas.map((k) => {
+          const pedido = pedidoLista.precios?.[k];
+          const usa = pedido !== undefined && validas.has(k) && Number.isFinite(Number(pedido));
+          return [k, usa ? Math.max(0, Number(pedido)) : (Number((anterior as any)?.[k]) || 0)];
+        })),
+      };
+      try {
+        await asegurarHoja(HOJA_LISTA, ['id_control', 'nombre_cliente', 'sucursal_obs', ...clavesTodas]);
+        const rawLista = await readRaw(HOJA_LISTA);
+        const headersLista = rawLista[0] || [];
+        if (anterior && rawLista.length > 1) {
+          await setRowByHeader(HOJA_LISTA, 2, headersLista, camposLista);
+        } else {
+          await appendRowObj(HOJA_LISTA, camposLista);
+        }
+      } catch (e: any) {
+        // Si la lista no se pudo escribir, lo repartido ya no tiene de dónde salir la
+        // próxima vez: se avisa en vez de dejarlo pasar.
+        return NextResponse.json({ error: `No se pudo guardar la lista común: ${e?.message || 'error'}. No se cambió ningún precio.` }, { status: 500 });
+      }
+    }
 
     const guardados: string[] = [];
     const fallados: { cliente: string; error: string }[] = [];
@@ -131,6 +216,11 @@ export async function POST(req: NextRequest) {
       ok: fallados.length === 0,
       guardados: guardados.length,
       historial,
+      // Cuantas filas se escribieron por la lista y cuantas celdas quedaron intactas por
+      // ser excepcion. La pantalla lo dice: un guardado que toca clientes que nadie
+      // nombro tiene que decir a cuantos toco.
+      repartidos,
+      respetadas,
       // Con nombre y no solo un número: si quedó a medias, hay que poder decir cuáles.
       fallados,
     }, { status: fallados.length && !guardados.length ? 500 : 200 });

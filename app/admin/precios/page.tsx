@@ -1,4 +1,5 @@
 import { redirect } from 'next/navigation';
+import { HOJA_LISTA } from '@/lib/listaPrecios';
 import { getCurrentUser } from '@/lib/auth';
 import { readSheet } from '@/lib/sheets';
 import type { ClienteVenta, PrecioVenta, VentaDia, Lote } from '@/lib/types';
@@ -37,9 +38,11 @@ export default async function PreciosPage() {
   if (!user) redirect('/login');
   if (user.rol !== 'admin') redirect('/panel');
 
-  const [clientes, precios, historial, ventas, lotes] = await Promise.all([
+  const [clientes, precios, filasLista, historial, ventas, lotes] = await Promise.all([
     readSheet<ClienteVenta>('Clientes'),
     readSheet<PrecioVenta>('Precios'),
+    // La hoja de la lista común. No existe hasta que se guarda la lista por primera vez.
+    readSheet<PrecioVenta>(HOJA_LISTA).catch(() => [] as PrecioVenta[]),
     // La hoja puede no existir: el historial arranca con el primer cambio guardado.
     readSheet<CambioPrecio>(HOJA_PRECIOS_HIST).catch(() => [] as CambioPrecio[]),
     readSheet<VentaDia>('Ventas').catch(() => [] as VentaDia[]),
@@ -91,6 +94,7 @@ export default async function PreciosPage() {
         <GrillaPrecios
           clientes={clientes}
           precios={precios}
+          filasLista={filasLista}
           historial={historial}
           hoy={hoy}
           diasVolumen={DIAS_VOLUMEN}

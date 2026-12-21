@@ -16,9 +16,15 @@
 // ── Cómo funciona ────────────────────────────────────────────────────────────────────
 //
 // Un cliente marcado `lista_precio = SI` en Clientes sigue la lista. Los precios de la
-// lista viven en una fila de la MISMA hoja Precios, con id_control = 'LISTA': así todo lo
-// que ya sabe leer y escribir precios sigue andando igual, y la lista no es un invento
-// paralelo que se pueda desincronizar.
+// lista viven en su PROPIA hoja, PreciosLista, con las mismas columnas que Precios.
+//
+// La primera versión los guardaba en una fila de Precios con id_control = 'LISTA', para
+// reusar el lector y el escritor que ya existían. Se descartó antes de llegar a producción:
+// hay 31 lugares que leen esa hoja —facturación, remitos, EERR, el reporte quincenal, las
+// notas de crédito— y meterles una fila que parece un cliente y no lo es es un problema
+// esperando en cada uno. Que una mediana o un total salieran mal por una fila fantasma
+// sería imposible de encontrar desde el síntoma. Una hoja aparte cuesta un lector más y no
+// le cambia nada a nadie.
 //
 // Las excepciones NO se guardan en ningún lado, y eso es a propósito. Una celda es una
 // excepción cuando su precio NO coincide con el de la lista, y punto. Sin registro, sin
@@ -37,9 +43,11 @@
 
 import type { ClienteVenta, PrecioVenta } from './types';
 
-// La fila de la hoja Precios donde viven los precios de la lista. 'LISTA' no es un
-// id_control válido de ningún cliente —son números— así que nada la puede pisar ni
-// confundir con uno.
+// La hoja propia de la lista. Mismas columnas que Precios, una sola fila de datos.
+export const HOJA_LISTA = 'PreciosLista';
+
+// El id con el que la grilla y el endpoint se refieren a la lista. No es un id_control de
+// ningún cliente —son números— así que no se puede confundir con uno.
 export const ID_LISTA = 'LISTA';
 export const SUCURSAL_LISTA = 'COMUN';
 export const NOMBRE_LISTA = 'Lista común';
@@ -60,13 +68,31 @@ export function clientesDeLista(clientes: ClienteVenta[]): Set<string> {
   return s;
 }
 
-// La fila de la lista, si existe.
-export function filaLista(precios: PrecioVenta[]): PrecioVenta | undefined {
-  return (precios || []).find(esFilaLista);
+// La fila de la lista, si existe. Toma la primera de PreciosLista: la hoja tiene una sola
+// fila de datos, y si quedaran dos por un guardado a medias manda la de arriba, que es la
+// que también va a escribir el próximo guardado.
+export function filaLista(filasLista: PrecioVenta[]): PrecioVenta | undefined {
+  return (filasLista || [])[0];
 }
 
+// Un precio, como número entero, venga como venga.
+//
+// Importa más de lo que parece: de este número sale si una celda es excepción, y una
+// excepción falsa hace que la lista deje de actualizar a ese cliente SIN DECIR NADA. Es el
+// peor error posible acá, porque no se ve hasta que alguien compara dos facturas.
+//
+// readSheet ya devuelve números para las celdas numéricas y convierte las comas decimales
+// a la argentina, así que el camino normal es trivial. Los strings vienen del input de la
+// pantalla y de alguna celda cargada como texto: '1.900' con punto de miles daba 1,9 y
+// marcaba excepción contra 1900.
 const num = (v: any): number => {
-  const n = Number(String(v ?? '').replace(',', '.'));
+  if (typeof v === 'number') return Number.isFinite(v) ? Math.round(v) : 0;
+  const t = String(v ?? '').trim();
+  if (!t) return 0;
+  // Punto de miles solo si el string ENTERO tiene esa forma: 1.900, 12.500, 1.234.567.
+  // Así '1900.5' sigue siendo mil novecientos y medio y no diecinueve mil.
+  const limpio = /^-?\d{1,3}(\.\d{3})+$/.test(t) ? t.replace(/\./g, '') : t.replace(',', '.');
+  const n = Number(limpio);
   return Number.isFinite(n) ? Math.round(n) : 0;
 };
 
