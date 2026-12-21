@@ -1,7 +1,7 @@
 'use client';
 import { useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import type { PuntoEnergia, DesvioGastos } from '@/lib/consumoEnergia';
+import { DIAS_PERIODO_CORTO, type PuntoEnergia, type DesvioGastos } from '@/lib/consumoEnergia';
 
 // ── El gráfico de consumo eléctrico ──────────────────────────────────────────────────
 //
@@ -106,6 +106,9 @@ export default function GraficoEnergia({ serie, desvios, diasSinCargar, esAdmin 
 
   const ultimo = serie.length ? serie[serie.length - 1] : null;
   const aConfirmar = serie.filter((p) => /confirmar/i.test(p.nota));
+  // Períodos que no duran lo que dura una boleta normal. Su barra no se puede comparar
+  // con las de al lado, y es justo lo que uno hace mirando un gráfico de barras.
+  const cortos = serie.filter((p) => p.dias < DIAS_PERIODO_CORTO);
 
   return (
     <div className="card" style={{ margin: 0 }}>
@@ -135,8 +138,16 @@ export default function GraficoEnergia({ serie, desvios, diasSinCargar, esAdmin 
       {aConfirmar.length > 0 && (
         <p style={{ margin: '8px 0 0', fontSize: '12px', padding: '7px 11px', borderRadius: '6px', background: '#fff7ed', border: '1px solid #fed7aa', color: '#9a3412' }}>
           <strong>A confirmar contra la boleta:</strong> {aConfirmar.map((p) => p.label).join(' · ')}.
-          Los dos dic-ene vinieron con el mismo consumo exacto (6.682 kWh) de la planilla vieja, y que dos
-          veranos den idénticos al kWh es muy poco probable. Si está mal, el gráfico queda torcido para siempre.
+          Esos períodos se cargaron de una planilla, no de la boleta. Hasta que se chequeen, el gráfico
+          puede estar torcido justo en ese tramo.
+        </p>
+      )}
+      {cortos.length > 0 && (
+        <p style={{ margin: '8px 0 0', fontSize: '12px', padding: '7px 11px', borderRadius: '6px', background: '#fffbeb', border: '1px solid #fde68a', color: '#92400e' }}>
+          <strong>Ojo con la barra de {cortos.map((p) => p.label).join(' · ')}:</strong>{' '}
+          {cortos.map((p) => `${p.dias} días`).join(' · ')}, contra los ~60 de una boleta normal. El alto de la
+          barra es el consumo del período entero, así que al lado de las otras se lee más de lo que fue.
+          Para comparar, mirá la columna <strong>kWh/día</strong> de la tabla.
         </p>
       )}
       {/* El control que reemplaza a separar la categoría del EERR. Avisa, no bloquea. */}
@@ -294,7 +305,7 @@ export default function GraficoEnergia({ serie, desvios, diasSinCargar, esAdmin 
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
               <thead>
                 <tr style={{ borderBottom: '1px solid #e5e7eb' }}>
-                  {['Período', 'kWh', 'Importe', '$/kWh', 'Plantas', 'kWh/1.000 pl', ''].map((h, i) => (
+                  {['Período', 'Días', 'kWh', 'kWh/día', 'Importe', '$/kWh', 'Plantas', 'kWh/1.000 pl', ''].map((h, i) => (
                     <th key={h + i} style={{ padding: '5px 8px', textAlign: i === 0 ? 'left' : 'right', fontSize: '10px', color: '#6b7280', textTransform: 'uppercase' }}>{h}</th>
                   ))}
                 </tr>
@@ -306,7 +317,9 @@ export default function GraficoEnergia({ serie, desvios, diasSinCargar, esAdmin 
                       {p.label}
                       {p.nota && <span style={{ marginLeft: '6px', fontSize: '10px', color: '#b45309', fontWeight: 400 }}>({p.nota})</span>}
                     </td>
+                    <td style={{ padding: '5px 8px', textAlign: 'right', color: p.dias < DIAS_PERIODO_CORTO ? '#b45309' : '#9ca3af', fontWeight: p.dias < DIAS_PERIODO_CORTO ? 700 : 400 }}>{p.dias}</td>
                     <td style={{ padding: '5px 8px', textAlign: 'right', fontWeight: 700 }}>{n0(p.kwh)}</td>
+                    <td style={{ padding: '5px 8px', textAlign: 'right', fontWeight: 700, color: '#1d4ed8' }}>{n0(p.kwhPorDia)}</td>
                     <td style={{ padding: '5px 8px', textAlign: 'right', color: p.importe === null ? '#cbd5e1' : '#374151' }}>
                       {p.importe === null ? '—' : $(p.importe)}
                     </td>

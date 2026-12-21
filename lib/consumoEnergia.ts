@@ -64,6 +64,18 @@ export const TOLERANCIA_GASTOS_PCT = 5;
 // los bordes sin tapar un bimestre flojo de verdad.
 export const PLANTAS_MIN_RATIO = 5000;
 
+// ── Cuándo una barra no se puede comparar con las de al lado ─────────────────────────
+//
+// La boleta normal son unos 60 días. La primera de la cuenta (marzo 2026, desde el alta
+// del medidor) son 20, y mete 8.237 kWh: la barra sale segunda más alta de todo el
+// gráfico cuando en realidad es el período más corto. Leída al lado de las otras dice
+// lo contrario de lo que pasó.
+//
+// No se corrige el número —esos kWh se consumieron y se pagaron— pero sí se avisa, y la
+// tabla muestra los días y el consumo diario, que es lo único comparable entre períodos
+// de distinto largo.
+export const DIAS_PERIODO_CORTO = 40;
+
 export interface ConsumoEnergiaRow {
   id: string;
   periodo_desde: string;   // ISO, fecha real de la boleta
@@ -91,6 +103,10 @@ export interface PuntoEnergia {
   plantas: number;
   /** kWh por cada 1.000 plantas. null si no hay cosecha cargada del período. */
   kwhPor1000: number | null;
+  /** Días que cubre la boleta, contando los dos extremos. */
+  dias: number;
+  /** kWh / días. Es lo único comparable cuando un período no dura lo mismo que los otros. */
+  kwhPorDia: number;
   nota: string;
 }
 
@@ -142,6 +158,7 @@ export function serieEnergia(registros: ConsumoEnergiaRow[], lotes: Lote[]): Pun
       // boleta todavía sin cargar, y esa tiene que dejar hueco en la línea.
       const importe = String(r.importe ?? '').trim() === '' ? null : num(r.importe) || null;
       const plantas = plantasCosechadasEnRango(lotes, desde, hasta);
+      const dias = Math.max(1, Math.round((Date.parse(hasta) - Date.parse(desde)) / 86400000) + 1);
       return {
         id: String(r.id || `${desde}_${hasta}`),
         desde, hasta,
@@ -151,6 +168,8 @@ export function serieEnergia(registros: ConsumoEnergiaRow[], lotes: Lote[]): Pun
         pesoPorKwh: importe !== null && kwh > 0 ? Math.round((importe / kwh) * 100) / 100 : null,
         plantas,
         kwhPor1000: plantas >= PLANTAS_MIN_RATIO && kwh > 0 ? Math.round((kwh / plantas) * 1000 * 10) / 10 : null,
+        dias,
+        kwhPorDia: Math.round(kwh / dias),
         nota: String(r.nota || ''),
       };
     })
