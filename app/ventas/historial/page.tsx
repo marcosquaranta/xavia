@@ -1,8 +1,10 @@
+import { Suspense } from 'react';
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { getCurrentUser } from '@/lib/auth';
 import Header from '@/components/Header';
 import HistorialManager from './HistorialManager';
+import CargadasHoy, { CargadasHoyCaja } from './CargadasHoy';
 export const dynamic = 'force-dynamic';
 
 export default async function HistorialVentasPage() {
@@ -29,6 +31,10 @@ export default async function HistorialVentasPage() {
           </div>
           <Link href="/ventas" className="btn secondary" style={{ fontSize: '13px', marginTop: '2px' }}>← Volver a Ventas</Link>
         </div>
+        {/* Aparte y con Suspense: lee la planilla, y el historial no tiene que esperarlo. */}
+        <Suspense fallback={<CargadasHoyCaja>cargando…</CargadasHoyCaja>}>
+          <CargadasHoy />
+        </Suspense>
         <div className="card">
           <HistorialManager />
         </div>

@@ -1,15 +1,7 @@
 import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { getCurrentUser } from '@/lib/auth';
-import { readSheet } from '@/lib/sheets';
-import { leerVentasConIdsUnicos } from '@/lib/ventasIds';
-import type { ClienteVenta, PrecioVenta } from '@/lib/types';
-import { clavesDeVenta } from '@/lib/clavesVenta';
-import { entregasDelDia, claveEntrega, soloDia } from '@/lib/entregas';
-import { leerEntregas } from '@/lib/entregasServer';
-import { precioFinal } from '@/lib/estadisticasVentas';
-import { fechaArgentinaHoy } from '@/lib/ocupacion';
-import { LABELS_LARGOS } from '@/lib/articulos';
+import { ventasCargadasPorDia } from '@/lib/ventasCargadas';
 import Header from '@/components/Header';
 import CargadasManager from './CargadasManager';
 
@@ -35,50 +27,7 @@ export default async function VentasCargadasPage() {
   // Plata = solo admin, igual que el resto de Ventas.
   if (user.rol !== 'admin') redirect('/panel');
 
-  const hoy = fechaArgentinaHoy();
-  const desde = new Date(Date.parse(`${hoy}T12:00:00Z`) - (DIAS - 1) * 86400000).toISOString().slice(0, 10);
-
-  const [ventas, clientes, precios, entregas, claves] = await Promise.all([
-    leerVentasConIdsUnicos(),
-    readSheet<ClienteVenta>('Clientes'),
-    readSheet<PrecioVenta>('Precios'),
-    leerEntregas(),
-    clavesDeVenta(),
-  ]);
-
-  const fechas = Array.from(new Set(
-    ventas.map((v) => soloDia(v.fecha)).filter((f) => f >= desde && f <= hoy),
-  )).sort((a, b) => b.localeCompare(a));
-
-  const porEntrega = new Map(entregas.map((e) => [claveEntrega(e.fecha, e.id_control, e.sucursal), e]));
-  const clientePorId = new Map(clientes.map((c) => [String(c.id_control), c]));
-
-  const dias = fechas.map((f) => {
-    const grupos = entregasDelDia(ventas, clientes, entregas, f, claves).map((g) => {
-      const e = porEntrega.get(g.clave);
-      const c = clientePorId.get(g.id_control);
-      const total = g.lineas.reduce((a, l) => a + l.entregado * (Number(precioFinal(precios, g.id_control, g.sucursal, l.key, c)) || 0), 0);
-      const cambios = g.lineas.filter((l) => l.entregado !== l.pedido).length;
-      return {
-        clave: g.clave,
-        id_control: g.id_control,
-        cliente: g.cliente,
-        sucursal: g.sucursal,
-        detalle: g.lineas.map((l) => `${l.entregado} ${LABELS_LARGOS[l.key] || l.key}`).join(' · '),
-        total: Math.round(total),
-        cambios,
-        // Las tres situaciones. 'con_remito' pide las dos cosas: comprobante Y alguien que
-        // haya dicho qué se entregó.
-        estado: g.yaFacturada
-          ? (e && e.estado === 'validada' ? 'con_remito' : 'sin_remito')
-          : 'esperando',
-        comprobante: g.comprobante,
-        confirmadoPor: e?.validado_por || '',
-        confirmadoEn: e?.validado_en || '',
-      };
-    });
-    return { fecha: f, grupos };
-  }).filter((d) => d.grupos.length > 0);
+  const dias = await ventasCargadasPorDia(DIAS);
 
   return (
     <>
