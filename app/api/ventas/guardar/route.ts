@@ -1,11 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
-import { appendRowsObj, batchUpdateRows, readSheet, filaDe, asegurarColumnas } from '@/lib/sheets';
-import { nuevoIdVenta, leerVentasConIdsUnicos } from '@/lib/ventasIds';
+import { readSheet } from '@/lib/sheets';
+import { guardarLineasVenta, textoYaFacturado } from '@/lib/ventasCargar';
 import type { VentaDia } from '@/lib/types';
-import { KEYS_UNIDAD } from '@/lib/articulos';
-
-import { asegurarColumnasArticulos } from '@/lib/articulosSheets';
 import { avisarEntregasNuevas } from '@/lib/avisoCobroEntrega';
 
 const DESTINATARIOS_AVISO = ['administracion@xavia.com.ar'];
@@ -13,7 +10,6 @@ import { claveComprobante } from '@/lib/comprobantes';
 import { valorDeFactura, guardarAjuste } from '@/lib/ajusteFactura';
 import { HOJA_COMPROBANTES, type ComprobanteCache } from '@/lib/xubioCache';
 import type { PrecioVenta, ClienteVenta } from '@/lib/types';
-import { leerArticulosExtra } from '@/lib/articulosVenta';
 import { clavesDeVenta } from '@/lib/clavesVenta';
 import { emitirNCPorCorreccion, ORIGEN_NC } from '@/lib/notaCredito';
 import { emitirFacturaPorCorreccion } from '@/lib/facturaCorreccion';
@@ -31,161 +27,40 @@ import { emitirFacturaPorCorreccion } from '@/lib/facturaCorreccion';
 // propio; esta era la única que no, y era la única que fallaba.
 export const maxDuration = 120;
 export async function POST(req: NextRequest) {
-  // Las columnas de los artículos nuevos tienen que existir antes de escribir por nombre.
-  await asegurarColumnasArticulos();
-  // Sin esto, `momento_carga` se escribe en una columna que no existe y appendRowsObj lo
-  // tira en silencio: la hora de carga nunca llegaría a la planilla.
-  await asegurarColumnas('Ventas', ['momento_carga']).catch(() => null);
+  // El permiso ANTES de tocar la planilla. Antes esto empezaba asegurando columnas y
+  // leyendo artículos, y recién después miraba quién llamaba: cualquiera sin sesión hacía
+  // trabajar a la hoja. Guardar las filas vive ahora en lib/ventasCargar.ts, que es el
+  // único lugar donde se escribe en Ventas — y con él se heredan los tres frenos que
+  // antes estaban escritos acá.
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ error: 'no_auth' }, { status: 401 });
-  // Las claves de artículo incluyen las dadas de alta desde Admin. Si salieran solo del
-  // código, una venta de un producto nuevo se guardaría con esa columna en blanco: la
-  // pantalla la muestra cargada y la planilla queda en cero.
-  const clavesUnidad = [
-    ...KEYS_UNIDAD,
-    ...(await leerArticulosExtra()).filter((a) => a.activo && a.unidad === 'unidad').map((a) => a.key),
-  ];
-    // Plata = solo admin, igual que la pantalla. Cerrar la pantalla y dejar la API abierta
-    // no cierra nada: la pantalla es una cortina, la API es la puerta.
+  // Plata = solo admin, igual que la pantalla. Cerrar la pantalla y dejar la API abierta
+  // no cierra nada: la pantalla es una cortina, la API es la puerta.
   if (user.rol !== 'admin') return NextResponse.json({ error: 'Solo un administrador puede ver o cambiar esto.' }, { status: 403 });
   try {
     // `segundaEntrega`: claves "idControl||sucursal" que el que carga ya vio advertidas y
-    // confirmó a mano (ver más abajo, “Una venta nueva sobre un día ya facturado”).
+    // confirmó a mano (ver el freno 3 en lib/ventasCargar.ts).
     const { fecha, lineas, id_exportacion, importeManual, sinXubio, segundaEntrega } = await req.json();
-    const autorizadas = new Set<string>(Array.isArray(segundaEntrega) ? segundaEntrega.map(String) : []);
-    // Con ids únicos garantizados: si quedaron repetidos de antes, se corrigen acá.
-    const ventas = await leerVentasConIdsUnicos();
-    const fechaCarga = new Date().toISOString().split('T')[0];
-    // La HORA, no solo el día: es lo único que después permite distinguir una venta que
-    // entró a la mañana y espera al reparto de una que entró a las 16:40, cuando el cierre
-    // de las 14 ya había pasado y ya no la va a facturar nadie. Ver VentaDia.momento_carga.
-    const momentoCarga = Date.now();
-    const soloDia = (v: any) => String(v || '').split(/[T ]/)[0];
-    const sinExportar = (v: VentaDia) => !v.exportado || v.exportado === '';
-    const KG = ['rucula_kg', 'lechuga_kg_crespa', 'lechuga_kg_roble'] as const;
 
-    const toUpdate: Array<{ keyValue: string; fila?: number; updates: Record<string, any> }> = [];
-    const nuevas: Record<string, any>[] = [];
-    // ── Una venta nueva sobre un día ya facturado ────────────────────────────
-    //
-    // Acá nació la duplicación del 26-nov-2026. Guardar busca la fila de ese cliente ENTRE
-    // LAS NO EXPORTADAS: si la venta del día ya salió facturada, no la encuentra y crea una
-    // fila nueva en borrador. Después esa fila se factura de cero y el cliente termina con
-    // dos comprobantes del mismo día.
-    //
-    // Que a veces sea legítimo —una segunda entrega de verdad— es justamente por qué esto
-    // no se puede resolver solo: el dato que falta no está en la planilla, está en la cabeza
-    // del que carga. Entonces se pregunta: no se guarda nada, se devuelve qué pasó, y si
-    // confirma que es otra entrega se vuelve a mandar con la clave autorizada.
-    const sobreFacturado: { id_control: string; sucursal: string; cliente: string; comprobantes: string[]; clave: string }[] = [];
+    const guardado = await guardarLineasVenta({
+      fecha, lineas, usuario: user.email,
+      idExportacion: id_exportacion || undefined,
+      segundaEntrega: Array.isArray(segundaEntrega) ? segundaEntrega.map(String) : [],
+    });
 
-    for (const l of lineas) {
-      // Si la línea trae id_venta (edición puntual desde el historial de facturación),
-      // apuntar directo a esa fila. Si no, el flujo normal: con id_exportacion buscar esa
-      // tanda, sin id_exportacion (sesión nueva) solo filas no exportadas.
-      const candidatas = l.id_venta
-        ? ventas.filter(v => v.id_venta === l.id_venta).slice(0, 1)
-        : ventas.filter(v =>
-            soloDia(v.fecha) === fecha &&
-            String(v.id_control) === String(l.id_control) &&
-            String(v.sucursal || '') === String(l.sucursal || '') &&
-            (id_exportacion ? v.exportado === id_exportacion : sinExportar(v))
-          );
-      const existente = candidatas[0];
-
-      // ── Lo que no viene no se toca ────────────────────────────────────────────────
-      //
-      // La pantalla guarda de a una sección: las unidades por un lado y los cajones por
-      // otro. Antes lo que no venía se guardaba en 0, así que al guardar una celda de
-      // paquetes se borraban los kilos de ese cliente, y al revés. Ahora una clave ausente
-      // conserva lo que había.
-      const valor = (k: string, previo: any) =>
-        (l as any)[k] !== undefined ? (Number((l as any)[k]) || 0) : (Number(previo) || 0);
-
-      if (existente) {
-        toUpdate.push({
-          keyValue: existente.id_venta, fila: filaDe(existente),
-          updates: {
-            ...Object.fromEntries(clavesUnidad.map((k) => [k, valor(k, (existente as any)[k])])),
-            bandeja_rucula: valor('bandeja_rucula', (existente as any).bandeja_rucula),
-            lechuga_kg: valor('lechuga_kg', existente.lechuga_kg),
-            ...Object.fromEntries(KG.map((k) => [k, valor(k, (existente as any)[k])])),
-            usuario: user.email, fecha_carga: fechaCarga, momento_carga: momentoCarga,
-          },
-        });
-        // ── Una sola fila por cliente, sucursal y día ───────────────────────────────
-        //
-        // Si quedaron dos filas sin facturar para el mismo cliente, la misma sucursal y el
-        // mismo día, son la misma venta guardada dos veces. La línea que llega es lo que
-        // vale: va a la primera y las demás quedan en cero. Si no, las dos se facturaban.
-        if (!l.id_venta && !id_exportacion) {
-          for (const dup of candidatas.slice(1)) {
-            toUpdate.push({
-              keyValue: dup.id_venta, fila: filaDe(dup),
-              updates: {
-                ...Object.fromEntries(clavesUnidad.map((k) => [k, 0])),
-                bandeja_rucula: 0, lechuga_kg: 0, ...Object.fromEntries(KG.map((k) => [k, 0])),
-              },
-            });
-          }
-        }
-      } else {
-        // ¿Ya salió facturada la venta de este cliente, esta sucursal y este día? Si sí, la
-        // fila nueva es, casi siempre, la misma venta cargada de nuevo.
-        const yaFacturadas = !l.id_venta && !id_exportacion
-          ? ventas.filter((v) =>
-              soloDia(v.fecha) === fecha &&
-              String(v.id_control) === String(l.id_control) &&
-              String(v.sucursal || '') === String(l.sucursal || '') &&
-              String(v.exportado || '').trim() && String(v.exportado || '').trim() !== 'PENDIENTE')
-          : [];
-        const claveSeg = `${String(l.id_control)}||${String(l.sucursal || '')}`;
-        if (yaFacturadas.length && !autorizadas.has(claveSeg)) {
-          const tieneAlgoLinea = [...clavesUnidad, 'bandeja_rucula', 'lechuga_kg', ...KG]
-            .some((k) => (l as any)[k] !== undefined && Number((l as any)[k]) > 0);
-          if (tieneAlgoLinea) {
-            sobreFacturado.push({
-              id_control: String(l.id_control),
-              sucursal: String(l.sucursal || ''),
-              cliente: String(l.nombre_cliente || l.id_control),
-              comprobantes: [...new Set(yaFacturadas.map((v) => String(v.exportado).trim()))].sort(),
-              clave: claveSeg,
-            });
-            continue;
-          }
-        }
-        const fila = {
-          id_venta: nuevoIdVenta(), fecha,
-          id_control: l.id_control, nombre_cliente: l.nombre_cliente, sucursal: l.sucursal,
-          ...Object.fromEntries(clavesUnidad.map((k) => [k, valor(k, 0)])),
-          bandeja_rucula: valor('bandeja_rucula', 0),
-          lechuga_kg: valor('lechuga_kg', 0),
-          ...Object.fromEntries(KG.map((k) => [k, valor(k, 0)])),
-          exportado: '', usuario: user.email, fecha_carga: fechaCarga, momento_carga: momentoCarga,
-        };
-        // Una fila toda en cero no es una venta: no se crea.
-        const tieneAlgo = [...clavesUnidad, 'bandeja_rucula', 'lechuga_kg', ...KG].some((k) => Number((fila as any)[k]) > 0);
-        if (tieneAlgo) nuevas.push(fila);
-      }
-    }
-
-    // No se guarda NADA mientras haya una carga sobre un día ya facturado sin confirmar.
+    // No se guardó NADA mientras haya una carga sobre un día ya facturado sin confirmar.
     // A medias sería lo peor de los dos mundos: parte de la venta guardada y la advertencia
     // igual en pantalla, sin saber qué quedó y qué no.
-    if (sobreFacturado.length) {
+    if (guardado.yaFacturado.length) {
       return NextResponse.json({
-        error: 'No se guardó nada: a estos clientes ya se les facturó esta fecha.\n'
-          + sobreFacturado.map((x) => `• ${x.cliente}${x.sucursal ? ` (${x.sucursal})` : ''} — ya salió ${x.comprobantes.join(', ')}`).join('\n')
-          + '\nSi es la MISMA venta que se está cargando de nuevo, no la guardes: se va a facturar dos veces. '
-          + 'Si de verdad hubo una segunda entrega ese día, confirmalo y se guarda aparte.',
-        sobreFacturado,
+        error: textoYaFacturado(guardado.yaFacturado),
+        sobreFacturado: guardado.yaFacturado,
       }, { status: 409 });
     }
 
-    if (nuevas.length) await appendRowsObj('Ventas', nuevas);
-    if (toUpdate.length) {
-      await batchUpdateRows('Ventas', 'id_venta', toUpdate);
-    }
+    // La foto de ANTES de escribir. Lo que sigue —el ajuste de una factura ya emitida— la
+    // necesita para saber qué cambió, y después de escribir ya no hay forma de saberlo.
+    const ventas = guardado.antes;
 
     // ── Si lo que se corrigió ya estaba facturado, el monto a cobrar cambia ──────────
     //

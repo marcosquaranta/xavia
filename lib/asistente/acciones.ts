@@ -39,6 +39,7 @@ import { lineasPorPrecio, renglonesDeFactura } from '../ncPorPrecio';
 import { IVA_FACTURA_A } from '../estadisticasVentas';
 import { ACCIONES_OPERATIVAS } from './accionesOperativas';
 import { ACCIONES_COBRO } from './accionesCobro';
+import { ACCIONES_VENTAS } from './accionesVentas';
 
 export interface Propuesta {
   accion: string;
@@ -371,4 +372,4 @@ export function schemasAcciones(rol: Rol): any[] {
 }
 
 // Todas juntas, que es lo único que mira el asistente.
-const TODAS: Accion[] = [...ACCIONES, ...ACCIONES_OPERATIVAS, ...ACCIONES_COBRO];
+const TODAS: Accion[] = [...ACCIONES, ...ACCIONES_OPERATIVAS, ...ACCIONES_COBRO, ...ACCIONES_VENTAS];
