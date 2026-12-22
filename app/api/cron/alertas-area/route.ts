@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isAdmin } from '@/lib/auth';
 import { readSheet } from '@/lib/sheets';
-import type { Lote, Articulo, StockMes, ClienteVenta, PrecioVenta, VentaDia, ConfigItem, Gasto, CajonMovimiento , Ubicacion } from '@/lib/types';
+import type { Lote, Movimiento, Articulo, StockMes, ClienteVenta, PrecioVenta, VentaDia, ConfigItem, Gasto, CajonMovimiento , Ubicacion } from '@/lib/types';
 import { generarAlertas, alertasStockBajo, alertasCobrosComprometidos, alertaEnergiaPendiente } from '@/lib/alertasPanel';
 import { HOJA_ENERGIA, type ConsumoEnergiaRow } from '@/lib/consumoEnergia';
 import { comprometidasDeBandeja } from '@/lib/comprometidas';
@@ -47,7 +47,7 @@ export async function GET(req: NextRequest) {
   const soloVer = new URL(req.url).searchParams.get('ver') === '1';
 
   try {
-    const [lotes, articulos, stocks, clientes, precios, ventas, config, gastos, movCajones, tubosMesadas, ubicaciones] = await Promise.all([
+    const [lotes, articulos, stocks, clientes, precios, ventas, config, gastos, movCajones, tubosMesadas, ubicaciones, movimientos] = await Promise.all([
       readSheet<Lote>('Lotes').catch(() => [] as Lote[]),
       readSheet<Articulo>('Articulos').catch(() => [] as Articulo[]),
       readSheet<StockMes>('StockMensual').catch(() => [] as StockMes[]),
@@ -60,6 +60,7 @@ export async function GET(req: NextRequest) {
       readSheet<any>('TubosMesadas').catch(() => [] as any[]),
       // Las mesadas, para poder decir cuáles están a medio llenar.
       readSheet<Ubicacion>('Ubicaciones').catch(() => [] as Ubicacion[]),
+      readSheet<Movimiento>('Movimientos').catch(() => [] as Movimiento[]),
     ]);
 
     const hoy = new Date();
@@ -118,8 +119,8 @@ export async function GET(req: NextRequest) {
       let mesPrev = hoy.getMonth(), anioPrev = hoy.getFullYear();
       if (mesPrev === 0) { mesPrev = 12; anioPrev--; }
       const diasMesPrev = new Date(anioPrev, mesPrev, 0).getDate();
-      const dAct = calcularDriversMes(lotes, ventas, precios, clientes, hoy.getFullYear(), hoy.getMonth() + 1);
-      const dAnt = calcularDriversMes(lotes, ventas, precios, clientes, anioPrev, mesPrev);
+      const dAct = calcularDriversMes(lotes, movimientos, ventas, precios, clientes, hoy.getFullYear(), hoy.getMonth() + 1);
+      const dAnt = calcularDriversMes(lotes, movimientos, ventas, precios, clientes, anioPrev, mesPrev);
       const alertasStock = alertasStockBajo(articulos, stocks, dAct, dAnt, hoy.getFullYear(), hoy.getMonth() + 1, diasMesPrev, 15);
       // Las descartadas a mano en el Panel no vuelven por mail: descartar una alerta y que
       // igual te llegue al correo es la mejor forma de que nadie descarte ninguna.

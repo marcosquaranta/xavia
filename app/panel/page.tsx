@@ -290,8 +290,8 @@ export default async function PanelPage() {
     let mesPrevStock = hoy.getMonth(), anioPrevStock = hoy.getFullYear();
     if (mesPrevStock === 0) { mesPrevStock = 12; anioPrevStock--; }
     const diasEnMesPrevStock = new Date(anioPrevStock, mesPrevStock, 0).getDate();
-    const driversStockActualPanel = calcularDriversMes(lotes, ventasPanel, preciosPanel, clientesPanel, hoy.getFullYear(), hoy.getMonth() + 1);
-    const driversStockPasadoPanel = calcularDriversMes(lotes, ventasPanel, preciosPanel, clientesPanel, anioPrevStock, mesPrevStock);
+    const driversStockActualPanel = calcularDriversMes(lotes, movimientos, ventasPanel, preciosPanel, clientesPanel, hoy.getFullYear(), hoy.getMonth() + 1);
+    const driversStockPasadoPanel = calcularDriversMes(lotes, movimientos, ventasPanel, preciosPanel, clientesPanel, anioPrevStock, mesPrevStock);
     const alertasStockPanel = alertasStockBajo(articulosPanel, stocksPanel, driversStockActualPanel, driversStockPasadoPanel, hoy.getFullYear(), hoy.getMonth() + 1, diasEnMesPrevStock, 15);
     const descartesPanel = await leerDescartes();
     alertas = [

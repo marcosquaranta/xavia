@@ -695,7 +695,7 @@ export default async function AnalisisMensualPage({ searchParams }: { searchPara
   // Uso real vs. uso teórico — Bolsas (Packaging), Semillas y Espuma Fenólica, del MES
   // SELECCIONADO: toma el stock_inicial/compras/stock_final de esa fila puntual de
   // Stocks (anio/mes elegidos), no siempre el mes en curso.
-  const driversMesSel = calcularDriversMes(lotes, ventas, precios, clientes, anioSel, mesSel);
+  const driversMesSel = calcularDriversMes(lotes, movimientos, ventas, precios, clientes, anioSel, mesSel);
   const catMatch = (cat: string, kw: string) => String(cat || '').toLowerCase().includes(kw);
   // Cuánto se tiene que despegar el uso real del teórico para que valga la pena
   // mirarlo. Por debajo de esto es merma normal y error de conteo del stock.

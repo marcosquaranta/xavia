@@ -1,7 +1,7 @@
 import { redirect } from 'next/navigation';
 import { getCurrentUser } from '@/lib/auth';
 import { readSheet } from '@/lib/sheets';
-import type { Articulo, StockMes, Lote, VentaDia, PrecioVenta, ClienteVenta, Gasto } from '@/lib/types';
+import type { Articulo, StockMes, Lote, Movimiento, VentaDia, PrecioVenta, ClienteVenta, Gasto } from '@/lib/types';
 import Header from '@/components/Header';
 import StocksManager from './StocksManager';
 import { CATS_POR_STOCK } from '@/lib/eerr';
@@ -21,15 +21,16 @@ export const dynamic = 'force-dynamic';
 export default async function StocksPage({ searchParams }: { searchParams?: { anio?: string; mes?: string } }) {
   const user = await getCurrentUser();
   if (!user) redirect('/login');
-  let articulos: Articulo[] = [], stocks: StockMes[] = [], lotes: Lote[] = [];
+  let articulos: Articulo[] = [], stocks: StockMes[] = [], lotes: Lote[] = [], movimientos: Movimiento[] = [];
   let ventas: VentaDia[] = [];
   let precios: PrecioVenta[] = [], clientes: ClienteVenta[] = [], gastos: Gasto[] = [];
   let err: string | null = null;
   try {
-    [articulos, stocks, lotes, ventas, precios, clientes, gastos] = await Promise.all([
+    [articulos, stocks, lotes, movimientos, ventas, precios, clientes, gastos] = await Promise.all([
       readSheet<Articulo>('Articulos'),
       readSheet<StockMes>('Stocks'),
       readSheet<Lote>('Lotes'),
+      readSheet<Movimiento>('Movimientos'),
       readSheet<VentaDia>('Ventas'),
       readSheet<PrecioVenta>('Precios'),
       readSheet<ClienteVenta>('Clientes'),
@@ -50,8 +51,8 @@ export default async function StocksPage({ searchParams }: { searchParams?: { an
   let mesPrevAlertas = hoy.getMonth(), anioPrevAlertas = hoy.getFullYear();
   if (mesPrevAlertas === 0) { mesPrevAlertas = 12; anioPrevAlertas--; }
   const diasEnMesPrevAlertas = new Date(anioPrevAlertas, mesPrevAlertas, 0).getDate();
-  const driversStockActual = calcularDriversMes(lotes, ventas, precios, clientes, hoy.getFullYear(), hoy.getMonth() + 1);
-  const driversStockMesAnterior = calcularDriversMes(lotes, ventas, precios, clientes, anioPrevAlertas, mesPrevAlertas);
+  const driversStockActual = calcularDriversMes(lotes, movimientos, ventas, precios, clientes, hoy.getFullYear(), hoy.getMonth() + 1);
+  const driversStockMesAnterior = calcularDriversMes(lotes, movimientos, ventas, precios, clientes, anioPrevAlertas, mesPrevAlertas);
   const alertasStockTodas = alertasStockBajo(articulos, stocks, driversStockActual, driversStockMesAnterior, hoy.getFullYear(), hoy.getMonth() + 1, diasEnMesPrevAlertas, 15);
   const descartes = await leerDescartes();
   const alertasStock = sinDescartadas(alertasStockTodas, descartes, hoy.getFullYear(), hoy.getMonth() + 1);
@@ -180,6 +181,7 @@ export default async function StocksPage({ searchParams }: { searchParams?: { an
           articulos={articulos.filter((a) => a.activo === 'SI')}
           stocks={stocks}
           lotes={lotes}
+          siembras={movimientos.filter((m) => m.tipo === 'siembra')}
           ventas={ventas}
           precios={precios}
           clientes={clientes}

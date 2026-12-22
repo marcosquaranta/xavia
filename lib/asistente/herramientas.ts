@@ -171,11 +171,11 @@ export const HERRAMIENTAS: Herramienta[] = [
       // pregunta sobre hoy. Para el consumo del mes cerrado está consumo_historico_de_insumo.
       const [anioHoy, mesHoy] = hoy.split('-').map(Number);
       const anio = Number(a?.anio) || anioHoy, mes = Number(a?.mes) || mesHoy;
-      const [articulos, stocks, lotes, ventas, precios, clientes] = await Promise.all([
-        p.articulos(), p.stocks(), p.lotes(), p.ventas(), p.precios(), p.clientes(),
+      const [articulos, stocks, lotes, movimientos, ventas, precios, clientes] = await Promise.all([
+        p.articulos(), p.stocks(), p.lotes(), p.movimientos(), p.ventas(), p.precios(), p.clientes(),
       ]);
       const { calcularDriversMes, usoTeoricoDeArticulo } = await import('../usoTeorico');
-      const drivers = calcularDriversMes(lotes, ventas, precios, clientes, anio, mes);
+      const drivers = calcularDriversMes(lotes, movimientos, ventas, precios, clientes, anio, mes);
       const norm = (x: any) => String(x || '').toLowerCase();
       const filas = articulos
         .filter((art) => String(art.activo) === 'SI')

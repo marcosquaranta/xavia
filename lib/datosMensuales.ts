@@ -300,7 +300,7 @@ export async function datosDelMes(anio: number, mes: number): Promise<DatosMes> 
   });
 
   const UMBRAL_USO_PCT = 10;
-  const driversMes = calcularDriversMes(lotes, ventas, precios, clientes, anio, mes);
+  const driversMes = calcularDriversMes(lotes, movimientos, ventas, precios, clientes, anio, mes);
   const catOk = (cat: any) => ['packaging', 'semilla', 'espuma'].some((kw) => String(cat || '').toLowerCase().includes(kw));
   const filasUso = articulos.filter((a) => a.activo === 'SI' && catOk(a.categoria)).map((art) => {
     const row = stocksRows.find((s) => s.id_articulo === art.id_articulo && String(s.anio) === String(anio) && String(s.mes) === String(mes));

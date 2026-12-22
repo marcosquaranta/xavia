@@ -1,4 +1,4 @@
-import type { Lote, VentaDia, PrecioVenta, ClienteVenta, Articulo } from './types';
+import type { Lote, Movimiento, VentaDia, PrecioVenta, ClienteVenta, Articulo } from './types';
 import { ventasEnRango } from './estadisticasVentas';
 
 const CUBOS_POR_PLANCHA = 345;
@@ -63,25 +63,68 @@ function parseF(s: any): Date | null {
   if (!s) return null;
   try { return new Date(String(s).split(/[\sT]/)[0]); } catch { return null; }
 }
-function esRucula(l: Lote): boolean {
+type ConVariedad = { variedad: string };
+function esRucula(l: ConVariedad): boolean {
   const v = String(l.variedad || '').toLowerCase();
   return v.includes('rucula') || v.includes('rúcula');
 }
 // Mismo criterio de matching por texto que ya usa el resto del sistema (cosechaSemanaActual
 // en lib/estadisticas.ts) para distinguir sub-variedades de lechuga dentro de "variedad".
-function esCrespa(l: Lote): boolean { return String(l.variedad || '').toLowerCase().includes('crespa'); }
-function esRoble(l: Lote): boolean { return String(l.variedad || '').toLowerCase().includes('roble'); }
-function esAlbahaca(l: Lote): boolean { return String(l.variedad || '').toLowerCase().includes('albahaca'); }
+function esCrespa(l: ConVariedad): boolean { return String(l.variedad || '').toLowerCase().includes('crespa'); }
+function esRoble(l: ConVariedad): boolean { return String(l.variedad || '').toLowerCase().includes('roble'); }
+function esAlbahaca(l: ConVariedad): boolean { return String(l.variedad || '').toLowerCase().includes('albahaca'); }
+
+export interface Siembra { id_lote: string; variedad: string; fecha: string; cubitos: number }
+
+// ── Lo que se sembró de verdad ───────────────────────────────────────────────────────
+//
+// Sale del movimiento de siembra y NO de Lote.plantines_iniciales, que a pesar del nombre
+// cambia: el trasplante lo pisa con lo que se trasplantó, y la cosecha parcial crea un hijo
+// con su cantidad sin restársela al padre. Sumándolo, noviembre de 2026 daba 43.941 cubitos
+// de rúcula cuando se habían sembrado 40.710, y el número seguía cambiando con cada cosecha.
+//
+// Un lote borrado fue una carga equivocada y no cuenta; uno descartado sí, porque la semilla
+// y la espuma se gastaron. Un lote sin movimiento de siembra que no salió de una división
+// usa el dato del lote, que es lo único que hay.
+export function siembrasOriginales(lotes: Lote[], movimientos: Movimiento[]): Siembra[] {
+  const porId = new Map<string, Lote>();
+  for (const l of lotes) {
+    if (String(l.estado) === 'borrado') continue;
+    const id = String(l.id_lote);
+    if (!porId.has(id)) porId.set(id, l);
+  }
+  const dia = (f: any) => String(f || '').split(/[\sT]/)[0];
+  const out: Siembra[] = [];
+  const conMovimiento = new Set<string>();
+  for (const m of movimientos) {
+    if (m.tipo !== 'siembra') continue;
+    const id = String(m.id_lote);
+    const l = porId.get(id);
+    if (!l) continue;
+    conMovimiento.add(id);
+    out.push({
+      id_lote: id, variedad: l.variedad, fecha: dia(l.fecha_siembra) || dia(m.fecha),
+      cubitos: Number(m.plantas_estimadas) || Number(l.plantines_iniciales) || 0,
+    });
+  }
+  for (const [id, l] of Array.from(porId)) {
+    const esHijo = String(l.lote_origen || '').trim() !== '' || /lote hijo de|cosecha parcial de/i.test(String(l.notas || ''));
+    if (conMovimiento.has(id) || esHijo) continue;
+    out.push({ id_lote: id, variedad: l.variedad, fecha: dia(l.fecha_siembra), cubitos: Number(l.plantines_iniciales) || 0 });
+  }
+  return out;
+}
 
 // Mismas fórmulas que ya usaba el panel "Usos del sistema" de Stocks — acá quedan
 // centralizadas para poder reutilizarlas en el cálculo de Uso Teórico por artículo.
 export function calcularDriversMes(
-  lotes: Lote[], ventas: VentaDia[], precios: PrecioVenta[], clientes: ClienteVenta[], anio: number, mes: number
+  lotes: Lote[], movimientos: Movimiento[], ventas: VentaDia[], precios: PrecioVenta[], clientes: ClienteVenta[], anio: number, mes: number
 ): DriversMes {
   const inicioMes = new Date(anio, mes - 1, 1);
   const finMes = new Date(anio, mes, 0, 23, 59, 59);
 
-  const sembrados = lotes.filter((l) => { const f = parseF(l.fecha_siembra); return f && f >= inicioMes && f <= finMes; });
+  const mesClave = `${anio}-${String(mes).padStart(2, '0')}`;
+  const sembrados = siembrasOriginales(lotes, movimientos).filter((x) => x.fecha.startsWith(mesClave));
   const cosechados = lotes.filter((l) => { if (l.estado !== 'cosechado') return false; const f = parseF(l.fecha_cosecha); return f && f >= inicioMes && f <= finMes; });
 
   // "Lechuga" = ni rúcula ni albahaca. Antes era simplemente "todo lo que no es rúcula",
@@ -90,14 +133,9 @@ export function calcularDriversMes(
   const sembLechuga  = sembrados.filter((l) => !esRucula(l) && !esAlbahaca(l));
   const sembRucula   = sembrados.filter((l) => esRucula(l));
   const sembAlbahaca = sembrados.filter((l) => esAlbahaca(l));
-  // Un cubito = un plantín cargado. Es el dato crudo, sin pasar por planchas.
-  //
-  // OJO con qué significa: son los cubitos que entraron a un lote REGISTRADO. Los que se
-  // sembraron y se perdieron en la plantinera antes de abrir el lote no están acá, así que
-  // este número es menor que el consumo de espuma del depósito. Si el uso teórico de la
-  // semilla se compara contra el consumo real, esa diferencia aparece como desvío.
-  const cubitosDe = (arr: Lote[]) => arr.reduce((a, l) => a + (Number(l.plantines_iniciales) || 0), 0);
-  const planchasDe = (arr: Lote[]) => Math.round(cubitosDe(arr) / CUBOS_POR_PLANCHA);
+  // Un cubito = un plantín sembrado, según el movimiento de siembra (ver siembrasOriginales).
+  const cubitosDe = (arr: Siembra[]) => arr.reduce((a, x) => a + x.cubitos, 0);
+  const planchasDe = (arr: Siembra[]) => Math.round(cubitosDe(arr) / CUBOS_POR_PLANCHA);
   const planchasLechuga = planchasDe(sembLechuga);
   const planchasRucula  = planchasDe(sembRucula);
   const planchasLechugaCrespa = planchasDe(sembLechuga.filter(esCrespa));

@@ -4,7 +4,7 @@ import { calcularValorizacionMes } from '@/lib/valorizacionStock';
 import { emparejarHistoricos, usoHistoricoDe } from '@/lib/usosHistoricos';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
-import type { Articulo, StockMes, Lote, VentaDia, PrecioVenta, ClienteVenta, Gasto } from '@/lib/types';
+import type { Articulo, StockMes, Lote, Movimiento, VentaDia, PrecioVenta, ClienteVenta, Gasto } from '@/lib/types';
 import { MEDIOS_PAGO } from '@/lib/types';
 import { calcularDriversMes, calcularUsoReferencia, categoriaSinUsoTeorico, usoTeoricoDeArticulo, DRIVERS } from '@/lib/usoTeorico';
 import { analizarDesviosDeUso, UMBRAL_PCT } from '@/lib/destacadosStock';
@@ -29,6 +29,7 @@ const ORDEN_CATEGORIAS_NORM = ORDEN_CATEGORIAS.map(normalizarCategoria);
 
 interface Props {
   articulos: Articulo[]; stocks: StockMes[]; lotes: Lote[];
+  siembras: Movimiento[]; // solo los movimientos de siembra: es lo que usa el uso teórico
   ventas: VentaDia[]; precios: PrecioVenta[]; clientes: ClienteVenta[];
   gastosSugeridos: Gasto[]; usuario: string;
   // El mes en curso lo calcula el servidor: ver el comentario de arriba.
@@ -121,7 +122,7 @@ const esTarjeta = (medio: string): boolean => {
   return !!m && TARJETAS.some((t) => m.includes(t));
 };
 
-export default function StocksManager({ articulos, stocks, lotes, ventas, precios, clientes, gastosSugeridos, usuario, anioActual, mesActual }: Props) {
+export default function StocksManager({ articulos, stocks, lotes, siembras, ventas, precios, clientes, gastosSugeridos, usuario, anioActual, mesActual }: Props) {
   const router = useRouter();
   const [anio, setAnio] = useState(anioActual);
   const [mes, setMes] = useState(mesActual);
@@ -279,7 +280,7 @@ export default function StocksManager({ articulos, stocks, lotes, ventas, precio
   }, [articulos]);
 
   // Drivers de producción/ventas del mes seleccionado — alimentan el Uso Teórico configurado por artículo.
-  const drivers = useMemo(() => calcularDriversMes(lotes, ventas, precios, clientes, anio, mes), [lotes, ventas, precios, clientes, anio, mes]);
+  const drivers = useMemo(() => calcularDriversMes(lotes, siembras, ventas, precios, clientes, anio, mes), [lotes, siembras, ventas, precios, clientes, anio, mes]);
 
   const { anioPrev, mesPrev } = useMemo(() => {
     let m = mes - 1, a = anio;
@@ -289,7 +290,7 @@ export default function StocksManager({ articulos, stocks, lotes, ventas, precio
 
   // Drivers del mes anterior — sólo se usan para artículos SIN fórmula de uso teórico, como
   // base de comparación de venta ("Uso de referencia": ver calcularUsoReferencia).
-  const driversMesAnterior = useMemo(() => calcularDriversMes(lotes, ventas, precios, clientes, anioPrev, mesPrev), [lotes, ventas, precios, clientes, anioPrev, mesPrev]);
+  const driversMesAnterior = useMemo(() => calcularDriversMes(lotes, siembras, ventas, precios, clientes, anioPrev, mesPrev), [lotes, siembras, ventas, precios, clientes, anioPrev, mesPrev]);
 
   // Stock del mes seleccionado
   const stockMes = useMemo(() =>
