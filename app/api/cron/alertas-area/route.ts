@@ -50,7 +50,7 @@ export async function GET(req: NextRequest) {
     const [lotes, articulos, stocks, clientes, precios, ventas, config, gastos, movCajones, tubosMesadas, ubicaciones, movimientos] = await Promise.all([
       readSheet<Lote>('Lotes').catch(() => [] as Lote[]),
       readSheet<Articulo>('Articulos').catch(() => [] as Articulo[]),
-      readSheet<StockMes>('StockMensual').catch(() => [] as StockMes[]),
+      readSheet<StockMes>('Stocks').catch(() => [] as StockMes[]),
       readSheet<ClienteVenta>('Clientes').catch(() => [] as ClienteVenta[]),
       readSheet<PrecioVenta>('Precios').catch(() => [] as PrecioVenta[]),
       readSheet<VentaDia>('Ventas').catch(() => [] as VentaDia[]),

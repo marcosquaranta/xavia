@@ -59,10 +59,6 @@ export type DriverKey = typeof DRIVERS[number]['key'];
 
 export type DriversMes = Record<DriverKey, number>;
 
-function parseF(s: any): Date | null {
-  if (!s) return null;
-  try { return new Date(String(s).split(/[\sT]/)[0]); } catch { return null; }
-}
 type ConVariedad = { variedad: string };
 function esRucula(l: ConVariedad): boolean {
   const v = String(l.variedad || '').toLowerCase();
@@ -120,12 +116,12 @@ export function siembrasOriginales(lotes: Lote[], movimientos: Movimiento[]): Si
 export function calcularDriversMes(
   lotes: Lote[], movimientos: Movimiento[], ventas: VentaDia[], precios: PrecioVenta[], clientes: ClienteVenta[], anio: number, mes: number
 ): DriversMes {
-  const inicioMes = new Date(anio, mes - 1, 1);
-  const finMes = new Date(anio, mes, 0, 23, 59, 59);
-
+  // El mes se compara por texto y no con Date: esto también corre en el navegador, y en
+  // Argentina el fin de mes pasado a ISO cae en el día 1 del mes siguiente. Así la pantalla
+  // de Stocks sumaba un día de ventas ajeno y el servidor no.
   const mesClave = `${anio}-${String(mes).padStart(2, '0')}`;
   const sembrados = siembrasOriginales(lotes, movimientos).filter((x) => x.fecha.startsWith(mesClave));
-  const cosechados = lotes.filter((l) => { if (l.estado !== 'cosechado') return false; const f = parseF(l.fecha_cosecha); return f && f >= inicioMes && f <= finMes; });
+  const cosechados = lotes.filter((l) => l.estado === 'cosechado' && String(l.fecha_cosecha || '').startsWith(mesClave));
 
   // "Lechuga" = ni rúcula ni albahaca. Antes era simplemente "todo lo que no es rúcula",
   // así que la albahaca se contaba como lechuga y sobreestimaba sus insumos (aunque comparta
@@ -154,8 +150,8 @@ export function calcularDriversMes(
   const plantasLech = cosechados.filter((l) => !esRucula(l) && !esAlbahaca(l)).reduce((a, l) => a + (Number(l.unidades_cosechadas) || 0), 0);
   const paqAlbahaca = cosechados.filter((l) => esAlbahaca(l)).reduce((a, l) => a + (Number(l.unidades_cosechadas) || 0), 0);
 
-  const desde = inicioMes.toISOString().slice(0, 10);
-  const hasta = finMes.toISOString().slice(0, 10);
+  const desde = `${mesClave}-01`;
+  const hasta = `${mesClave}-${String(new Date(anio, mes, 0).getDate()).padStart(2, '0')}`;
   const ventasRango = ventasEnRango(ventas, precios, clientes, desde, hasta, lotes);
 
   // Desglose para los drivers de packaging: de las unidades totales de rúcula se sacan las
