@@ -69,7 +69,9 @@ export default function VentasPorCliente({
   fecha: string;
   // Facturar ESE cliente, con todas sus sucursales. Devuelve el error en vez de tirarlo:
   // la tarjeta lo muestra al lado del botón, donde está mirando el que apretó.
-  onConfirmar: (idControl: string) => Promise<{ ok: boolean; error?: string }>;
+  // `cancelado`: el que carga vio el resumen y dijo que no. No es un error —no se escribió
+  // nada— así que no se muestra aviso ni se pasa a la sucursal siguiente.
+  onConfirmar: (idControl: string) => Promise<{ ok: boolean; error?: string; cancelado?: boolean }>;
   trabajando?: boolean;
 }) {
   // El dia de Argentina. El navegador puede estar en cualquier zona —y lo esta, si alguien
@@ -355,6 +357,7 @@ export default function VentasPorCliente({
                       const confirmar = async () => {
                         setErrorDe((p) => ({ ...p, [f.id_control]: '' }));
                         const r = await onConfirmar(f.id_control);
+                        if (r.cancelado) return;
                         if (!r.ok) { setErrorDe((p) => ({ ...p, [f.id_control]: r.error || 'No se pudo facturar' })); return; }
                         setAbierto(sig ? clave(sig) : null);
                       };

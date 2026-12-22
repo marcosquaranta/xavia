@@ -187,6 +187,19 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
   const [acuse,setAcuse]=useState<Acuse|null>(null);
   // El resumen de la ultima carga, para mostrarlo DENTRO del acuse.
   const [resumenCargaTxt,setResumenCarga]=useState<string>('');
+  const [delDia,setDelDia]=useState<VentaDia[]>([]);
+  // ── La confirmación previa a precargar ──────────────────────────────────────────────
+  //
+  // El botón escribía en la planilla de una. El que carga venía de tipear veinte celdas y
+  // el único control de lo que estaba por guardar era volver a mirar la grilla.
+  // `pedirConfirmacion` arma el resumen, lo muestra y DEJA LA PROMESA ABIERTA hasta que la
+  // persona decide: así la tarjeta sigue esperando y recién pasa a la sucursal siguiente
+  // cuando el guardado terminó de verdad.
+  const [confirmacion,setConfirmacion]=useState<null|{
+    idControl:string; cliente:string; yaPaso:boolean; total:number;
+    filas:{sucursal:string; detalle:string; importe:number; yaCargado:string; igual:boolean}[];
+  }>(null);
+  const resolverConfirmacion=useRef<null|((r:{ok:boolean;error?:string;cancelado?:boolean})=>void)>(null);
 
   // ── Por cliente o por articulo ────────────────────────────────────────────────────
   //
@@ -378,6 +391,10 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
         if (tieneAlgo) c[key] = vals;
       }
       ctdsKgLive.current = ckg;
+      // Lo que la planilla YA tiene guardado y sin facturar, aparte de `ctds`. Hace falta
+      // para poder decir, antes de precargar, qué de lo que se ve ya estaba cargado: `ctds`
+      // mezcla lo guardado con lo recién tipeado y no distingue uno de otro.
+      setDelDia(data);
       setCtds(c); setCtdsKg(ckg); setEsts({}); setEstsKg({}); setPrefijo(nuevoPrefijo);
     }).catch(()=>{}).finally(()=>{ if(!silencioso) setLoading(false); });
   },[fecha,pedidosFijos]);
@@ -649,6 +666,63 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
     }catch(err:any){setMsg({t:'err',s:err.message});}
     setExp(false);
   }
+  // ── Lo que se va a cargar, antes de cargarlo ──────────────────────────────────────
+  //
+  // Se arma con las MISMAS funciones que escriben: `armarLineas` es la que manda las filas
+  // y `precioFinal` es la que pone el precio. Un resumen calculado aparte sería un segundo
+  // número que puede no coincidir con el que se guarda, y entonces confirmar no confirma
+  // nada.
+  function pedirConfirmacion(idControl:string):Promise<{ok:boolean;error?:string;cancelado?:boolean}>{
+    if(exp) return Promise.resolve({ok:false,error:'Esperá a que termine la carga anterior.'});
+    // Una sola confirmación abierta por vez. Abrir otra dejaría la promesa de la primera
+    // sin resolver y su tarjeta esperando para siempre.
+    if(resolverConfirmacion.current) return Promise.resolve({ok:false,cancelado:true});
+    const delCliente = armarLineas().filter((l:any)=>String(l.id_control)===String(idControl));
+    if(!delCliente.length) return Promise.resolve({ok:false,error:'Ese cliente no tiene nada cargado.'});
+    const cli = clientes.find((c)=>String(c.id_control)===String(idControl));
+    const arts = [...ARTS_UNIDAD.map(a=>({key:a.key,label:a.label,u:''})),
+      {key:'rucula_kg',label:'Rúcula',u:' kg'},{key:'lechuga_kg_crespa',label:'Crespa',u:' kg'},{key:'lechuga_kg_roble',label:'Roble',u:' kg'}];
+    const filasConf = delCliente.map((l:any)=>{
+      const partes:string[]=[]; let importe=0;
+      for(const a of arts){
+        const v=Number(l[a.key])||0; if(v<=0) continue;
+        partes.push(`${v.toLocaleString('es-AR')} ${a.label}${a.u}`);
+        importe += v * precioFinal(precios,String(idControl),String(l.sucursal),String(a.key),cli);
+      }
+      // ── Si ese destino ya tiene venta cargada ese día ────────────────────────────
+      //
+      // Guardar PISA la fila del día, no suma. Mientras el aviso no existió, un pedido
+      // cargado dos veces —el mensaje reenviado, o una segunda entrega de verdad— se
+      // reemplazaba sin que nadie lo viera.
+      const previa = delDia.find((v)=>String(v.id_control)===String(idControl) && String(v.sucursal||'')===String(l.sucursal||''));
+      const antes = previa ? arts.map(a=>{const n=Number((previa as any)[a.key])||0;return n>0?`${n.toLocaleString('es-AR')} ${a.label}${a.u}`:'';}).filter(Boolean) : [];
+      return {
+        sucursal:String(l.sucursal||''),
+        detalle:partes.join(' · '),
+        importe,
+        yaCargado:antes.join(' · '),
+        igual:antes.length>0 && antes.join(' · ')===partes.join(' · '),
+      };
+    });
+    setConfirmacion({
+      idControl, cliente: nombreClienteVisible(cli)||delCliente[0].nombre_cliente,
+      yaPaso: fecha < hoyArg(),
+      total: filasConf.reduce((a,f)=>a+f.importe,0),
+      filas: filasConf,
+    });
+    return new Promise((res)=>{ resolverConfirmacion.current = res; });
+  }
+
+  async function cerrarConfirmacion(ok:boolean){
+    const c = confirmacion; const res = resolverConfirmacion.current;
+    setConfirmacion(null); resolverConfirmacion.current = null;
+    if(!c || !res) return;
+    // Cancelar no es un error: no se escribió nada y no hay nada que avisar. `cancelado`
+    // existe para que la tarjeta no muestre "no se pudo facturar" ni pase a la siguiente.
+    if(!ok){ res({ok:false,cancelado:true}); return; }
+    res(await facturarCliente(c.idControl));
+  }
+
   // ── Facturar UN cliente, desde su tarjeta ─────────────────────────────────────────
   //
   // Lo que resuelve: antes se cargaba todo el día y se facturaba al final, y si alguien se
@@ -968,6 +1042,54 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
   return (
     <div>
       {acuse && <AcuseFacturacion acuse={acuse} resumen={resumenCargaTxt} onCerrar={() => setAcuse(null)} />}
+      {/* ── Confirmar antes de escribir ─────────────────────────────────────────────────
+          Lo que muestra sale de armarLineas() y precioFinal(), que son las mismas que
+          escriben: si acá dice 120 crespas, 120 crespas es lo que se guarda. */}
+      {confirmacion && (
+        <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,.45)',zIndex:60,display:'flex',alignItems:'center',justifyContent:'center',padding:'16px'}}
+          onClick={()=>cerrarConfirmacion(false)}>
+          <div onClick={(e)=>e.stopPropagation()}
+            style={{background:'white',borderRadius:'12px',maxWidth:'520px',width:'100%',maxHeight:'88vh',overflowY:'auto',padding:'18px 20px',boxShadow:'0 12px 40px rgba(0,0,0,.3)'}}>
+            <p style={{margin:'0 0 2px',fontSize:'15px',fontWeight:800}}>
+              {confirmacion.yaPaso ? 'Facturar' : 'Precargar'} {confirmacion.cliente}
+            </p>
+            <p style={{margin:'0 0 12px',fontSize:'12px',color:'#6b7280'}}>
+              {new Date(fecha+'T12:00:00').toLocaleDateString('es-AR',{weekday:'long',day:'2-digit',month:'2-digit'})}
+              {confirmacion.yaPaso
+                ? ' · ya pasó: sale la factura ahora'
+                : ' · queda cargada, sin facturar'}
+            </p>
+            {confirmacion.filas.map((f,i)=>(
+              <div key={i} style={{borderTop:'1px solid #f3f4f6',padding:'8px 0'}}>
+                <p style={{margin:0,fontSize:'12.5px',fontWeight:700}}>{f.sucursal}</p>
+                <p style={{margin:'2px 0 0',fontSize:'12.5px'}}>{f.detalle}</p>
+                <p style={{margin:'2px 0 0',fontSize:'12px',color:'#6b7280'}}>${Math.round(f.importe).toLocaleString('es-AR')}</p>
+                {f.yaCargado && (
+                  <p style={{margin:'6px 0 0',fontSize:'12px',background:'#fef3c7',border:'1px solid #fcd34d',borderRadius:'6px',padding:'6px 8px',color:'#78350f'}}>
+                    <b>Ya tiene venta cargada este día:</b> {f.yaCargado}.{' '}
+                    {f.igual
+                      ? 'Es exactamente lo mismo que estás por cargar. Si era una segunda entrega, no la cargues así: la reemplaza.'
+                      : 'Al confirmar queda como dice arriba — reemplaza, no suma.'}
+                  </p>
+                )}
+              </div>
+            ))}
+            <div style={{borderTop:'2px solid #e5e7eb',marginTop:'4px',paddingTop:'8px',display:'flex',justifyContent:'space-between',fontSize:'13px',fontWeight:800}}>
+              <span>Total</span><span>${Math.round(confirmacion.total).toLocaleString('es-AR')}</span>
+            </div>
+            <div style={{display:'flex',gap:'8px',marginTop:'14px'}}>
+              <button type="button" onClick={()=>cerrarConfirmacion(false)}
+                style={{flex:'0 0 auto',background:'white',border:'1px solid #d1d5db',borderRadius:'8px',padding:'9px 16px',fontSize:'13px',fontWeight:700,cursor:'pointer'}}>
+                Cancelar
+              </button>
+              <button type="button" onClick={()=>cerrarConfirmacion(true)}
+                style={{flex:1,background:'#166534',color:'white',border:'none',borderRadius:'8px',padding:'9px 16px',fontSize:'13px',fontWeight:800,cursor:'pointer'}}>
+                {confirmacion.yaPaso ? 'Facturar' : 'Precargar'} — ${Math.round(confirmacion.total).toLocaleString('es-AR')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* Stock disponible — cerca de donde se carga, para chequear de un vistazo antes de cargar */}
       <div style={{background:'#f0fdf4',border:'1px solid #bbf7d0',borderRadius:'8px',padding:'8px 14px',marginBottom:'12px'}}>
         <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:'8px',flexWrap:'wrap',gap:'6px'}}>
@@ -1405,7 +1527,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
           fecha={fecha}
           // Confirmar factura ESE cliente, con todas sus sucursales. Es lo que evita que
           // queden ventas cargadas sin facturar.
-          onConfirmar={facturarCliente}
+          onConfirmar={pedirConfirmacion}
           trabajando={exp}
         />
       )}

@@ -153,6 +153,7 @@ export const ACCIONES_VENTAS: Accion[] = [
       const resueltas = new Map<string, LineaResuelta>();
       const supuestos: string[] = [];
       const borra: string[] = [];
+      const pisa: string[] = [];
       const repetidos: string[] = [];
 
       for (const p of pedidos) {
@@ -258,6 +259,23 @@ export const ACCIONES_VENTAS: Accion[] = [
           ? ` (hoy tiene cargado ${Object.entries(r.previo).map(([k, c]) => `${c} ${catalogo.todos.find((a) => a.key === k)?.label || k}`).join(' · ')})`
           : '';
         detalles.push(`${r.destino.nombre_display} — ${lista} — ${$(r.importe)}${previoTxt}`);
+        // ── Si ya hay una venta de ese cliente ese día, se avisa SIEMPRE ───────────────
+        //
+        // Guardar pisa, no suma. Antes esto solo se veía entre paréntesis en la línea del
+        // detalle, y únicamente salía como advertencia cuando algo quedaba en cero. O sea
+        // que el caso más fácil de pasar por alto —el mismo pedido cargado dos veces, con
+        // las mismas cantidades— no avisaba nada. Y es justo el que importa: puede ser el
+        // mensaje reenviado, o puede ser una segunda entrega que así se pierde.
+        if (Object.keys(r.previo).length) {
+          const antes = Object.entries(r.previo)
+            .map(([k, c]) => `${c} ${etiquetaDe(k, catalogo.todos)}`).join(' · ');
+          const igual = Object.keys(r.previo).length === Object.keys(r.cantidades).length
+            && Object.entries(r.previo).every(([k, c]) => r.cantidades[k] === c);
+          pisa.push(`${r.destino.nombre_display} YA tiene venta cargada el ${fecha} (${antes}). `
+            + (igual
+              ? 'Es exactamente lo mismo que dice el texto: si era una segunda entrega, no la cargues así, que la reemplaza.'
+              : 'Si confirmás, queda como dice el texto: reemplaza, no suma.'));
+        }
         // Lo que estaba cargado y NO viene en el texto se va a cero: la venta queda como
         // dice el mensaje. Hay que decirlo, es lo único que resta mercadería sin que nadie
         // lo haya pedido.
@@ -269,6 +287,7 @@ export const ACCIONES_VENTAS: Accion[] = [
       const advertencias: string[] = [
         'La venta queda CARGADA, no facturada: sale cuando el reparto confirme la entrega, o a las 14.',
         ...(fecha < hoy ? [`Ojo: el ${fecha} ya pasó. Si ese día ya se facturó, no se va a guardar y te aviso.`] : []),
+        ...pisa,
         ...supuestos,
         ...repetidos,
         ...borra,
