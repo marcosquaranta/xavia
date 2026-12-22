@@ -6,6 +6,7 @@ import { emitirPendientes, esperaLaManana } from '@/lib/facturacionEmitir';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { destinatariosDe } from '@/lib/avisosConfig';
 import { nombreClienteVisible } from '@/lib/clientes';
+import { clavesDeVenta, tieneCantidad } from '@/lib/clavesVenta';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -70,10 +71,11 @@ export async function GET(req: NextRequest) {
   const soloVer = new URL(req.url).searchParams.get('ver') === '1';
 
   try {
-    const [clientes, ventas, config] = await Promise.all([
+    const [clientes, ventas, config, claves] = await Promise.all([
       readSheet<ClienteVenta>('Clientes'),
       readSheet<VentaDia>('Ventas'),
       readSheet<ConfigItem>('Configuracion').catch(() => [] as ConfigItem[]),
+      clavesDeVenta(),
     ]);
 
     // Misma pregunta que hace emitirPendientes, para poder decir qué va a hacer antes de
@@ -90,6 +92,9 @@ export async function GET(req: NextRequest) {
     const hoy = fechaArgentinaHoy();
     const enCola = ventas.filter((v) => v.exportado === 'PENDIENTE'
       && difieren.has(v.id_control)
+      // Una fila en cero no tiene nada que facturar: avisarla como error asusta por una
+      // factura que ya salió. El cierre de las 14 la saca de la cola.
+      && tieneCantidad(v, claves)
       && String(v.fecha || '').split(/[T ]/)[0] <= hoy);
 
     // Una línea por cliente y fecha, que es como va a salir cada factura.

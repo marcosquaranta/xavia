@@ -324,6 +324,11 @@ export function patronesPedidoViejo(entregas: Entrega[]): PatronPedidoViejo[] {
 // facturación del día porque alguien no abrió el celular.
 export function sinConfirmarAlCierre(
   ventas: VentaDia[], entregas: Entrega[], fecha: string,
+  // Una fila en cero no es una venta: es un duplicado que se vació al guardar, o una venta
+  // borrada. Sin este filtro el cierre la marcaba PENDIENTE y quedaba en la cola sin nada
+  // que facturar (La Gallega, 21-dic-2026: factura emitida a la mañana, y al otro día un
+  // mail de error por dos filas vacías de esa misma venta).
+  tieneCantidad: (v: VentaDia) => boolean,
 ): { id_control: string; sucursal: string; fecha: string }[] {
   const dia = soloDia(fecha);
   const confirmadas = new Set(entregas.map((e) => claveEntrega(e.fecha, e.id_control, e.sucursal)));
@@ -331,6 +336,7 @@ export function sinConfirmarAlCierre(
   for (const v of ventas) {
     if (soloDia(v.fecha) !== dia) continue;
     if (String(v.exportado || '').trim()) continue;  // ya facturada o ya en la cola
+    if (!tieneCantidad(v)) continue;
     const clave = claveEntrega(dia, String(v.id_control), String(v.sucursal || ''));
     if (confirmadas.has(clave)) continue;
     if (!out.has(clave)) out.set(clave, { id_control: String(v.id_control), sucursal: String(v.sucursal || ''), fecha: dia });

@@ -69,8 +69,7 @@ export async function GET(req: NextRequest) {
     // hecha y por qué se hizo". El criterio de antes era `avisado`: cada nota salía una
     // vez y listo. Eso alcanza para no repetir, pero no para poder confiar — si el mail no
     // llega, no se sabe si no hubo ninguna o si algo se rompió. Por eso ahora la lista es
-    // por FECHA: los últimos dos días, siempre, aunque ya se hayan avisado, y el mail sale
-    // igual cuando no hubo ninguna, diciéndolo.
+    // por FECHA: los últimos dos días, siempre, aunque ya se hayan avisado.
     //
     // La primera versión agregaba además "todo lo que quedó sin avisar de antes", como red
     // de seguridad. Mala idea: el mail del 14-dic se llenó de notas del 30-nov que estaban
@@ -132,8 +131,12 @@ export async function GET(req: NextRequest) {
     };
 
     if (soloVer) return NextResponse.json({ ok: true, ...resumen, extras: nuevasExtras.length, duplicadas, nuevosAjustes, nuevasNotas, nuevasExtras });
-    // El mail sale todos los días, también cuando no pasó nada. Ver el comentario de
-    // `deAyer`: el silencio no puede querer decir dos cosas distintas.
+    // Sin novedades no hay mail. Hasta el 22-dic-2026 salía igual, diciendo "Ninguna", para
+    // distinguir "no pasó nada" de "se rompió el aviso". Marcos: "si no hay ninguna emitida
+    // no me mandes nada".
+    if (!nuevosAjustes.length && !nuevasNotas.length && !nuevasExtras.length && !duplicadas.length) {
+      return NextResponse.json({ ok: true, enviado: false, mensaje: 'Sin novedades: no se manda mail.', ...resumen });
+    }
     if (!process.env.RESEND_API_KEY) return NextResponse.json({ ok: false, error: 'RESEND_API_KEY no configurada' }, { status: 500 });
     const destinatarios = destinatariosDe(CLAVE_CONFIG, config);
     if (!destinatarios.length) return NextResponse.json({ ok: false, error: `${CLAVE_CONFIG} sin destinatarios` }, { status: 500 });
@@ -228,13 +231,6 @@ export async function GET(req: NextRequest) {
             <tbody>${nuevosAjustes.map(filaAjuste).join('')}</tbody>
           </table>` : ''}
 
-        ${!nuevasNotas.length ? `
-          <p style="margin:18px 0 6px;font-size:13px;font-weight:800;color:#166534">Notas de crédito — ${fmtDia(ayerAR)}</p>
-          <p style="margin:0 0 6px;font-size:12.5px;color:#6b7280">
-            <strong>Ninguna</strong> en los últimos ${DIAS_REPORTE} días. Este renglón está para que se sepa:
-            que no haya novedades y que el aviso se haya roto tienen que verse distinto.
-          </p>` : ''}
-
         ${nuevasNotas.length ? `
           <p style="margin:18px 0 6px;font-size:13px;font-weight:800;color:#166534">Notas de crédito — ${fmtDia(ayerAR)}</p>
           <p style="margin:0 0 6px;font-size:12px;color:#6b7280">Estas sí entraron en Xubio: la factura quedó corregida de los dos lados.</p>
@@ -302,10 +298,10 @@ export async function GET(req: NextRequest) {
           </a>
         </p>
         <p style="margin:12px 0 0;font-size:11px;color:#9ca3af;line-height:1.5">
-          Este mail sale todos los días a las 7, haya pasado algo o no, y mira solo los últimos ${DIAS_REPORTE} días.
+          Este mail sale a la mañana solo si hubo alguna novedad, y mira los últimos ${DIAS_REPORTE} días.
           Lo más viejo no se arrastra acá: está en el historial, con buscador por cliente. Las facturas corregidas
           sin nota de crédito son la excepción —esas salen una sola vez cada una, porque piden algo— y las notas
-          repetidas se avisan mientras sigan siendo de estos días. Si un día no llega, es que algo se rompió.
+          repetidas se avisan mientras sigan siendo de estos días.
         </p>
       </div>`;
 
@@ -326,7 +322,7 @@ export async function GET(req: NextRequest) {
         // El asunto nombra lo que el mail trae, no una de las tres cosas elegida de
         // antemano. Decía "0 nota(s) de crédito emitidas" cuando lo único que había era una
         // factura nueva: un cero en el asunto de un mail que no estaba vacío.
-        subject: partesAsunto.join(' · ') || `Sin notas de crédito ni correcciones · ${fmtDia(ayerAR)}`,
+        subject: partesAsunto.join(' · '),
         html,
       }),
     });

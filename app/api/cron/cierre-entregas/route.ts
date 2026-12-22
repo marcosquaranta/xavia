@@ -146,7 +146,7 @@ export async function GET(req: NextRequest) {
     }
 
     // ── 1. Facturar lo que nadie confirmó ──
-    const delDia = sinConfirmarAlCierre(ventas, entregas, hoy);
+    const delDia = sinConfirmarAlCierre(ventas, entregas, hoy, (v) => tieneCantidad(v, claves));
     // ── Y lo que se quedó colgado de días anteriores ──
     //
     // Pedido de Marcos (3-dic-2026). Hasta acá el cierre solo miraba las ventas de HOY, así
@@ -217,6 +217,7 @@ export async function GET(req: NextRequest) {
         const claveSet = new Set(tanda.map((p) => `${p.id_control}||${p.sucursal}||${p.fecha}`));
         const updates = ventas
           .filter((v) => !String(v.exportado || '').trim()
+            && tieneCantidad(v, claves)
             && claveSet.has(`${String(v.id_control)}||${String(v.sucursal || '')}||${soloDia(v.fecha)}`))
           .map((v) => ({ keyValue: String(v.id_venta), fila: filaDe(filas.get(String(v.id_venta))), updates: { exportado: 'PENDIENTE' } }));
         if (updates.length) await batchUpdateRows('Ventas', 'id_venta', updates);
