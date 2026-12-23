@@ -5,6 +5,7 @@ import SaldoSegunApp from './SaldoSegunApp';
 import { useMemo, useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import type { FacturaCliente, NotaSuelta } from '@/lib/facturasCliente';
+import { restasDeFactura } from '@/lib/correccionesFactura';
 
 // ── Quién debe qué ───────────────────────────────────────────────────────────────────
 //
@@ -423,7 +424,20 @@ export default function ResumenImpagas({
                 : <>Este cliente <strong>no tiene ninguna factura dada por saldada a mano</strong>. Si creías que sí, la marca no se
                     guardó: tildalas abajo y dalas por cobradas.</>}
             </p>
+            {/* Factura − notas de crédito = a pagar, en tres columnas. Antes se veía solo el
+                resultado y abajo, en chico, el importe de la factura: había que adivinar
+                qué lo bajaba. Los renglones salen de restasDeFactura(), igual que el mail. */}
+            <div style={{ overflowX: 'auto' }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '12px' }}>
+              <thead>
+                <tr style={{ color: '#6b7280', fontSize: '10.5px' }}>
+                  <th /><th style={{ textAlign: 'left', padding: '3px 6px', fontWeight: 600 }}>Comprobante</th>
+                  <th style={{ textAlign: 'left', padding: '3px 6px', fontWeight: 600 }}>Fecha</th><th />
+                  <th style={{ textAlign: 'right', padding: '3px 6px', fontWeight: 600 }}>Factura</th>
+                  <th style={{ textAlign: 'right', padding: '3px 6px', fontWeight: 600 }}>Notas de crédito</th>
+                  <th style={{ textAlign: 'right', padding: '3px 6px', fontWeight: 600 }}>A pagar</th><th />
+                </tr>
+              </thead>
               <tbody>
                 {f.impagas.map((x) => (
                   <tr key={x.numero} style={{ borderTop: '1px solid #f9fafb' }}>
@@ -435,18 +449,16 @@ export default function ResumenImpagas({
                     <td style={{ padding: '3px 6px', fontFamily: 'ui-monospace, monospace', fontSize: '11px' }}>{x.numero}</td>
                     <td style={{ padding: '3px 6px', color: '#6b7280' }}>{fmtFecha(x.fecha)}</td>
                     <td style={{ padding: '3px 6px', color: '#9ca3af' }}>{diasDesde(x.fecha)} días</td>
-                    <td style={{ padding: '3px 6px', textAlign: 'right', fontWeight: 600, fontVariantNumeric: 'tabular-nums' }}>
-                      {fmt(x.importe)}
-                      {/* Si la venta se corrigió después de facturar, se cobra otra cosa que
-                          lo que dice el comprobante. Hay que ver los dos: el de la factura
-                          es con el que el cliente va a discutir. */}
-                      {x.ajustada && x.importeFactura !== undefined && (
-                        <span title="La venta se corrigió después de facturar: la factura dice otra cosa y en Xubio sigue igual."
-                          style={{ display: 'block', fontSize: '10px', fontWeight: 400, color: '#b45309' }}>
-                          factura {fmt(x.importeFactura)}
+                    <td style={{ padding: '3px 6px', textAlign: 'right', color: '#6b7280', fontVariantNumeric: 'tabular-nums' }}>{fmt(restasDeFactura(x).bruto)}</td>
+                    <td style={{ padding: '3px 6px', textAlign: 'right', fontVariantNumeric: 'tabular-nums' }}>
+                      {restasDeFactura(x).restas.map((r, i) => (
+                        <span key={i} title={x.correccion || ''} style={{ display: 'block', color: r.tipo === 'nota' ? '#6d28d9' : '#b45309' }}>
+                          {r.importe < 0 ? '+' : '−'} {fmt(Math.abs(r.importe))}
+                          <span style={{ display: 'block', fontSize: '10px' }}>{r.tipo === 'nota' ? `NC ${r.numero}` : 'ajuste de la app'}</span>
                         </span>
-                      )}
+                      ))}
                     </td>
+                    <td style={{ padding: '3px 6px', textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>{fmt(x.importe)}</td>
                     <td style={{ padding: '3px 6px', textAlign: 'right', width: '24px' }}>
                       <button type="button" title="Corregir el importe de esta factura"
                         onClick={() => {
@@ -460,7 +472,21 @@ export default function ResumenImpagas({
                   </tr>
                 ))}
               </tbody>
+              <tfoot>
+                {(() => {
+                  const bruto = f.impagas.reduce((a, x) => a + restasDeFactura(x).bruto, 0);
+                  return (
+                    <tr style={{ borderTop: '2px solid #e5e7eb', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
+                      <td /><td colSpan={3} style={{ padding: '5px 6px' }}>Total</td>
+                      <td style={{ padding: '5px 6px', textAlign: 'right' }}>{fmt(bruto)}</td>
+                      <td style={{ padding: '5px 6px', textAlign: 'right', color: '#6d28d9' }}>{Math.round(bruto - f.total) > 2 ? `− ${fmt(bruto - f.total)}` : ''}</td>
+                      <td style={{ padding: '5px 6px', textAlign: 'right' }}>{fmt(f.total)}</td><td />
+                    </tr>
+                  );
+                })()}
+              </tfoot>
             </table>
+            </div>
 
             {/* Editar el importe, acá mismo. Mismo ajuste que usa la bandeja. */}
             {editando && f.impagas.some((x) => x.numero === editando) && (() => {

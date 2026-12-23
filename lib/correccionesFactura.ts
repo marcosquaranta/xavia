@@ -146,7 +146,15 @@ export function correccionesPorFactura(
     // Ajuste Y nota sobre la misma factura no debería pasar: al emitir la NC el ajuste se
     // revierte. Si igual aparecen los dos, manda la NC —es la que de verdad movió plata en
     // Xubio— y el ajuste se descarta en vez de sumarse, que restaría dos veces lo mismo.
+    //
+    // Salvo que el ajuste sea POSTERIOR a la nota: ahí alguien miró la factura ya acreditada
+    // y acordó otro importe con el cliente. `importeApp` es el importe final, así que no se
+    // resta dos veces. (Poly, 23-dic-2026: $500 de diferencia después de la NC 21.)
+    const ultimaNota = detalle.map((n) => n.fecha).sort().pop() || '';
+    const ajustePosterior = previa?.importeApp !== undefined
+      && String(previa.fecha || '').split(/[T ]/)[0] >= ultimaNota;
     out.set(k, {
+      ...(ajustePosterior ? { importeApp: previa!.importeApp } : {}),
       creditado,
       notas: detalle,
       motivo: previa?.motivo || '',
@@ -172,7 +180,8 @@ export function importeAReclamar(importeXubio: number, c?: CorreccionFactura): n
 export function explicarCorreccion(importeXubio: number, c?: CorreccionFactura): string {
   if (!c) return '';
   if (c.importeApp !== undefined) {
-    return `Corregida en la app: el comprobante dice $${Math.round(importeXubio).toLocaleString('es-AR')}`
+    const nc = c.notas.length ? `, menos $${c.creditado.toLocaleString('es-AR')} de ${c.notas.map((n) => n.numero).join(', ')}` : '';
+    return `Corregida en la app: el comprobante dice $${Math.round(importeXubio).toLocaleString('es-AR')}${nc}`
       + `${c.motivo ? ` — ${c.motivo}` : ''}. En Xubio sigue como está.`;
   }
   if (c.creditado > 0) {
@@ -181,4 +190,27 @@ export function explicarCorreccion(importeXubio: number, c?: CorreccionFactura):
       + `${nums || '(sin número)'}. El comprobante original sigue diciendo $${Math.round(importeXubio).toLocaleString('es-AR')}.`;
   }
   return '';
+}
+
+// ── Cómo se llega de lo que dice la factura a lo que hay que pagar ───────────────────
+//
+// Marcos, 23-dic-2026: "que en el resumen de cuenta y de factura pendientes de pago quede
+// claro cuando hay NC y como restan". Los renglones salen de acá para la pantalla y para el
+// mail del cliente: factura entera, cada nota restando con su número, y si queda algo que
+// no es de una nota, el ajuste. La suma da siempre `importe`.
+export interface RestaFactura { tipo: 'nota' | 'ajuste'; numero: string; fecha: string; importe: number }
+
+export function restasDeFactura(f: {
+  importe: number; importeFactura?: number;
+  notasCredito?: { numero: string; importe: number; fecha: string }[];
+}): { bruto: number; restas: RestaFactura[] } {
+  const aPagar = Math.round(f.importe);
+  const bruto = Math.round(f.importeFactura ?? f.importe);
+  const restas: RestaFactura[] = (f.notasCredito || [])
+    .filter((n) => n.importe > 0)
+    .map((n) => ({ tipo: 'nota' as const, numero: n.numero, fecha: n.fecha, importe: Math.round(n.importe) }));
+  const resto = bruto - restas.reduce((a, r) => a + r.importe, 0) - aPagar;
+  // Menos de un par de pesos es redondeo de centavos, no un ajuste.
+  if (Math.abs(resto) > 2) restas.push({ tipo: 'ajuste', numero: '', fecha: '', importe: resto });
+  return { bruto, restas };
 }

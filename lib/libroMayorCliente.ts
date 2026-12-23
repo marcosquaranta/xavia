@@ -42,6 +42,7 @@ export interface FacturaMayor {
   ajustada?: boolean;
   // Cuándo se la dio por saldada a mano (vacío = no lo está).
   saldadaEl?: string;
+  motivoAjuste?: string;      // por qué se corrigió en la app, si se corrigió
   // La app dejó de contarla (ver lib/comprobantesExcluidos.ts). Sigue existiendo en Xubio
   // y en AFIP: lo que no cuenta es acá.
   excluido?: boolean;
@@ -274,7 +275,7 @@ export function libroMayorCliente({
         debe: ajuste < 0 ? -ajuste : 0,
         haber: ajuste > 0 ? ajuste : 0,
         saldo: 0, esPlata: false,
-        nota: 'la venta se corrigió en la app después de facturar, sin nota de crédito que lo respalde',
+        nota: `corregida en la app, sin nota de crédito${f.motivoAjuste ? `: ${f.motivoAjuste}` : ''}`,
         acciones: [{ que: 'ninguna', explica: 'Es la corrección de la venta: se cambia desde el historial de facturación.' }],
       });
     }
@@ -316,7 +317,7 @@ export function libroMayorCliente({
       esPlata: false,
       nota: n.excluido
         ? `la app dejó de contarla${n.motivoExcluido ? `: ${n.motivoExcluido}` : ''} — en Xubio sigue estando`
-        : n.factura ? `acredita la factura ${n.factura}` : 'no dice de qué factura es',
+        : n.factura ? `se resta de la factura ${n.factura}` : 'no dice de qué factura es',
       oculto: !!n.excluido,
       acciones: accionesDeComprobante(n, true),
     });

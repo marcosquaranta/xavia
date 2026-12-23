@@ -22,6 +22,10 @@ export async function POST(req: NextRequest) {
         numero: String(f?.numero || '').trim(),
         fecha: String(f?.fecha || '').split(/[T ]/)[0],
         importe: Number(f?.importe) || 0,
+        importeFactura: Number(f?.importeFactura) || undefined,
+        notasCredito: (Array.isArray(f?.notasCredito) ? f.notasCredito : []).map((n: any) => ({
+          numero: String(n?.numero || '').replace(/[^A-Za-z0-9 -]/g, ''), fecha: /^\d{4}-\d{2}-\d{2}$/.test(String(n?.fecha)) ? n.fecha : '', importe: Number(n?.importe) || 0,
+        })),
       }))
       .filter((f: FacturaPendiente) => f.numero && /^\d{4}-\d{2}-\d{2}$/.test(f.fecha));
     if (!facturas.length) return NextResponse.json({ error: 'Elegí al menos una factura.' }, { status: 400 });

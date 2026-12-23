@@ -62,10 +62,12 @@ export function mayorDeCliente({ cliente, comps, cobranzas, saldadas, ajustes, n
     .map((c: any) => {
       const numero = String(c?.numeroDocumento || '').trim();
       const importeFactura = Number(c?.importetotal) || 0;
+      const corr = correcciones.get(claveComprobante(numero));
       return {
         numero,
         fecha: soloFecha(c?.fecha),
-        importe: importeAReclamar(importeFactura, correcciones.get(claveComprobante(numero))),
+        importe: importeAReclamar(importeFactura, corr),
+        motivoAjuste: corr?.importeApp !== undefined ? corr.motivo : '',
         importeFactura,
         saldadaEl: marca.get(claveComprobante(numero)) || '',
         excluido: !!c?.excluido,
@@ -147,6 +149,23 @@ export function mayorDeCliente({ cliente, comps, cobranzas, saldadas, ajustes, n
         ? 'cargado hoy en la app: a la foto de Xubio llega mañana'
         : 'está en la app pero no figura en Xubio',
     });
+  }
+
+  // ── El mismo pago cargado dos veces ────────────────────────────────────────────────
+  //
+  // Marcos, 23-dic-2026: "no los tomes cuando sea exacto el mismo importe a misma factura".
+  // Exacto es exacto: mismo importe y las mismas facturas, ni una más. Se cuenta el primero;
+  // el otro queda a la vista en cero, diciendo de cuál es copia. Dos pagos distintos sobre
+  // la misma factura (una parte y después el resto) no son iguales y cuentan los dos.
+  const primero = new Map<string, CobroMayor>();
+  for (const c of [...cobros].sort((a, b) => a.fecha.localeCompare(b.fecha) || String(a.idCobro).localeCompare(String(b.idCobro)))) {
+    if (c.oculto || !c.comprobantes?.length) continue;
+    const huella = `${Math.round(c.importe)}|${[...new Set(c.comprobantes.map(claveComprobante))].sort().join(',')}`;
+    const otro = primero.get(huella);
+    if (!otro) { primero.set(huella, c); continue; }
+    c.soloApp = `repetido: $${Math.round(c.importe).toLocaleString('es-AR')} a las mismas facturas que ${otro.idCobro || otro.numero}, no se cuenta`;
+    c.importe = 0;
+    c.comprobantes = [];
   }
 
   return libroMayorCliente({ facturas, notas: notasCli, cobros, desde, hasta: hoy });

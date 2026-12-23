@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { estaImpaga } from '@/lib/conciliacionCobro';
+import { restasDeFactura } from '@/lib/correccionesFactura';
 
 interface ClienteOpt { id_control: string; nombre: string }
 interface Factura {
@@ -18,6 +19,7 @@ interface Factura {
   // lo que dice el comprobante. Ver lib/ajusteFactura.ts.
   importeFactura?: number;
   ajustada?: boolean;
+  notasCredito?: { numero: string; importe: number; fecha: string }[];
 }
 
 // Una factura está abierta si NINGUNO de los cuatro caminos la da por saldada. Es el mismo
@@ -127,7 +129,7 @@ export default function ReclamoManual({ clientes, clienteInicial, sinSelector = 
       + (yaCobradas > 0 ? `\n\nOJO: ${yaCobradas} ya figura(n) saldada(s) en la app.` : '')
       + (yaReclamadas > 0 ? `\n\n${yaReclamadas} ya se había(n) reclamado antes.` : '')
       + (seleccionadas.some((f) => f.ajustada)
-        ? '\n\nOJO: hay facturas corregidas después de emitidas. Se reclama el importe corregido, que NO es el que dice la factura en Xubio.'
+        ? '\n\nOJO: hay facturas corregidas después de emitidas. En el mail va la factura entera y abajo lo que se le resta.'
         : '')
       + '\n\nEl mail sale al cliente con copia a administración. ¿Confirmás?';
     if (!confirm(aviso)) return;
@@ -136,7 +138,7 @@ export default function ReclamoManual({ clientes, clienteInicial, sinSelector = 
     try {
       const r = await fetch('/api/cobranzas/reclamo', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id_control: cliente, facturas: seleccionadas.map((f) => ({ numero: f.numero, fecha: f.fecha, importe: f.importe })) }),
+        body: JSON.stringify({ id_control: cliente, facturas: seleccionadas.map((f) => ({ numero: f.numero, fecha: f.fecha, importe: f.importe, importeFactura: f.importeFactura, notasCredito: f.notasCredito })) }),
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || 'No se pudo enviar');
@@ -215,9 +217,9 @@ export default function ReclamoManual({ clientes, clienteInicial, sinSelector = 
                   <span style={{ color: '#9ca3af', fontSize: '10.5px', minWidth: '46px' }}>{diasDesde(f.fecha)}d</span>
                   <span style={{ marginLeft: 'auto', fontWeight: 600 }}>{fmt$(f.importe)}</span>
                   {f.ajustada && f.importeFactura !== undefined && (
-                    <span title={`La venta se corrigió después de facturar. La factura dice ${fmt$(f.importeFactura)} y en Xubio sigue así; lo que se reclama es el importe corregido.`}
+                    <span title="En el mail la factura va por su importe, con cada nota de crédito restando abajo."
                       style={{ fontSize: '9.5px', background: '#fffbeb', color: '#92400e', padding: '1px 6px', borderRadius: '8px', fontWeight: 700, whiteSpace: 'nowrap' }}>
-                      corregida · factura {fmt$(f.importeFactura)}
+                      factura {fmt$(f.importeFactura)}{restasDeFactura(f).restas.map((r) => ` ${r.importe < 0 ? '+' : '−'} ${r.tipo === 'nota' ? `NC …${r.numero.slice(-4)}` : 'ajuste'} ${fmt$(Math.abs(r.importe))}`).join('')}
                     </span>
                   )}
                   {f.reclamadaEl && (

@@ -11,7 +11,7 @@ import { HOJA_COBROS } from './cobros';
 import { VENTANA_MINIMA_DIAS } from './cobranzasVentana';
 import { leerEdiciones, imputacionesManuales } from './cobranzasEdit';
 import { leerAjustes, ajustesPorFactura } from './ajusteFactura';
-import { correccionesPorFactura, totalesDeNotasEnXubio, importeAReclamar, type CorreccionFactura } from './correccionesFactura';
+import { correccionesPorFactura, totalesDeNotasEnXubio, importeAReclamar, type CorreccionFactura, restasDeFactura, type RestaFactura } from './correccionesFactura';
 import { leerNotas } from './notaCredito';
 import { HOJA_BANDEJA, type ItemBandeja } from './bandejaCobranzas';
 import { comprometidasDeBandeja } from './comprometidas';
@@ -198,7 +198,10 @@ export function clientesConRecordatorio(clientes: ClienteVenta[]): { activos: Cl
 export interface FacturaPendiente {
   numero: string;
   fecha: string;
-  importe: number;
+  importe: number;            // lo que hay que pagar
+  // Lo que dice el comprobante y las notas que lo bajaron, para mostrar la resta.
+  importeFactura?: number;
+  notasCredito?: { numero: string; importe: number; fecha: string }[];
 }
 
 export interface EnvioRecordatorio {
@@ -370,6 +373,8 @@ export function calcularEnvios(
           // después de facturar, reclamar el importe de la factura es reclamarle al cliente
           // algo que los dos saben que no debe — y es el reclamo el que pierde autoridad.
           importe: importeAReclamar(Number(c?.importetotal) || 0, aj),
+          importeFactura: Number(c?.importetotal) || 0,
+          notasCredito: aj?.notas || [],
         };
       })
       .filter((f) => {
@@ -437,6 +442,11 @@ export function asuntoRecordatorio(envio: EnvioRecordatorio): string {
   return `Estado de cuenta — ${envio.cliente.nombre} — ${detalle} — Xavia`;
 }
 
+const rotuloResta = (r: RestaFactura) => r.tipo === 'nota'
+  ? `Nota de crédito ${r.numero}${r.fecha ? ` del ${fmtFecha(r.fecha)}` : ''}`
+  : 'Ajuste acordado';
+const montoResta = (r: RestaFactura) => `${r.importe < 0 ? '+' : '−'} ${fmtMoneda(Math.abs(r.importe))}`;
+
 export function cuerpoRecordatorioHtml(envio: EnvioRecordatorio, datosPago: string): string {
   // Los días que lleva cada factura. Es el dato que convierte un listado en un reclamo:
   // "A-0002-00917 por $294.206" se lee como un recordatorio, "hace 38 días" se lee como lo
@@ -444,12 +454,19 @@ export function cuerpoRecordatorioHtml(envio: EnvioRecordatorio, datosPago: stri
   const hoyISO = fechaArgentinaHoy();
   const filas = envio.facturas.map((f) => {
     const d = diasEntre(f.fecha, hoyISO);
+    // La factura va por lo que dice, y abajo lo que se le resta. El cliente compara contra
+    // el papel: un importe distinto y sin explicación se lee como un error nuestro.
+    const { bruto, restas } = restasDeFactura(f);
+    const filasResta = restas.map((r) => `<tr style="color:#6d28d9">
+      <td colspan="3" style="padding:5px 12px 5px 26px;border-bottom:1px solid #eee">${rotuloResta(r)}</td>
+      <td style="padding:5px 12px;border-bottom:1px solid #eee;text-align:right">${montoResta(r)}</td>
+    </tr>`).join('');
     return `<tr>
       <td style="padding:7px 12px;border-bottom:1px solid #eee">${f.numero}</td>
       <td style="padding:7px 12px;border-bottom:1px solid #eee">${fmtFecha(f.fecha)}</td>
       <td style="padding:7px 12px;border-bottom:1px solid #eee;text-align:right;color:${d >= 30 ? '#b91c1c' : '#6b7280'};font-weight:${d >= 30 ? '700' : '400'}">${d > 0 ? `${d} días` : 'hoy'}</td>
-      <td style="padding:7px 12px;border-bottom:1px solid #eee;text-align:right">${fmtMoneda(f.importe)}</td>
-    </tr>`;
+      <td style="padding:7px 12px;border-bottom:1px solid #eee;text-align:right">${fmtMoneda(bruto)}</td>
+    </tr>${filasResta}`;
   }).join('');
   const pago = datosPago.split('\n').filter(Boolean)
     .map((l) => `<p style="margin:0;font-size:13px;color:#111">${l}</p>`).join('');
@@ -468,7 +485,7 @@ export function cuerpoRecordatorioHtml(envio: EnvioRecordatorio, datosPago: stri
       </tr></thead>
       <tbody>${filas}</tbody>
       <tfoot><tr>
-        <td colspan="3" style="padding:8px 12px;font-weight:700">Total</td>
+        <td colspan="3" style="padding:8px 12px;font-weight:700">Total a pagar</td>
         <td style="padding:8px 12px;text-align:right;font-weight:800">${fmtMoneda(envio.total)}</td>
       </tr></tfoot>
     </table>
@@ -499,9 +516,11 @@ export function cuerpoRecordatorioTexto(envio: EnvioRecordatorio, datosPago: str
   const hoyTxt = fechaArgentinaHoy();
   for (const f of envio.facturas) {
     const d = diasEntre(f.fecha, hoyTxt);
-    L.push(`  ${f.numero} · ${fmtFecha(f.fecha)} · ${d > 0 ? `${d} días` : 'hoy'} · ${fmtMoneda(f.importe)}`);
+    const { bruto, restas } = restasDeFactura(f);
+    L.push(`  ${f.numero} · ${fmtFecha(f.fecha)} · ${d > 0 ? `${d} días` : 'hoy'} · ${fmtMoneda(bruto)}`);
+    for (const r of restas) L.push(`      ${rotuloResta(r)}: ${montoResta(r)}`);
   }
-  L.push(`  TOTAL: ${fmtMoneda(envio.total)}`, '');
+  L.push(`  TOTAL A PAGAR: ${fmtMoneda(envio.total)}`, '');
   if (datosPago.trim()) { L.push('Datos para transferir:'); for (const l of datosPago.split('\n').filter(Boolean)) L.push('  ' + l); L.push(''); }
   L.push('IMPORTANTE: si alguno de estos comprobantes ya está pagado, por favor envíennos el');
   L.push('comprobante de pago respondiendo este correo, así lo registramos y lo sacamos del');
