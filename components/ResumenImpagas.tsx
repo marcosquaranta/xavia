@@ -371,9 +371,30 @@ export default function ResumenImpagas({
                 solas: a qué factura va cada una es una decisión, y tomarla sola sería
                 inventar plata movida de lugar. */}
             {(notasSueltas[f.id_control] || []).length > 0 && (() => {
-              const ns = notasSueltas[f.id_control];
+              // Una nota no puede ser de una factura emitida después que ella. Las anteriores a
+              // la factura abierta más vieja no bajan nada de esta lista: decir "si se
+              // aplicaran, la deuda quedaría en menos" era falso (Poly, 23-dic-2026). Quedan
+              // a la vista en una línea gris, sin tocar el número.
+              const todas = notasSueltas[f.id_control];
+              const viejas = todas.filter((n) => n.fecha && n.fecha < f.masVieja);
+              const ns = todas.filter((n) => !viejas.includes(n));
+              const lineaViejas = viejas.length > 0 && (
+                <details style={{ margin: '0 0 8px', fontSize: '11.5px', color: '#6b7280' }}>
+                  <summary style={{ cursor: 'pointer' }}>
+                    {viejas.length} nota(s) de crédito sin factura asignada, por {fmt(viejas.reduce((a, n) => a + n.importe, 0))}, anteriores
+                    a todas estas facturas: no son de ninguna de ellas.
+                  </summary>
+                  {viejas.map((n) => (
+                    <p key={n.numero} style={{ margin: '3px 0 0', paddingLeft: '14px' }}>
+                      <span style={{ fontFamily: 'ui-monospace, monospace' }}>{n.numero}</span> ({fmtFecha(n.fecha)}) {fmt(n.importe)} — {n.motivo}
+                    </p>
+                  ))}
+                </details>
+              );
+              if (!ns.length) return lineaViejas;
               const totalNc = ns.reduce((a, n) => a + n.importe, 0);
-              return (
+              return (<>
+                {lineaViejas}
                 <div style={{ margin: '0 0 8px', fontSize: '11.5px', color: '#7c2d12', background: '#fff7ed', border: '1px solid #fed7aa', borderRadius: '7px', padding: '8px 10px', lineHeight: 1.5 }}>
                   <p style={{ margin: '0 0 5px' }}>
                     <strong>
@@ -397,7 +418,7 @@ export default function ResumenImpagas({
                     el importe de la factura acá abajo con el lápiz.
                   </p>
                 </div>
-              );
+              </>);
             })()}
 
             {/* El corte del reparto. Sin esto, un cliente con un cobro grande en Xubio que
