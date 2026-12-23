@@ -345,8 +345,10 @@ export function compararFacturado(
     const nombre = nombreDeComprobante(c);
     const clave = norm(nombre);
     if (!clave) continue;
-    const signo = Number(c?.tipo) === 3 ? -1 : 1;
-    const monto = signo * (Number(c?.importetotal) || 0);
+    // Las notas vienen en negativo desde Xubio; con `-1 *` volvían a sumar.
+    const esNota = Number(c?.tipo) === 3;
+    const total = Number(c?.importetotal) || 0;
+    const monto = esNota ? -Math.abs(total) : total;
     const prev = porClienteXubio.get(clave);
     if (prev) prev.monto += monto;
     else porClienteXubio.set(clave, { nombre, monto });
@@ -574,9 +576,11 @@ export function compararPorComprobante(
     if (!f || f < desdeX || f > hastaX) continue;
     const numero = String(c?.numeroDocumento || '').trim();
     if (!numero) continue;
-    const signo = Number(c?.tipo) === 3 ? -1 : 1;
+    // Las notas vienen en negativo desde Xubio; con `-1 *` volvían a sumar.
+    const esNota = Number(c?.tipo) === 3;
     const prev = xubio.get(numero);
-    const monto = signo * (Number(c?.importetotal) || 0);
+    const total = Number(c?.importetotal) || 0;
+    const monto = esNota ? -Math.abs(total) : total;
     if (prev) prev.monto += monto;
     else xubio.set(numero, { monto, cliente: nombreDeComprobante(c), fecha: f });
   }

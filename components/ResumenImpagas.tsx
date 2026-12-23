@@ -551,7 +551,7 @@ export default function ResumenImpagas({
                   Se pide al abrirlo. Traer el mayor de todos los clientes con la
                   página es exactamente lo que la hacía lenta, y esto se mira de a
                   un cliente por vez. */}
-              <MayorCliente idControl={f.id_control} nombre={f.nombre} deuda={f.total} />
+              <MayorCliente idControl={f.id_control} nombre={f.nombre} />
 
               {/* ── Lo entregado contra lo facturado ────────────────────────────────
                   El mayor explica cómo se llegó al saldo con los comprobantes de Xubio.

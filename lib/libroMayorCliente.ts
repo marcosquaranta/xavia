@@ -5,19 +5,13 @@
 // Para eso hace falta ver las facturas y los cobros en orden, con el saldo corriendo al
 // lado — que es lo que cualquiera entiende por cuenta corriente.
 //
-// LO QUE ESTE MAYOR NO ES: una segunda fuente de verdad sobre la deuda. Esa sigue siendo
-// la lista de facturas abiertas. Acá el saldo se calcula de otra manera —facturado menos
-// cobrado, en una ventana de fechas— y las dos cuentas pueden no dar lo mismo. Eso no es
-// un error a tapar: es información. Las razones son concretas y están enumeradas en
-// `diferencia`, porque un mayor que miente para coincidir con el otro número no sirve
-// para discutir nada.
-//
-// La diferencia más común: Xubio no dice qué factura cancela cada cobranza —entra como
-// cobro a cuenta— así que la deuda abierta se reconstruye imputando de la más vieja a la
-// más nueva. El mayor no imputa nada: suma y resta. Si el cliente pagó de más, o pagó
-// algo de antes de la ventana, los dos números se separan.
+// El saldo tiene que dar lo mismo que las facturas abiertas. Cuando no da, `diferencia`
+// dice exactamente qué movimiento lo separa. Cómo se arma está en lib/cuentaCorriente.ts.
 
-export type TipoMovimientoMayor = 'factura' | 'nota_credito' | 'cobro' | 'saldada';
+import { cuentaCorriente } from './cuentaCorriente';
+import { claveComprobante } from './comprobantes';
+
+export type TipoMovimientoMayor = 'factura' | 'nota_credito' | 'ajuste' | 'cobro' | 'saldada';
 
 export interface MovimientoMayor {
   fecha: string;              // YYYY-MM-DD
@@ -46,7 +40,8 @@ export interface FacturaMayor {
   importe: number;            // lo que hay que cobrar
   importeFactura?: number;    // lo que dice el comprobante, si se corrigió después
   ajustada?: boolean;
-  saldadaManual?: boolean;
+  // Cuándo se la dio por saldada a mano (vacío = no lo está).
+  saldadaEl?: string;
   // La app dejó de contarla (ver lib/comprobantesExcluidos.ts). Sigue existiendo en Xubio
   // y en AFIP: lo que no cuenta es acá.
   excluido?: boolean;
@@ -56,7 +51,8 @@ export interface FacturaMayor {
 export interface NotaMayor {
   numero: string;
   fecha: string;
-  importe: number;
+  importe: number;            // positivo
+  factura?: string;           // a qué factura va, si se sabe
   excluido?: boolean;
   motivoExcluido?: string;
 }
@@ -75,6 +71,11 @@ export interface CobroMayor {
   // Ya estaba sacado a mano. No entra en el saldo; se muestra aparte para poder volver
   // atrás.
   oculto?: boolean;
+  // Las facturas que paga, y cuándo se cargó (ver lib/cuentaCorriente.ts).
+  comprobantes?: string[];
+  cargadoEl?: string;
+  // Lo tiene la app y no está en la foto de Xubio: por qué.
+  soloApp?: string;
   // El cobro de la app está anulado. Con `oculto`, es el resultado de "eliminar sin Xubio".
   anuladoLocal?: boolean;
   // Por qué se sacó, si se sacó.
@@ -133,12 +134,13 @@ export interface LibroMayor {
   hasta: string;
   totalFacturado: number;
   totalNotas: number;
+  totalAjustes: number;       // correcciones de la app sin nota de crédito
   totalCobrado: number;
   totalSaldadoAMano: number;
   // Facturado − notas − cobrado − saldado a mano. Puede dar negativo: un cliente que pagó
   // más de lo que se le facturó en la ventana tiene saldo a favor, y eso es un dato.
   saldo: number;
-  // Lo que dice la lista de facturas abiertas, cuando se pasa para comparar.
+  // Lo que suman las facturas abiertas.
   deudaAbierta?: number;
   // Por qué los dos números pueden no coincidir. Vacío cuando coinciden.
   diferencia: string[];
@@ -156,8 +158,9 @@ const num = (v: any) => Math.round(Number(v) || 0);
 const ORDEN: Record<TipoMovimientoMayor, number> = {
   factura: 0,
   nota_credito: 1,
-  cobro: 2,
-  saldada: 3,
+  ajuste: 2,
+  cobro: 3,
+  saldada: 4,
 };
 
 // Un cobro sacado a mano se puede volver a poner: lo único que se guardó fue la decisión
@@ -210,67 +213,98 @@ export function libroMayorCliente({
   cobros = [],
   desde = '',
   hasta = '',
-  deudaAbierta,
 }: {
   facturas?: FacturaMayor[];
   notas?: NotaMayor[];
   cobros?: CobroMayor[];
   desde?: string;
   hasta?: string;
-  deudaAbierta?: number;
 }): LibroMayor {
-  const dentro = (f: string) => (!desde || f >= desde) && (!hasta || f <= hasta);
+  // Un cobro con fecha futura (cheque diferido) entra: sus facturas ya figuran cobradas.
+  const dentro = (f: string) => !desde || f >= desde;
+  const hastaHoy = (f: string) => dentro(f) && (!hasta || f <= hasta);
+  const facturasEn = facturas.filter((f) => hastaHoy(soloFecha(f.fecha)));
+  const notasEn = notas.filter((n) => hastaHoy(soloFecha(n.fecha)));
+  const cobrosEn = cobros.filter((c) => dentro(soloFecha(c.fecha)));
+
+  // Qué lleva cada ajuste y cada marca de saldada, para no contar nada dos veces, y qué
+  // separa el saldo de las facturas abiertas. Ver lib/cuentaCorriente.ts.
+  const cuenta = cuentaCorriente({
+    facturas: facturasEn.map((f) => ({
+      numero: f.numero, fecha: soloFecha(f.fecha), importe: f.importe,
+      importeFactura: f.importeFactura ?? f.importe, saldadaEl: f.saldadaEl, excluido: f.excluido,
+    })),
+    notas: notasEn.map((n) => ({ numero: n.numero, fecha: soloFecha(n.fecha), importe: n.importe, factura: n.factura || '', excluido: n.excluido })),
+    cobros: cobrosEn.map((c) => ({
+      id: String(c.idCobro || c.transaccionid || ''), fecha: soloFecha(c.fecha), importe: c.importe,
+      comprobantes: c.comprobantes || [], cargadoEl: c.cargadoEl || soloFecha(c.fecha), oculto: c.oculto,
+      etiqueta: `El cobro ${c.idCobro || c.numero || ''} del ${soloFecha(c.fecha).split('-').slice(1).reverse().join('/')} por $${num(c.importe).toLocaleString('es-AR')}`,
+    })),
+  });
 
   const movimientos: MovimientoMayor[] = [];
 
-  for (const f of facturas) {
+  for (const f of facturasEn) {
     const fecha = soloFecha(f.fecha);
-    if (!dentro(fecha)) continue;
-    const importe = num(f.importe);
+    const k = claveComprobante(f.numero);
     movimientos.push({
       fecha,
       tipo: 'factura',
       numero: f.numero,
       detalle: `Factura ${f.numero}`,
-      debe: importe,
+      // Lo que dice el comprobante. Lo que se corrigió después va en su propia línea: la
+      // nota de crédito si la hay, y si no el ajuste.
+      debe: num(f.importeFactura ?? f.importe),
       haber: 0,
       saldo: 0,
       esPlata: true,
-      // Si la venta se corrigió después de emitir, el mayor usa lo que hay que cobrar y
-      // deja dicho de dónde salió: el número de la factura ya no es el que se reclama.
       nota: f.excluido
         ? `la app dejó de contarla${f.motivoExcluido ? `: ${f.motivoExcluido}` : ''} — en Xubio sigue estando`
-        : (f.ajustada && f.importeFactura !== undefined && num(f.importeFactura) !== importe
-          ? `corregida: el comprobante dice ${num(f.importeFactura).toLocaleString('es-AR')}`
-          : undefined),
+        : undefined,
       oculto: !!f.excluido,
       acciones: accionesDeComprobante(f, false),
     });
+    if (f.excluido) continue;
 
-    // Dada por saldada a mano: baja el saldo pero NO es plata. Va como movimiento propio y
-    // con la misma fecha de la factura, porque la marca no guarda fecha propia.
-    if (f.saldadaManual) {
+    const ajuste = cuenta.ajuste.get(k) || 0;
+    if (ajuste) {
+      movimientos.push({
+        fecha, tipo: 'ajuste', numero: f.numero,
+        detalle: `Corrección de ${f.numero}`,
+        debe: ajuste < 0 ? -ajuste : 0,
+        haber: ajuste > 0 ? ajuste : 0,
+        saldo: 0, esPlata: false,
+        nota: 'la venta se corrigió en la app después de facturar, sin nota de crédito que lo respalde',
+        acciones: [{ que: 'ninguna', explica: 'Es la corrección de la venta: se cambia desde el historial de facturación.' }],
+      });
+    }
+
+    // Dada por saldada a mano. Lleva solo lo que ningún cobro ni nota explica: la marca
+    // dice "esto ya está", y si además está la plata que lo pagó, restar las dos es restar
+    // lo mismo dos veces.
+    if (f.saldadaEl) {
+      const resto = cuenta.saldada.get(k) || 0;
       movimientos.push({
         fecha,
         tipo: 'saldada',
         numero: f.numero,
         detalle: `Dada por saldada a mano — ${f.numero}`,
         debe: 0,
-        haber: importe,
+        haber: resto,
         saldo: 0,
         esPlata: false,
-        // Si la factura dejó de contar, su marca de saldada tampoco cuenta: el haber sin
-        // el debe dejaría el saldo a favor del cliente por una factura que no existe.
-        oculto: !!f.excluido,
-        nota: 'no entró plata: alguien decidió que esta factura ya estaba',
+        nota: resto >= num(f.importe)
+          ? 'alguien decidió que esta factura ya estaba; no hay un cobro que la explique'
+          : resto > 0
+            ? 'una parte está en los cobros o las notas de esta cuenta; acá va solo el resto'
+            : 'la pagan cobros que ya están en esta cuenta: no se resta de nuevo',
         acciones: [{ que: 'revertir_saldada', id: f.numero, explica: 'Es una marca nuestra, no un movimiento: se quita y la factura vuelve a los reclamos.' }],
       });
     }
   }
 
-  for (const n of notas) {
+  for (const n of notasEn) {
     const fecha = soloFecha(n.fecha);
-    if (!dentro(fecha)) continue;
     movimientos.push({
       fecha,
       tipo: 'nota_credito',
@@ -282,15 +316,14 @@ export function libroMayorCliente({
       esPlata: false,
       nota: n.excluido
         ? `la app dejó de contarla${n.motivoExcluido ? `: ${n.motivoExcluido}` : ''} — en Xubio sigue estando`
-        : 'baja la deuda sin que entre plata',
+        : n.factura ? `acredita la factura ${n.factura}` : 'no dice de qué factura es',
       oculto: !!n.excluido,
       acciones: accionesDeComprobante(n, true),
     });
   }
 
-  for (const c of cobros) {
+  for (const c of cobrosEn) {
     const fecha = soloFecha(c.fecha);
-    if (!dentro(fecha)) continue;
     movimientos.push({
       fecha,
       tipo: 'cobro',
@@ -304,7 +337,7 @@ export function libroMayorCliente({
       // entró: es el único dato que no se puede reconstruir de ningún otro lado.
       nota: c.oculto
         ? `sacado de la cuenta a mano${c.motivoOculto ? `: ${c.motivoOculto}` : ' (sin motivo escrito)'}`
-        : (c.cuenta ? `entró en ${c.cuenta}` : undefined),
+        : ([hasta && fecha > hasta ? `se acredita el ${fecha.split('-').reverse().join('/')}` : '', c.soloApp || '', c.cuenta ? `entró en ${c.cuenta}` : ''].filter(Boolean).join(' · ') || undefined),
       oculto: !!c.oculto,
       acciones: accionesDeCobro(c),
     });
@@ -340,24 +373,20 @@ export function libroMayorCliente({
   // lo sacado a mano, el pie de la tabla no daría con la columna de al lado.
   const totalFacturado = sumar(vivos.filter((m) => m.tipo === 'factura'), 'debe');
   const totalNotas = sumar(vivos.filter((m) => m.tipo === 'nota_credito'), 'haber');
+  const ajustes = vivos.filter((m) => m.tipo === 'ajuste');
+  const totalAjustes = sumar(ajustes, 'haber') - sumar(ajustes, 'debe');
   const totalCobrado = sumar(vivos.filter((m) => m.tipo === 'cobro'), 'haber');
   const totalSaldadoAMano = sumar(vivos.filter((m) => m.tipo === 'saldada'), 'haber');
 
-  // ── Por qué puede no coincidir con la deuda abierta ────────────────────────────────
+  // ── Por qué puede no coincidir con las facturas abiertas ───────────────────────────
   //
-  // Se dicen las razones posibles, no se elige una: desde acá no se puede saber cuál
-  // aplica. Pero cada una se revisa en un minuto, y sin la lista el que mira solo ve dos
-  // números distintos y ninguna pista.
-  const diferencia: string[] = [];
-  if (deudaAbierta !== undefined && Math.abs(saldo - num(deudaAbierta)) >= 1) {
-    if (saldo < num(deudaAbierta)) {
-      diferencia.push('Hay cobros en la ventana que todavía no se imputaron a ninguna factura: bajan el saldo del mayor pero no cierran facturas, así que siguen figurando abiertas.');
-    } else {
-      diferencia.push('Puede haber facturas abiertas anteriores a esta ventana: cuentan en la deuda pero no aparecen acá.');
-    }
-    diferencia.push('Un cobro de antes de la ventana que pagó facturas de adentro también separa los dos números.');
-    diferencia.push('La deuda abierta imputa de la factura más vieja a la más nueva, porque Xubio no dice qué cancela cada cobranza. El mayor no imputa: suma y resta.');
-  }
+  // Antes se enumeraban razones posibles. Ahora cada peso de diferencia tiene su línea, y
+  // la suma da justo. Los redondeos chicos van juntos para no tapar lo que importa.
+  const CHICO = 1000;
+  const deudaAbierta = cuenta.abiertas;
+  const diferencia = cuenta.motivos.filter((m) => Math.abs(m.monto) >= CHICO).map((m) => m.texto);
+  const chicos = cuenta.motivos.filter((m) => Math.abs(m.monto) < CHICO).reduce((a, m) => a + m.monto, 0);
+  if (diferencia.length && chicos) diferencia.push(`Redondeos y diferencias de menos de $${CHICO.toLocaleString('es-AR')}: $${Math.abs(chicos).toLocaleString('es-AR')} en total.`);
 
   return {
     movimientos: vivos,
@@ -366,10 +395,11 @@ export function libroMayorCliente({
     hasta,
     totalFacturado,
     totalNotas,
+    totalAjustes,
     totalCobrado,
     totalSaldadoAMano,
     saldo,
-    deudaAbierta: deudaAbierta === undefined ? undefined : num(deudaAbierta),
+    deudaAbierta,
     diferencia,
   };
 }

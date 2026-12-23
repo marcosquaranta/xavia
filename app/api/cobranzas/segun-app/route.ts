@@ -5,6 +5,8 @@ import { comprobantesParaMirar } from '@/lib/xubioLectura';
 import { nombreClienteComprobante, sumarDias } from '@/lib/recordatoriosCobro';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { clavesDeVenta } from '@/lib/clavesVenta';
+import { leerNotas } from '@/lib/notaCredito';
+import { notasDeLaCuenta } from '@/lib/notasHuerfanas';
 import { saldoSegunApp } from '@/lib/saldoSegunApp';
 import type { ClienteVenta, PrecioVenta, VentaDia } from '@/lib/types';
 
@@ -34,11 +36,12 @@ export async function GET(req: NextRequest) {
     const hoy = fechaArgentinaHoy();
     const desde = sumarDias(hoy, -dias);
 
-    const [clientes, ventas, precios, claves] = await Promise.all([
+    const [clientes, ventas, precios, claves, notasRaw] = await Promise.all([
       readSheet<ClienteVenta>('Clientes'),
       readSheet<VentaDia>('Ventas'),
       readSheet<PrecioVenta>('Precios').catch(() => [] as PrecioVenta[]),
       clavesDeVenta(),
+      leerNotas(),
     ]);
     const cli = clientes.find((c) => String(c.id_control) === idControl);
     if (!cli) return NextResponse.json({ error: 'No se encontró el cliente.' }, { status: 404 });
@@ -53,8 +56,8 @@ export async function GET(req: NextRequest) {
     const delCliente = comps.filter((c: any) => norm(nombreClienteComprobante(c)) === k);
     const facturas = delCliente.filter((c: any) => Number(c?.tipo) === 1)
       .reduce((a: number, c: any) => a + (Number(c?.importetotal) || 0), 0);
-    const notas = delCliente.filter((c: any) => Number(c?.tipo) === 3)
-      .reduce((a: number, c: any) => a + (Number(c?.importetotal) || 0), 0);
+    // Con las que emitió la app hoy, que todavía no están en la foto de Xubio.
+    const notas = notasDeLaCuenta(delCliente, notasRaw).reduce((a, n) => a + n.importe, 0);
     const facturado = Math.round(facturas - notas);
 
     return NextResponse.json({

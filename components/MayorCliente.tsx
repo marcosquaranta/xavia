@@ -21,6 +21,7 @@ const fmtFecha = (f: string) => {
 const COLOR: Record<string, string> = {
   factura: '#b45309',
   nota_credito: '#6d28d9',
+  ajuste: '#6b7280',
   cobro: '#15803d',
   saldada: '#6b7280',
 };
@@ -51,16 +52,14 @@ const COLOR_BOTON: Record<string, string> = {
 const ETIQUETA: Record<string, string> = {
   factura: 'Factura',
   nota_credito: 'Nota de crédito',
+  ajuste: 'Corrección',
   cobro: 'Cobro',
   saldada: 'Saldada a mano',
 };
 
-export default function MayorCliente({ idControl, nombre, deuda }: {
+export default function MayorCliente({ idControl, nombre }: {
   idControl: string;
   nombre: string;
-  // Lo que dice la lista de facturas abiertas. Va solo para comparar: si los dos números
-  // no coinciden hay que decirlo, no elegir uno.
-  deuda?: number;
 }) {
   const [abierto, setAbierto] = useState(false);
   const [datos, setDatos] = useState<LibroMayor | null>(null);
@@ -75,7 +74,6 @@ export default function MayorCliente({ idControl, nombre, deuda }: {
     setCargando(true); setError(null);
     try {
       const qs = new URLSearchParams({ id_control: idControl });
-      if (deuda !== undefined) qs.set('deuda', String(Math.round(deuda)));
       const r = await fetch(`/api/cobranzas/mayor?${qs}`, { cache: 'no-store' });
       const j = await r.json();
       if (!r.ok) throw new Error(j?.error || 'No se pudo armar el libro mayor');
@@ -279,6 +277,7 @@ ${a.explica}`;
                         <div style={{ fontSize: '10.5px', fontWeight: 400, color: '#9ca3af' }}>
                           Facturado {fmt(datos.totalFacturado)}
                           {datos.totalNotas ? ` · notas de crédito ${fmt(datos.totalNotas)}` : ''}
+                          {datos.totalAjustes ? ` · correcciones ${fmt(datos.totalAjustes)}` : ''}
                           {' '}· cobrado {fmt(datos.totalCobrado)}
                           {datos.totalSaldadoAMano ? ` · dado por saldado ${fmt(datos.totalSaldadoAMano)}` : ''}
                         </div>
@@ -339,12 +338,12 @@ ${a.explica}`;
                 </div>
               )}
 
-              {/* Los dos números pueden no coincidir, y taparlo sería peor que mostrarlo:
-                  el mayor existe justamente para poder discutir el otro número. */}
+              {/* Cada línea es un movimiento concreto que no cierra, y la suma da la
+                  diferencia exacta. Ver lib/cuentaCorriente.ts. */}
               {datos.diferencia.length > 0 && (
                 <div style={{ marginTop: '10px', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '6px', padding: '9px 11px' }}>
                   <p style={{ margin: '0 0 5px', fontSize: '12px', fontWeight: 700, color: '#92400e' }}>
-                    El saldo del mayor ({datos.saldo < 0 ? '-' : ''}{fmt(datos.saldo)}) no coincide con la deuda abierta ({fmt(datos.deudaAbierta || 0)}).
+                    El saldo del mayor ({datos.saldo < 0 ? '-' : ''}{fmt(datos.saldo)}) no coincide con las facturas abiertas ({fmt(datos.deudaAbierta || 0)}). Lo que hay que revisar:
                   </p>
                   <ul style={{ margin: 0, paddingLeft: '18px', fontSize: '11.5px', color: '#92400e', lineHeight: 1.45 }}>
                     {datos.diferencia.map((d: string, i: number) => <li key={i}>{d}</li>)}

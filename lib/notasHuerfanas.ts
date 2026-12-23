@@ -15,6 +15,7 @@
 
 import { claveComprobante } from './comprobantes';
 import { type NotaCreditoRegistrada } from './notaCredito';
+import { notasPorFactura } from './correccionesFactura';
 
 export interface NotaSinAsignar {
   numero: string;
@@ -110,4 +111,49 @@ export function notasDelCliente(
     });
   }
   return out.sort((a, b) => b.fecha.localeCompare(a.fecha));
+}
+
+// ── Las notas que cuentan en la cuenta corriente ─────────────────────────────────────
+//
+// Las de Xubio, en POSITIVO (allá vienen negativas, y restarlas así las sumaba), más las
+// que la app emitió hoy y todavía no entraron a la foto de Xubio.
+export interface NotaDeLaCuenta {
+  numero: string;
+  fecha: string;
+  importe: number;
+  factura: string;
+  excluido?: boolean;
+  motivoExcluido?: string;
+}
+
+export function notasDeLaCuenta(comprobantesDelCliente: any[], notas: NotaCreditoRegistrada[]): NotaDeLaCuenta[] {
+  // `notasPorFactura` ya resuelve las filas repetidas y las anuladas.
+  const facturaDe = new Map<string, NotaCreditoRegistrada>();
+  for (const filas of notasPorFactura(notas).values()) {
+    for (const n of filas) facturaDe.set(claveComprobante(n.numero_nc), n);
+  }
+  const out: NotaDeLaCuenta[] = [];
+  const vistas = new Set<string>();
+  const facturas = new Set<string>();
+  for (const c of comprobantesDelCliente || []) {
+    const numero = String(c?.numeroDocumento || '').trim();
+    const k = claveComprobante(numero);
+    if (Number(c?.tipo) === 1) { facturas.add(k); continue; }
+    if (Number(c?.tipo) !== 3 || !k || vistas.has(k)) continue;
+    vistas.add(k);
+    out.push({
+      numero, importe: Math.abs(Math.round(Number(c?.importetotal) || 0)),
+      fecha: String(c?.fecha || '').split(/[T ]/)[0],
+      factura: String(facturaDe.get(k)?.numero_factura || ''),
+      excluido: !!c?.excluido, motivoExcluido: String(c?.motivoExcluido || ''),
+    });
+  }
+  for (const [k, n] of facturaDe) {
+    if (vistas.has(k) || !facturas.has(claveComprobante(n.numero_factura))) continue;
+    out.push({
+      numero: String(n.numero_nc), importe: Math.abs(Math.round(Number(n.importe) || 0)),
+      fecha: String(n.fecha || '').split(/[T ]/)[0], factura: String(n.numero_factura),
+    });
+  }
+  return out;
 }
