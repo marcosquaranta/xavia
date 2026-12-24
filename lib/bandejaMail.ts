@@ -20,6 +20,9 @@ import {
 } from './bandejaCobranzas';
 import { marcarCuentaDeclarada } from './cuentasCobro';
 import { nombreClienteVisible } from './clientes';
+import { HOJA_COMPROBANTES, type ComprobanteCache } from './xubioCache';
+import { claveComprobante } from './comprobantes';
+import { enCorto, facturaMasNueva, fechaDelCobro } from './fechaDelAviso';
 import type { ClienteVenta } from './types';
 
 // Gmail no reenvía a una dirección nueva hasta que se confirma con un código que manda a
@@ -86,7 +89,7 @@ export function htmlATexto(html: string): string {
 
 export interface ResultadoItemAviso {
   ok: boolean;
-  motivo?: 'duplicado' | 'sin_importe' | 'confirmacion' | 'propio';
+  motivo?: 'duplicado' | 'sin_importe' | 'confirmacion' | 'propio' | 'mismo_mail';
   idItem?: string;
   importe?: number | null;
   comprobantes?: string[];
@@ -138,6 +141,16 @@ export async function crearItemDesdeAviso(args: {
   await asegurarColumnas(HOJA_BANDEJA, ['texto_mail', 'email_id', 'adjuntos']);
   const previos = await readSheet<ItemBandeja>(HOJA_BANDEJA).catch(() => [] as ItemBandeja[]);
   const hoy = fechaArgentinaHoy();
+
+  // ── El mismo mail, entregado dos veces ────────────────────────────────────────────
+  //
+  // El webhook puede llegar repetido por un solo correo. El 23-dic-2026 la orden de pago de
+  // Heroica entró dos veces con el mismo email_id: la IA leyó una fecha distinta en cada
+  // pasada, el hash dio distinto y quedaron dos avisos de un solo pago. El id del mail no
+  // depende de lo que se lea, así que se mira antes de leer nada.
+  const mismoMail = (filas: ItemBandeja[]) => !!args.emailId
+    && filas.some((p) => String((p as any).email_id || '') === String(args.emailId));
+  if (mismoMail(previos)) return { ok: false, motivo: 'mismo_mail' };
 
   // Confirmación de reenvío: se guarda para poder leer el código, no como cobro.
   if (esConfirmacionDeReenvio(asunto, texto)) {
@@ -286,9 +299,22 @@ const leido = parsearAvisoPago(`${asunto}\n${texto}`);
   const sinImporte = !(Number(importe) > 0);
   if (sinImporte) importe = 0;
 
-  const fecha = /^\d{4}-\d{2}-\d{2}$/.test(String(args.fechaForzada || ''))
+  let fecha = /^\d{4}-\d{2}-\d{2}$/.test(String(args.fechaForzada || ''))
     ? String(args.fechaForzada)
     : (leido.fecha || fechaIA || hoy);
+
+  // Una fecha anterior a la de las facturas que paga es imposible (ver lib/fechaDelAviso.ts).
+  // Una fecha escrita por una persona no se toca.
+  let fechaDescartada = '';
+  if (!args.fechaForzada && comprobantes.length) {
+    const cache = await readSheet<ComprobanteCache>(HOJA_COMPROBANTES).catch(() => [] as ComprobanteCache[]);
+    const porClave = new Map(cache
+      .filter((c) => Number((c as any).tipo) === 1)
+      .map((c) => [claveComprobante((c as any).numero), (c as any).fecha] as const));
+    const r = fechaDelCobro(fecha, hoy, facturaMasNueva(comprobantes, (k) => porClave.get(k)));
+    fecha = r.fecha;
+    fechaDescartada = r.descartada;
+  }
 
   // Sin importe, el hash no puede distinguir dos avisos del mismo día: todos serían
   // (fecha, 0, "aviso "). Se le suma un pedazo del asunto y del texto, que es lo que
@@ -316,6 +342,7 @@ const leido = parsearAvisoPago(`${asunto}\n${texto}`);
     cuentaDestino ? marcarCuentaDeclarada(cuentaDestino) : '',
     leidoCon === 'ia' ? `leído con IA (confianza ${confianza})` : '',
     importeDelTexto > 0 ? `OJO: el cuerpo del mail decía ${importeDelTexto} y el comprobante adjunto dice ${Math.round(Number(importe))} — se usó el del comprobante` : '',
+    fechaDescartada ? `OJO: el aviso dice fecha ${enCorto(fechaDescartada)}, anterior a la factura que paga — se usó el día en que llegó` : '',
     texto.replace(/\s+/g, ' ').slice(0, 140),
   ].filter(Boolean).join(' · ');
 
@@ -343,6 +370,10 @@ const leido = parsearAvisoPago(`${asunto}\n${texto}`);
     // Mismo cliente, cuando los dos lo tienen identificado.
     const mismoCliente = cand?.id_control && String(q.id_control || '') === String(cand.id_control);
     if (!mismoCliente) return false;
+    // Las mismas facturas por el mismo importe es el mismo pago, diga la fecha que diga.
+    const claves = (v: string[]) => v.map(claveComprobante).filter(Boolean).sort().join(',');
+    const deEste = claves(comprobantes);
+    if (deEste && deEste === claves(String(q.comprobantes || '').split(','))) return true;
     // Dentro de una semana: un aviso reenviado llega tarde, pero no un mes después.
     const d = Math.abs(Date.parse(`${String(q.fecha || '').slice(0, 10)}T12:00:00`) - Date.parse(`${String(fecha).slice(0, 10)}T12:00:00`));
     return Number.isFinite(d) && d <= 7 * 86400000;
@@ -355,6 +386,12 @@ const leido = parsearAvisoPago(`${asunto}\n${texto}`);
     : parecidos.length
       ? `POSIBLE DUPLICADO — hay otro aviso pendiente por el mismo importe (${parecidos[0].id_item}, ${String(parecidos[0].fecha || '').slice(0, 10)}).`
       : '';
+
+  // Otra vez, justo antes de escribir: leer con la IA tarda, y la segunda entrega del mismo
+  // mail puede haber llegado mientras la primera todavía estaba leyendo.
+  if (args.emailId && mismoMail(await readSheet<ItemBandeja>(HOJA_BANDEJA).catch(() => [] as ItemBandeja[]))) {
+    return { ok: false, motivo: 'mismo_mail' };
+  }
 
   const idItem = nuevoIdItem(previos);
   // Los ids que ya se usaron en ESTA importación. `previos` es la hoja como estaba antes

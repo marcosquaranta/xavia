@@ -456,6 +456,10 @@ export async function POST(req: NextRequest) {
     if ((r as any)?.motivo === 'propio') {
       return NextResponse.json({ ok: true, ignorado: 'mail_propio' });
     }
+    // Segunda entrega del mismo correo: la primera ya lo cargó y ya mandó su acuse.
+    if ((r as any)?.motivo === 'mismo_mail') {
+      return NextResponse.json({ ok: true, ignorado: 'mismo_mail' });
+    }
 
     // ── Registrarlo en el momento, si no hace falta mirarlo ──────────────────────────
     //

@@ -11,6 +11,7 @@ import { sumarDias } from './recordatoriosCobro';
 import { cuentasElegibles, extraerCuentaDeclarada } from './cuentasCobro';
 import { fechaArgentinaHoy } from './ocupacion';
 import type { ClienteVenta } from './types';
+import { enCorto, facturaMasNueva, fechaDelCobro } from './fechaDelAviso';
 
 // ── Registrar un cobro sin que nadie lo confirme ──────────────────────────────────────
 //
@@ -393,13 +394,21 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
       continue;
     }
 
+    // Un pago no puede ser anterior a la factura que paga (ver lib/fechaDelAviso.ts).
+    const masNueva = facturaMasNueva(nums, (k) => facturas.get(k)?.fecha);
+    const fc = fechaDelCobro(it.fecha, (it as any).fecha_importacion, masNueva);
+    if (fc.imposible || (deducidas && fc.descartada)) {
+      rechazar(`el aviso dice fecha ${enCorto(String(it.fecha).split(/[T ]/)[0])} y la factura es del ${enCorto(masNueva)}: un pago no puede ser anterior a lo que paga`);
+      continue;
+    }
+
     // Un cobro del mismo cliente, el mismo día y por el mismo importe ya registrado. Pasa
     // cuando el mismo aviso llega dos veces, o cuando alguien ya lo imputó a mano mientras
     // tanto. Registrarlo de nuevo duplica plata en Xubio.
     const duplicado = cobros.some((c) =>
       String(c.estado) !== 'anulado'
       && String(c.id_control) === String(it.id_control)
-      && String(c.fecha).split(/[T ]/)[0] === String(it.fecha).split(/[T ]/)[0]
+      && String(c.fecha).split(/[T ]/)[0] === fc.fecha
       && Math.abs(num(c.importe) - importe) <= TOLERANCIA);
     if (duplicado) { rechazar('ya hay un cobro registrado de ese cliente, ese día y por ese importe'); continue; }
 
@@ -423,7 +432,7 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
 
     out.candidatos.push({
       idItem: String(it.id_item), cliente, idControl: String(it.id_control),
-      fecha: String(it.fecha).split(/[T ]/)[0], importe, retencion, programado,
+      fecha: fc.fecha, importe, retencion, programado,
       comprobantes: nums, cuentaId: cuenta.id, cuentaNombre: cuenta.nombre, cuentaDe,
       sumaFacturas: Math.round(suma),
       // Si las facturas no venían en el aviso sino que se dedujeron del importe, se dice
