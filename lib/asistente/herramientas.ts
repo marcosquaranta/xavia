@@ -6,7 +6,7 @@ import { MEDIOS_PAGO } from '../types';
 import { sumarDias } from '../recordatoriosCobro';
 import { calcularEERR, previsionesSugeridas } from '../eerr';
 import { calcularValorizacionMes } from '../valorizacionStock';
-import { leerPrevisiones, previsionDelMes } from '../previsiones';
+import { leerPrevisiones, previsionDelMes, previsionParaEERR } from '../previsiones';
 import { leerCobranzas, leerSaldos, saldosDelMes, movimientosDeCuenta, type Cobranza, type SaldoCuenta } from '../cuentas';
 import {
   HOJA_COBRANZAS_CACHE, HOJA_COMPROBANTES, comprobantesDesdeCache, cobranzasDesdeCache,
@@ -479,7 +479,7 @@ export const HERRAMIENTAS: Herramienta[] = [
       const g = previsionDelMes(previsiones, anio, mes);
       const e = calcularEERR({
         articulos, stocks, gastos, ventas, precios, clientes,
-        previsiones: g ? { despidos: num(g.despidos), sac: num(g.sac) } : null,
+        previsiones: previsionParaEERR(g),
       }, anio, mes);
       return {
         anio, mes,
@@ -823,7 +823,7 @@ export const HERRAMIENTAS: Herramienta[] = [
       const g = previsionDelMes(previsiones, anio, mes);
       const e = calcularEERR({
         articulos, stocks, gastos, ventas, precios, clientes,
-        previsiones: g ? { despidos: num(g.despidos), sac: num(g.sac) } : null,
+        previsiones: previsionParaEERR(g),
       }, anio, mes);
       const base = calcularEERR({ articulos, stocks, gastos, ventas, precios, clientes }, anio, mes);
       const saldos = saldosDelMes(gastos, cobranzas as Cobranza[], saldosGuardados as SaldoCuenta[], anio, mes, cacheCob);

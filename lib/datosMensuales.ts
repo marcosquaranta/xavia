@@ -11,7 +11,7 @@ import { saldoPorCliente } from './cajones';
 import { tablaProductividad } from './productividadTabla';
 import { calcularCapacidadProductiva, resumenCiclosPorCultivoYNave } from './capacidadProductiva';
 import { calcularEERR, lineaDeCategoria } from './eerr';
-import { leerPrevisiones, previsionDelMes } from './previsiones';
+import { leerPrevisiones, previsionDelMes, previsionParaEERR } from './previsiones';
 import { leerArticulosExtra } from './articulosVenta';
 import { POSPAQ } from './planificacion';
 import { calcularCamara } from './camara';
@@ -325,7 +325,7 @@ export async function datosDelMes(anio: number, mes: number): Promise<DatosMes> 
     try {
       return calcularEERR({
         articulos, stocks: stocksRows, gastos, ventas, precios, clientes, lotes,
-        previsiones: prevMes ? { despidos: Number(prevMes.despidos) || 0, sac: Number(prevMes.sac) || 0 } : null,
+        previsiones: previsionParaEERR(prevMes),
       }, anio, mes);
     } catch { return null; }
   })();

@@ -2,10 +2,10 @@ import { redirect } from 'next/navigation';
 import Link from 'next/link';
 import { getCurrentUser } from '@/lib/auth';
 import { readSheet } from '@/lib/sheets';
-import { calcularEERR, previsionesSugeridas, gastosDeLinea, desgloseVentas } from '@/lib/eerr';
+import { calcularEERR, previsionesSugeridas, usoSugeridoSac, gastosDeLinea, desgloseVentas } from '@/lib/eerr';
 import type { Articulo, StockMes, Gasto, VentaDia, PrecioVenta, ClienteVenta } from '@/lib/types';
 import Header from '@/components/Header';
-import { leerPrevisiones, previsionDelMes, acumuladoPrevisiones, previsionInicial } from '@/lib/previsiones';
+import { leerPrevisiones, previsionDelMes, previsionParaEERR, acumuladoPrevisiones, previsionInicial } from '@/lib/previsiones';
 import PrevisionesEditor from './PrevisionesEditor';
 import TablaEERR from './TablaEERR';
 import EnviarInforme from './EnviarInforme';
@@ -155,7 +155,7 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
       try {
         const e = calcularEERR({
           ...datos,
-          previsiones: g ? { despidos: Number(g.despidos) || 0, sac: Number(g.sac) || 0 } : null,
+          previsiones: previsionParaEERR(g),
         }, a, m);
         if (e.ventas.total > 0) out.push({ label: `${MESES_CORTO_EERR[m - 1]} ${a}`, eerr: e });
       } catch {}
@@ -390,6 +390,8 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
           <PrevisionesEditor
             anio={anio} mes={mes} masaSalarial={act.masaSalarial} sugeridas={prev}
             acumulado={acumuladoPrevisiones(previsiones, anio, mes)}
+            aguinaldos={base.aguinaldos}
+            usoSac={usoSugeridoSac(base.aguinaldos, acumuladoPrevisiones(previsiones, anio, mes).sac, prev.sac)}
             inicial={previsionInicial(previsiones)}
             guardadas={guardada ? {
               despidos: Number(guardada.despidos) || 0,

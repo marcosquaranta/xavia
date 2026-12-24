@@ -140,7 +140,8 @@ export interface EERR {
   inversion: number;
   resultado: number;
   resultadoSinInversion: number;
-  masaSalarial: number;        // base de las previsiones de despidos y SAC
+  masaSalarial: number;        // base de las previsiones de despidos y SAC (sin aguinaldos)
+  aguinaldos: number;          // aguinaldos pagados en el mes: lo que consume la reserva de SAC
   // ── Datos faltantes que hacen que el resultado no cierre ──────────────────────────
   //
   // Cada aviso lleva A DÓNDE SE ARREGLA. Decir "hay una compra sin aplicar a Stocks" y
@@ -280,7 +281,11 @@ export function calcularEERR(d: DatosEERR, anio: number, mes: number): EERR {
   const inversion = sumaCats(['inversion_equipamiento', 'inversion_nave3']);
   // La masa salarial incluye los adelantos por la misma razón que la línea de arriba: es
   // plata pagada al equipo por su trabajo, cobrada antes de fin de mes.
-  const masaSalarial = sumaCats(['sueldos', 'adelanto_sueldo']);
+  //
+  // El aguinaldo queda afuera: es la reserva de los meses anteriores saliendo, no sueldo del
+  // mes. Adentro, diciembre previsionaría aguinaldo sobre el propio aguinaldo.
+  const aguinaldos = gastosMes.filter(esAguinaldo).reduce((a, g) => a + num(g.monto), 0);
+  const masaSalarial = sumaCats(['sueldos', 'adelanto_sueldo']) - aguinaldos;
 
   // ── Avisos: lo que hace que el número no cierre ──
   const insumosSinAplicar = gastosMes.filter((g) => CATS_POR_STOCK.includes(g.categoria) && g.aplicado_stock !== 'SI');
@@ -353,6 +358,7 @@ export function calcularEERR(d: DatosEERR, anio: number, mes: number): EERR {
     // agosto — −1.034.056 + 8.476.004 = 7.441.948, exacto.
     resultadoSinInversion: resultado + inversion,
     masaSalarial,
+    aguinaldos,
     avisos,
   };
 }
@@ -362,6 +368,19 @@ export function calcularEERR(d: DatosEERR, anio: number, mes: number): EERR {
 // el valor guardado manda si existe, porque hay meses con ajustes que ninguna fórmula sabe.
 export const PCT_PREVISION_DESPIDOS = 0.06;
 export const DIVISOR_PREVISION_SAC = 12;
+
+// Se reconoce por la descripción porque se carga como un gasto de sueldos más: no hay una
+// categoría propia, y agregarla partiría en dos la línea "Sueldos equipo".
+export function esAguinaldo(g: { categoria?: any; descripcion?: any }): boolean {
+  return String(g?.categoria) === 'sueldos' && /\b(aguinaldos?|sac)\b/i.test(String(g?.descripcion || ''));
+}
+
+// Cuánto de la reserva de SAC se consume al pagar el aguinaldo: lo reservado en los meses
+// anteriores MÁS lo que reserva este mismo mes, porque el aguinaldo de diciembre ya paga la
+// parte de diciembre. Nunca más de lo que se pagó.
+export function usoSugeridoSac(aguinaldos: number, acumuladoSac: number, sacDelMes: number): number {
+  return Math.max(0, Math.round(Math.min(aguinaldos, acumuladoSac + sacDelMes)));
+}
 
 export function previsionesSugeridas(masaSalarial: number): { despidos: number; sac: number } {
   return {

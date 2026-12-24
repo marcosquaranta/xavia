@@ -106,6 +106,16 @@ export async function borrarPrevision(anio: number, mes: number): Promise<boolea
 
 const numPrev = (v: any) => Number(v) || 0;
 
+// Lo guardado de un mes en la forma que pide calcularEERR, con lo usado de la reserva
+// incluido. El histórico y el asistente lo armaban a mano sin lo usado, y habrían mostrado el
+// aguinaldo contado dos veces.
+export function previsionParaEERR(f: PrevisionMes | null) {
+  return f ? {
+    despidos: numPrev(f.despidos), sac: numPrev(f.sac),
+    usadoDespidos: numPrev(f.usado_despidos), usadoSac: numPrev(f.usado_sac),
+  } : null;
+}
+
 // ── Cuánta previsión hay guardada sin usar ───────────────────────────────────────────
 //
 // El saldo que viene de ARRASTRE: todo lo previsto en meses anteriores menos todo lo que ya

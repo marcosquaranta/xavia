@@ -1,6 +1,6 @@
 import { readSheet } from './sheets';
 import { calcularEERR, LINEAS_VARIABLE, FIJOS, type EERR, type DatosEERR } from './eerr';
-import { leerPrevisiones, previsionDelMes, type PrevisionMes } from './previsiones';
+import { leerPrevisiones, previsionDelMes, previsionParaEERR, type PrevisionMes } from './previsiones';
 import type { Articulo, StockMes, Gasto, VentaDia, PrecioVenta, ClienteVenta } from './types';
 
 // ── Histórico del EERR: todos los meses en una tabla ──────────────────────────────────
@@ -101,7 +101,7 @@ export async function cargarDatosHistorico(): Promise<DatosHistorico> {
 
 export function calcularMes(d: DatosHistorico, anio: number, mes: number): MesEERR {
   const g = previsionDelMes(d.previsiones, anio, mes);
-  const prev = g ? { despidos: Number(g.despidos) || 0, sac: Number(g.sac) || 0 } : null;
+  const prev = previsionParaEERR(g);
   return {
     anio, mes,
     label: `${MESES_CORTO_EERR[mes - 1]} ${anio}`,

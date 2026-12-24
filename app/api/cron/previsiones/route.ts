@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isAdmin } from '@/lib/auth';
 import { readSheet } from '@/lib/sheets';
-import { calcularEERR, previsionesSugeridas } from '@/lib/eerr';
-import { leerPrevisiones, previsionDelMes, guardarPrevision } from '@/lib/previsiones';
+import { calcularEERR, previsionesSugeridas, usoSugeridoSac } from '@/lib/eerr';
+import { leerPrevisiones, previsionDelMes, guardarPrevision, acumuladoPrevisiones } from '@/lib/previsiones';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import type { Articulo, StockMes, Gasto, VentaDia, PrecioVenta, ClienteVenta } from '@/lib/types';
 
@@ -91,21 +91,25 @@ export async function GET(req: NextRequest) {
     }
 
     const sug = previsionesSugeridas(base.masaSalarial);
+    // Si en el mes se pagó el aguinaldo, se descuenta de la reserva acá mismo.
+    const usadoSac = usoSugeridoSac(base.aguinaldos, acumuladoPrevisiones(previas, anio, mes).sac, sug.sac);
     await guardarPrevision({
       anio, mes,
       despidos: sug.despidos,
       sac: sug.sac,
+      usadoSac,
       // Alquiler y EPE no tienen fórmula: van a mano y no los toca el automático.
       alquiler: 0,
       epe: 0,
-      notas: `Guardadas automáticamente el ${hoy} sobre una masa salarial de $${Math.round(base.masaSalarial).toLocaleString('es-AR')}.`,
+      notas: `Guardadas automáticamente el ${hoy} sobre una masa salarial de $${Math.round(base.masaSalarial).toLocaleString('es-AR')}.`
+        + (usadoSac > 0 ? ` Se usaron $${usadoSac.toLocaleString('es-AR')} de la reserva de SAC por los aguinaldos pagados.` : ''),
       usuario: 'automático',
     });
 
     return NextResponse.json({
       ok: true, anio, mes, guardada: true,
       masaSalarial: Math.round(base.masaSalarial),
-      despidos: sug.despidos, sac: sug.sac,
+      despidos: sug.despidos, sac: sug.sac, usadoSac,
     });
   } catch (err: any) {
     return NextResponse.json({ error: err.message || 'server_error' }, { status: 500 });

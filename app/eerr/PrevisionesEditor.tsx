@@ -17,13 +17,15 @@ const subtitulo: React.CSSProperties = {
   textTransform: 'uppercase', letterSpacing: '0.4px',
 };
 
-export default function PrevisionesEditor({ anio, mes, masaSalarial, sugeridas, guardadas, acumulado, inicial = null }: {
+export default function PrevisionesEditor({ anio, mes, masaSalarial, sugeridas, guardadas, acumulado, aguinaldos = 0, usoSac = 0, inicial = null }: {
   anio: number; mes: number; masaSalarial: number;
   sugeridas: { despidos: number; sac: number };
   guardadas: { despidos: number; sac: number; alquiler: number; epe: number; usadoDespidos?: number; usadoSac?: number; notas: string; fecha: string } | null;
   // Lo previsto en meses anteriores y todavía sin usar: es lo que se puede consumir al
   // pagar el aguinaldo sin que el mes muestre un costo que ya se había cargado.
   acumulado: { despidos: number; sac: number };
+  // Aguinaldos cargados en el mes y cuánto de la reserva consumen.
+  aguinaldos?: number; usoSac?: number;
   // Lo que ya se venía reservando antes de que existiera esta pantalla. null = nunca se
   // cargó, que no es lo mismo que cero: uno es "no hay arrastre", el otro "nadie lo dijo".
   inicial?: { despidos: number; sac: number } | null;
@@ -44,7 +46,7 @@ export default function PrevisionesEditor({ anio, mes, masaSalarial, sugeridas, 
   // Lo que se consume de la reserva este mes. Cero salvo que se esté pagando el aguinaldo
   // o una indemnización, que es cuando la previsión deja de ser una reserva y se gasta.
   const [usadoDespidos, setUsadoDespidos] = useState(String(Math.round(guardadas?.usadoDespidos ?? 0)));
-  const [usadoSac, setUsadoSac] = useState(String(Math.round(guardadas?.usadoSac ?? 0)));
+  const [usadoSac, setUsadoSac] = useState(String(Math.round(guardadas?.usadoSac ?? usoSac)));
   const [verInicial, setVerInicial] = useState(false);
   const [iniDespidos, setIniDespidos] = useState(String(Math.round(inicial?.despidos ?? 0)));
   const [iniSac, setIniSac] = useState(String(Math.round(inicial?.sac ?? 0)));
@@ -218,6 +220,15 @@ export default function PrevisionesEditor({ anio, mes, masaSalarial, sugeridas, 
         {usar('Se usó de SAC', usadoSac, setUsadoSac, acumulado.sac)}
         {usar('Se usó de despidos', usadoDespidos, setUsadoDespidos, acumulado.despidos)}
       </div>
+      {aguinaldos > 0 && Number(usadoSac) !== usoSac && (
+        <p style={{ margin: '8px 0 0', fontSize: '11.5px', color: '#92400e' }}>
+          Este mes hay {$(aguinaldos)} de aguinaldos cargados: corresponde usar {$(usoSac)} (lo reservado antes más lo de este mes).
+          <button type="button" onClick={() => { setUsadoSac(String(usoSac)); setEstado('idle'); }}
+            style={{ marginLeft: '6px', background: 'none', border: 'none', color: '#2563eb', cursor: 'pointer', padding: 0, fontSize: '11.5px', fontWeight: 600 }}>
+            usar ese
+          </button>
+        </p>
+      )}
       {hayUso && (
         <p style={{ margin: '8px 0 0', fontSize: '11.5px', color: '#1e3a8a', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '6px', padding: '7px 10px', lineHeight: 1.55 }}>
           El pago se carga aparte, como gasto de sueldos. Lo que ponés acá hace que
