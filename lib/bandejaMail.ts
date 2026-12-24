@@ -10,7 +10,7 @@
 // Esa es toda la protección que hace falta y es la razón por la que la bandeja existe.
 
 import { appendRowObj, asegurarHoja, asegurarColumnas, readSheet } from './sheets';
-import { parsearAvisoPago } from './avisosPago';
+import { parsearAvisoPago, textoConCitasMarcadas } from './avisosPago';
 import { extraerAvisoConIA, clientesParaIA, type AdjuntoIA, type ClienteParaIA } from './extraerAvisoIA';
 import { hashMovimiento } from './importacionBanco';
 import { fechaArgentinaHoy } from './ocupacion';
@@ -242,7 +242,7 @@ const leido = parsearAvisoPago(`${asunto}\n${texto}`);
     const paraIA: ClienteParaIA[] = clientesParaIA(clientes);
 
     const ia = await extraerAvisoConIA({
-      texto, asunto, remitente: args.remitente, pdfs: args.pdfs, clientes: paraIA,
+      texto: textoConCitasMarcadas(texto), asunto, remitente: args.remitente, pdfs: args.pdfs, clientes: paraIA,
     });
 
     if (ia) {

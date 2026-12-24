@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getCurrentUser } from '@/lib/auth';
-import { parsearAvisoPago } from '@/lib/avisosPago';
+import { parsearAvisoPago, textoConCitasMarcadas } from '@/lib/avisosPago';
 import { crearItemDesdeAviso } from '@/lib/bandejaMail';
 import { extraerAvisoConIA, clientesParaIA, type AdjuntoIA } from '@/lib/extraerAvisoIA';
 import { nombreClienteVisible } from '@/lib/clientes';
@@ -86,7 +86,7 @@ export async function POST(req: NextRequest) {
       // modo que lo que la pantalla muestra es exactamente lo que se guarda.
       if (adjuntos.length > 0) {
         const ia = await extraerAvisoConIA({
-          texto, pdfs: adjuntos, clientes: clientesParaIA(clientes),
+          texto: textoConCitasMarcadas(texto), pdfs: adjuntos, clientes: clientesParaIA(clientes),
         });
         if (ia) {
           leido = {

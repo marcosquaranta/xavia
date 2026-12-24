@@ -166,14 +166,45 @@ function importesConContexto(texto: string): { valor: number; contexto: string; 
     if (!(valor >= MINIMO_IMPORTE_PELADO)) continue;
     const ctx = plano.slice(Math.max(0, m.index - 40), m.index);
     if (!CLAVES_IMPORTE.some(k => ctx.includes(sinAcentos(k)))) continue;
+    // "Adjunto pagos de las facturas 1013 y 1022": 1022 es una factura, no $1.022.
+    if (m[1].length === 4 && /\b(facturas?|fact|fc|boletas?|comprobantes?)\b[\s.:n°º#]*(?:\d{3,4}\s*(?:,|y|e|-|\/)\s*)*$/.test(ctx)) continue;
     agregar(m[1], m.index);
   }
 
   return out.sort((a, b) => a.idx - b.idx);
 }
 
+// ── Lo que escribió el cliente, separado de lo que viene citado ──────────────────────
+//
+// El cliente contesta NUESTRO recordatorio, y abajo de su respuesta queda citado el
+// recordatorio entero: la lista de facturas y un renglón que dice "Total $542.555". Leído
+// como un texto solo, ese total gana siempre —"total" es la palabra que más pesa— y se
+// registraba como transferido lo que nosotros reclamábamos. Pasó con Ruggieri (mandó el
+// comprobante de la 964 y se anotaron dos facturas) y con Refinería (un cobro de $426.530
+// que no existió).
+//
+// Se sacan los renglones citados (">") y también nuestro recordatorio cuando llega citado
+// sin esa marca, que es lo que hace Outlook. El encabezado de un reenvío se queda.
+const RECORDATORIO_NUESTRO = /Les\s+enviamos\s+el\s+detalle\s+de\s+(?:los|el)\s+comprobantes?\s+que[\s\S]*?(?:Administraci[oó]n\s*[—–-]+\s*Xavia|$)/gi;
+
+export function separarCitas(texto: string): { propio: string; citado: string } {
+  const propio: string[] = [];
+  const citado: string[] = [];
+  for (const l of String(texto || '').split(/\r?\n/)) (/^\s*>/.test(l) ? citado : propio).push(l);
+  const limpio = propio.join('\n').replace(RECORDATORIO_NUESTRO, (bloque) => { citado.push(bloque); return ' '; });
+  return { propio: limpio, citado: citado.join('\n') };
+}
+
+// El mismo texto, para la IA: lo citado va igual —ayuda a entender de qué se habla— pero
+// aparte y dicho, para que no tome de ahí el importe.
+export function textoConCitasMarcadas(texto: string): string {
+  const { propio, citado } = separarCitas(texto);
+  if (!citado.trim()) return propio;
+  return `${propio.trim()}\n\n[LO QUE SIGUE ES HISTORIAL CITADO, NO ES EL AVISO. Los importes y totales de acá son lo que Xavia reclamaba o pagos anteriores: NO los uses como importe de este pago.]\n${citado}`;
+}
+
 export function parsearAvisoPago(texto: string): AvisoPago {
-  const t = String(texto || '');
+  const t = separarCitas(texto).propio;
   const { comprobantes, propios } = numerosDeComprobanteDeTexto(t);
 
   // Los números de comprobante tienen forma de importe si se los mira de reojo. Se saca de

@@ -261,7 +261,10 @@ export function calcularSaldos(
     // factura figuraría debiendo algo que ya no debe.
     const signo = esNota ? -1 : 1;
     const aj = Number(c?.tipo) === 1 ? ajustes?.get(claveComprobante(c?.numeroDocumento)) : undefined;
-    const bruto = Number(c?.importetotal) || 0;
+    // Xubio devuelve las notas de crédito en NEGATIVO. Con el signo de arriba, menos por
+    // menos daba más: la nota SUMABA deuda en vez de restarla. El signo lo pone el tipo.
+    const crudo = Number(c?.importetotal) || 0;
+    const bruto = esNota ? Math.abs(crudo) : crudo;
     saldo.set(k, (saldo.get(k) || 0) + signo * importeAReclamar(bruto, aj));
     // Crédito que sobró: una NC por MÁS que su factura deja la factura en cero —
     // `importeAReclamar` nunca baja de ahí— y ese excedente seguiría siendo plata a favor
