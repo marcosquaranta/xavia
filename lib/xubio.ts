@@ -821,13 +821,14 @@ export async function idDeFacturaParaAsociar(clienteId: number, numeroFactura: s
   // transaccionid 101090117.
   //
   // Se busca acá primero y el endpoint documentado queda de respaldo: el que anda manda.
-  const hoy = new Date();
-  const desde = fmtDia(new Date(hoy.getTime() - 365 * 86_400_000));
-  const porLista = await getComprobantes(desde, fmtDia(hoy)).catch((e) => {
+  //
+  // Sale de la copia de la noche, que ya la tiene casi siempre: pedirle a Xubio el año
+  // entero en cada nota era buena parte de la demora que cortaba la emisión.
+  const { buscarComprobante } = await import('./xubioCache');
+  const enLista = await buscarComprobante(numeroFactura, claveComprobante, 365).catch((e) => {
     console.error('[xubio] no se pudo leer la lista de comprobantes para asociar:', e);
-    return [] as any[];
+    return undefined;
   });
-  const enLista = porLista.find((c: any) => claveComprobante(c?.numeroDocumento) === clave);
   const idEnLista = Number(enLista?.transaccionid) || 0;
   if (idEnLista > 0) return idEnLista;
 
@@ -857,6 +858,9 @@ export async function emitirNotaCredito(args: {
   // El transaccionid de la factura original. Si no viene, se busca por número.
   facturaId?: number;
   usuario?: string;
+  // Se llama apenas Xubio contesta que la nota salió, antes de releerla, pedir el CAE o
+  // mandar el mail: es donde quien emite la anota. Ver registroDeNota en notaCredito.ts.
+  alEmitir?: (nota: { numero: string; transaccionid: number; cae: string }) => Promise<void>;
 }): Promise<{ ok: boolean; numeroDocumento?: string; cae?: string; transaccionid?: number; error?: string; sinAsociar?: boolean; importeTotal?: number; duplicada?: boolean }> {
   // ── La traba contra la nota repetida ──────────────────────────────────────────────
   //
@@ -917,6 +921,12 @@ export async function emitirNotaCredito(args: {
     await cerrarNC(token, 'error', '', String(err));
     return { ok: false, error: String(err) };
   }
+  // Primero anotarla, y recién después todo lo demás. No puede tirar: la nota ya existe.
+  await args.alEmitir?.({
+    numero: String(res.data?.numeroDocumento || ''),
+    transaccionid: Number(res.data?.transaccionid) || 0,
+    cae: String(res.data?.cae || res.data?.CAE || ''),
+  }).catch((e) => console.error('[xubio] NC emitida pero falló el registro:', e));
   await cerrarNC(token, 'ok', String(res.data?.numeroDocumento || ''));
   // ── ¿Quedó vinculada de verdad? ─────────────────────────────────────
   //

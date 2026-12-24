@@ -25,7 +25,7 @@ import { emitirFacturaPorCorreccion } from '@/lib/facturaCorreccion';
 // Fue justo lo que pasó con las NC emitidas desde "editar" en historial de facturación
 // (Marcos, 3-dic-2026). Todas las otras rutas que emiten comprobantes ya tenían su tope
 // propio; esta era la única que no, y era la única que fallaba.
-export const maxDuration = 120;
+export const maxDuration = 300;
 export async function POST(req: NextRequest) {
   // El permiso ANTES de tocar la planilla. Antes esto empezaba asegurando columnas y
   // leyendo artículos, y recién después miraba quién llamaba: cualquiera sin sesión hacía

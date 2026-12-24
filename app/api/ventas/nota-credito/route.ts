@@ -3,7 +3,7 @@ import { getCurrentUser } from '@/lib/auth';
 import { emitirNCDeFactura, ORIGEN_NC } from '@/lib/notaCredito';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // Emite una nota de crédito en Xubio sobre una factura ya emitida, y corrige las cantidades
 // de la venta. Solo admin: es un comprobante fiscal, no una corrección interna.

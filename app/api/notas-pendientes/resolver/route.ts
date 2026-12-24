@@ -7,6 +7,7 @@ import { emitirNCPorCorreccion, HOJA_NOTAS, ORIGEN_NC } from '@/lib/notaCredito'
 import { solicitarCae, enviarComprobantePorMail, transaccionidPorNumero } from '@/lib/xubio';
 
 export const dynamic = 'force-dynamic';
+export const maxDuration = 300;
 
 // ── Aprobar o rechazar una nota de crédito ───────────────────────────────────────────
 //

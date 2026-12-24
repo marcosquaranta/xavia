@@ -5,7 +5,7 @@ import { lineasPorPrecio, renglonesDeFactura, type PrecioNuevo } from '@/lib/ncP
 import { IVA_FACTURA_A } from '@/lib/estadisticasVentas';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // ── Nota de crédito por el precio de algunos artículos ───────────────────────────────
 //

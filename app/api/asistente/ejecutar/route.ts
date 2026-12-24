@@ -4,7 +4,7 @@ import { accionPorNombre, huella, type Propuesta } from '@/lib/asistente/accione
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 120;
+export const maxDuration = 300;
 
 // ── Ejecutar lo que el asistente propuso ─────────────────────────────────────────────
 //

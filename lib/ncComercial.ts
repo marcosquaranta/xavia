@@ -16,7 +16,7 @@
 // cobra. Restarlas haría que el stock, el rendimiento de los lotes y las estadísticas de
 // venta digan que salió menos mercadería de la que salió.
 
-import { appendRowObj, asegurarHoja, asegurarColumnas, readSheet, updateRow } from './sheets';
+import { readSheet, updateRow } from './sheets';
 import { emitirNotaCredito, getClientesXubio, matchClienteXubio } from './xubio';
 import { precioFinal, IVA_FACTURA_A } from './estadisticasVentas';
 import { completarComprobante } from './completarComprobante';
@@ -24,7 +24,7 @@ import { PRODUCTO_XUBIO } from './articulos';
 import { claveComprobante } from './comprobantes';
 import { fechaArgentinaHoy } from './ocupacion';
 import { HOJA_AJUSTES, type AjusteFactura } from './ajusteFactura';
-import { HOJA_NOTAS, HEADERS_NOTAS, avisarNotaCredito, type ResultadoNC } from './notaCredito';
+import { registroDeNota, avisarNotaCredito, type ResultadoNC } from './notaCredito';
 import { lineasParaCredito, totalDe, type LineaFactura, type ResultadoCredito } from './ncPorImporte';
 import { lineasPorPrecio, type PrecioNuevo } from './ncPorPrecio';
 import { precioFacturado, preciosDeFactura } from './preciosDeFactura';
@@ -239,7 +239,18 @@ export async function emitirNCPorImporte(args: {
   if (!clienteId) return { ok: false, error: `No se encontró "${base.cliente.nombre_xubio}" en los clientes de Xubio.` };
 
   const hoy = fechaArgentinaHoy();
-  const r = await emitirNotaCredito({ clienteId, esA: !!base.esA, fecha: hoy, items, facturaOriginal: numeroFactura, usuario: args.usuario });
+  const registro = registroDeNota({
+    numero_factura: numeroFactura,
+    id_control: String(base.cliente.id_control),
+    cliente: String(base.cliente.nombre_display || base.cliente.nombre_xubio || ''),
+    fecha: hoy,
+    // Con IVA, que es lo que el cliente descuenta. Ver notaCredito.ts.
+    importe: Math.round(rep.importe),
+    importe_neto: Math.round(rep.importe / factorIva(numeroFactura)),
+    detalle: `${porPrecio ? 'precio corregido' : `${rep.porcentaje}% de la factura`} — ${motivo}`,
+    usuario: args.usuario,
+  });
+  const r = await emitirNotaCredito({ clienteId, esA: !!base.esA, fecha: hoy, items, facturaOriginal: numeroFactura, usuario: args.usuario, alEmitir: registro.alEmitir });
   if (!r.ok) return { ok: false, error: r.error || 'Xubio rechazó la nota de crédito.' };
 
   // ── La nota de crédito tampoco está terminada hasta que llegó al cliente ──────────
@@ -255,30 +266,10 @@ export async function emitirNCPorImporte(args: {
     cliente: base.cliente, etiqueta: 'nota de crédito',
   });
 
-  await asegurarHoja(HOJA_NOTAS, HEADERS_NOTAS);
-  // La hoja ya existía cuando se agregó esta columna, y `asegurarHoja` no toca una hoja que
-  // ya está: sin esto `appendRowObj` descarta el dato en silencio —mapea contra el header
-  // que hay— y la red de seguridad volvería a mandarle la nota al cliente mañana.
-  // `importe` pasó a guardarse CON IVA (ver abajo) y `importe_neto` es lo que la app
-  // calculó. Las dos columnas se aseguran por lo mismo: la hoja ya existía.
-  await asegurarColumnas(HOJA_NOTAS, ['mail_enviado', 'importe_neto']).catch(() => null);
-  await appendRowObj(HOJA_NOTAS, {
-    numero_nc: r.numeroDocumento || '',
-    numero_factura: numeroFactura,
-    id_control: String(base.cliente.id_control),
-    cliente: String(base.cliente.nombre_display || base.cliente.nombre_xubio || ''),
-    fecha: hoy,
-    // Con IVA, que es lo que el cliente descuenta. Ver notaCredito.ts.
+  completado.problemas.push(...await registro.completar(r.numeroDocumento || '', {
     importe: r.importeTotal || Math.round(rep.importe),
-    importe_neto: Math.round(rep.importe / factorIva(numeroFactura)),
-    cae: completado.cae || '',
-    mail_enviado: completado.mailEnviado,
-    transaccionid: r.transaccionid || '',
-    detalle: `${porPrecio ? 'precio corregido' : `${rep.porcentaje}% de la factura`} — ${motivo}`,
-    usuario: args.usuario,
-    fecha_carga: new Date().toISOString(),
-    estado: 'emitida',
-  });
+    cae: completado.cae || '', mail_enviado: completado.mailEnviado, transaccionid: r.transaccionid || '',
+  }));
 
   // Igual que las otras dos NC: si había un ajuste a mano sobre esta factura se revierte.
   // Con la NC emitida la deuda ya bajó en Xubio, y dejar el ajuste la bajaría dos veces.

@@ -73,6 +73,11 @@ const CAMPOS = [
 
 // Editor inline de una venta puntual ya facturada — corrige el registro interno de Xavia
 // (no anula la factura real ya emitida en Xubio) sin salir de esta página.
+// El servidor no llegó a contestar. Decir "no se pudo emitir" era falso: la NC 86 (24-dic-2026)
+// había salido, y ese cartel invita a emitirla de nuevo.
+const CORTE_NC = 'Se cortó la conexión antes de saber si la nota salió. Lo más probable es que SÍ. '
+  + 'No la emitas de nuevo: esperá un minuto, actualizá esta pantalla y fijate si bajaron las cantidades o si está en Xubio.';
+
 function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra = [], modoInicial = 'app', onGuardado, onFilaEliminada, onCerrar }: {
   idExportacion: string; idControl: string; fecha: string;
   // Los articulos dados de alta desde la app. Llegan del servidor porque no estan en el
@@ -216,10 +221,10 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
         body: JSON.stringify({ numero, precios, motivo: preMotivo.trim(), id_control: idControl }),
       });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error || 'No se pudo emitir');
+      if (!r.ok) throw new Error(j.error || CORTE_NC);
       setResultadoNC({ numeroNC: j.numeroNC, cae: j.cae, importe: j.importe, sinAsociar: j.sinAsociar, mailEnviado: j.mailEnviado, problemas: j.problemas, omitido: j.omitido });
       setPrePrevia(null); setPreNuevos({});
-    } catch (e: any) { setPreErr(e?.message || 'No se pudo emitir'); }
+    } catch (e: any) { setPreErr(e?.message || CORTE_NC); }
     setEmitiendo(false);
   }
 
@@ -269,10 +274,10 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
         body: JSON.stringify({ numero, importe_final: n, motivo: impMotivo.trim(), id_control: idControl }),
       });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error || 'No se pudo emitir');
+      if (!r.ok) throw new Error(j.error || CORTE_NC);
       setResultadoNC({ numeroNC: j.numeroNC, cae: j.cae, importe: j.importe, sinAsociar: j.sinAsociar, mailEnviado: j.mailEnviado, problemas: j.problemas, omitido: j.omitido });
       setImpPrevia(null);
-    } catch (e: any) { setImpErr(e?.message || 'No se pudo emitir'); }
+    } catch (e: any) { setImpErr(e?.message || CORTE_NC); }
     setEmitiendo(false);
   }
   // ── Qué va a pasar en Xubio si guardo esto ──────────────────────────────────────
@@ -410,7 +415,7 @@ function EditorFacturadoDetalle({ idExportacion, idControl, fecha, camposExtra =
         body: JSON.stringify({ numeroFactura, lineas }),
       });
       const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error || 'No se pudo emitir');
+      if (!r.ok) throw new Error(j.error || CORTE_NC);
       setResultadoNC({ numeroNC: j.numeroNC, cae: j.cae, importe: j.importe, sinAsociar: j.sinAsociar, mailEnviado: j.mailEnviado, problemas: j.problemas, omitido: j.omitido });
       setAAcreditar({});
       onGuardado();

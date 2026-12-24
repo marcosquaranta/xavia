@@ -4,7 +4,7 @@ import { lineasDeFactura, emitirNCPorImporte } from '@/lib/ncComercial';
 import { lineasParaCredito } from '@/lib/ncPorImporte';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 // ── Nota de crédito por un importe acordado ──────────────────────────────────────────
 //

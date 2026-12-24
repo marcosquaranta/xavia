@@ -115,6 +115,51 @@ export interface ResultadoNC {
   omitido?: string;
 }
 
+// ── Anotar la nota apenas existe ─────────────────────────────────────────────────────
+//
+// El 24-dic-2026 la NC 86 de NAF salió en Xubio, la pantalla dijo "No se pudo emitir" y la
+// app no la anotó ni bajó los kilos: se anotaba al FINAL, después del CAE y del mail, y el
+// pedido se cortó por tiempo antes de llegar. Ahora se anota en cuanto Xubio contesta, y lo
+// que se sabe después (CAE, mail, total) completa esa misma fila.
+//
+// Devuelve el `alEmitir` que recibe emitirNotaCredito y el `completar` del final. Si el
+// primer intento de anotar falló, `completar` lo intenta de nuevo y si no puede lo dice.
+export function registroDeNota(fila: Record<string, any>, alAnotar?: () => Promise<void>) {
+  let anotada = false;
+  let aplicado = false;
+  const aplicar = async () => { if (!aplicado && alAnotar) await alAnotar(); aplicado = true; };
+  const anotar = async (datos: Record<string, any>) => {
+    await asegurarHoja(HOJA_NOTAS, HEADERS_NOTAS);
+    // La hoja ya existía cuando se agregaron estas columnas, y sin ellas `appendRowObj`
+    // descarta el dato en silencio.
+    await asegurarColumnas(HOJA_NOTAS, ['mail_enviado', 'importe_neto', 'origen']).catch(() => null);
+    await appendRowObj(HOJA_NOTAS, { ...fila, ...datos, fecha_carga: new Date().toISOString(), estado: 'emitida' });
+    anotada = true;
+  };
+  return {
+    alEmitir: async (n: { numero: string; transaccionid: number; cae: string }) => {
+      // Las cantidades y la fila van por separado: que falle una no puede llevarse la otra.
+      const [a, b] = await Promise.allSettled([
+        anotar({ numero_nc: n.numero, transaccionid: n.transaccionid || '', cae: n.cae }), aplicar(),
+      ]);
+      for (const x of [a, b]) if (x.status === 'rejected') console.error('[notaCredito] al anotar', n.numero, x.reason);
+    },
+    completar: async (numero: string, datos: Record<string, any>): Promise<string[]> => {
+      const problemas: string[] = [];
+      try {
+        if (!anotada) await anotar({ numero_nc: numero, ...datos });
+        else if (numero) await updateRow(HOJA_NOTAS, 'numero_nc', numero, datos);
+      } catch (e: any) {
+        problemas.push(`${numero}: salió en Xubio pero no se pudo anotar en la app — ${e?.message || e}`);
+      }
+      try { await aplicar(); } catch (e: any) {
+        problemas.push(`${numero}: salió en Xubio pero no se pudieron bajar las cantidades de la venta — ${e?.message || e}`);
+      }
+      return problemas;
+    },
+  };
+}
+
 export async function emitirNCDeFactura(args: {
   numeroFactura: string;
   lineas: LineaNC[];
@@ -199,7 +244,31 @@ export async function emitirNCDeFactura(args: {
   if (!clienteId) return { ok: false, error: `No se encontró "${cli.nombre_xubio}" en los clientes de Xubio.` };
 
   const hoy = fechaArgentinaHoy();
-  const r = await emitirNotaCredito({ clienteId, esA, fecha: hoy, items, facturaOriginal: numeroFactura, usuario: args.usuario });
+  // ── Recién con la NC emitida se toca lo nuestro ────────────────────────────────────
+  //
+  // En este orden a propósito: si Xubio falla, no queda una venta corregida contra una NC
+  // que no existe. Se arma antes y se aplica en el instante en que la nota sale.
+  const updates: { keyValue: string; updates: Record<string, any> }[] = [];
+  for (const [idVenta, v] of porVenta) {
+    const cambios: Record<string, any> = {};
+    for (const l of lineas.filter((x) => String(x.id_venta) === idVenta)) {
+      cambios[l.key] = Math.max(0, num((v as any)[l.key]) - num(l.cantidad));
+    }
+    updates.push({ keyValue: idVenta, updates: cambios });
+  }
+  const conIva = Math.round(importe * (esA ? IVA_FACTURA_A : 1));
+  const registro = registroDeNota({
+    numero_factura: numeroFactura,
+    id_control: String(cli.id_control),
+    cliente: String(cli.nombre_display || cli.nombre_xubio || ''),
+    fecha: hoy,
+    importe: conIva,
+    importe_neto: Math.round(importe),
+    detalle: items.map((i) => `${i.cantidad} ${i.codigo}`).join(' · '),
+    usuario: args.usuario,
+    origen: args.origen || '',
+  }, async () => { await batchUpdateRows('Ventas', 'id_venta', updates); });
+  const r = await emitirNotaCredito({ clienteId, esA, fecha: hoy, items, facturaOriginal: numeroFactura, usuario: args.usuario, alEmitir: registro.alEmitir });
   if (!r.ok) return { ok: false, error: r.error || 'Xubio rechazó la nota de crédito.' };
 
   // ── La nota de crédito tampoco está terminada hasta que llegó al cliente ──────────
@@ -215,57 +284,12 @@ export async function emitirNCDeFactura(args: {
     cliente: cli, etiqueta: 'nota de crédito',
   });
 
-  // ── Recién con la NC emitida se toca lo nuestro ────────────────────────────────────
-  //
-  // En este orden a propósito, el mismo que usa el registro de cobros: si Xubio falla, no
-  // queda una venta corregida contra una NC que no existe. Si falla lo de abajo, la NC está
-  // emitida y se ve en Xubio, que es muchísimo menos malo que al revés.
-  const updates: { keyValue: string; updates: Record<string, any> }[] = [];
-  for (const [idVenta, v] of porVenta) {
-    const cambios: Record<string, any> = {};
-    for (const l of lineas.filter((x) => String(x.id_venta) === idVenta)) {
-      cambios[l.key] = Math.max(0, num((v as any)[l.key]) - num(l.cantidad));
-    }
-    updates.push({ keyValue: idVenta, updates: cambios });
-  }
-  if (updates.length) await batchUpdateRows('Ventas', 'id_venta', updates);
-
-  await asegurarHoja(HOJA_NOTAS, HEADERS_NOTAS);
-  // La hoja ya existía cuando se agregó esta columna, y `asegurarHoja` no toca una hoja que
-  // ya está: sin esto `appendRowObj` descarta el dato en silencio —mapea contra el header
-  // que hay— y la red de seguridad volvería a mandarle la nota al cliente mañana.
-  // `importe` pasó a guardarse CON IVA (ver abajo) y `importe_neto` es lo que la app
-  // calculó. Las dos columnas se aseguran por lo mismo: la hoja ya existía.
-  await asegurarColumnas(HOJA_NOTAS, ['mail_enviado', 'importe_neto']).catch(() => null);
-  // ── Cuánto acredita, con IVA ──────────────────────────────────────────────────────
-  //
-  // `importe` es la suma de cantidad × precio, y el precio de un cliente A es NETO: el IVA
-  // lo agrega Xubio al emitir. Guardar ese número y después restarlo de una factura —que
-  // viene de Xubio, con IVA— dejaba toda factura corregida con un saldo falso del 10,5% de
-  // la nota. Lo vimos entero en La Reina el 7-dic-2026: la nota figuraba $77.350, en Xubio
-  // era $85.471,75, y la orden de pago del cliente descontaba los $85.471.
-  //
-  // Se guarda lo que Xubio dice que vale la nota. Si no lo devolvió se le suma el IVA acá
-  // (pasó con la NC 87, 24-dic-2026: quedó anotada por el neto), y el total igual se corrige al día siguiente cuando la nota
-  // entra a la foto de Xubio (ver totalesDeNotasEnXubio en correccionesFactura.ts).
-  const acreditado = r.importeTotal || Math.round(importe * (esA ? IVA_FACTURA_A : 1));
-  await appendRowObj(HOJA_NOTAS, {
-    numero_nc: r.numeroDocumento || '',
-    numero_factura: numeroFactura,
-    id_control: String(cli.id_control),
-    cliente: String(cli.nombre_display || cli.nombre_xubio || ''),
-    fecha: hoy,
-    importe: acreditado,
-    importe_neto: Math.round(importe),
-    cae: completado.cae || '',
-    mail_enviado: completado.mailEnviado,
-    transaccionid: r.transaccionid || '',
-    detalle: items.map((i) => `${i.cantidad} ${i.codigo}`).join(' · '),
-    usuario: args.usuario,
-    fecha_carga: new Date().toISOString(),
-    estado: 'emitida',
-    origen: args.origen || '',
-  });
+  // Se guarda lo que Xubio dice que vale la nota, CON IVA: es lo que el cliente descuenta. Si
+  // no lo devolvió queda la cuenta nuestra, que también es con IVA.
+  const acreditado = r.importeTotal || conIva;
+  completado.problemas.push(...await registro.completar(r.numeroDocumento || '', {
+    importe: acreditado, cae: completado.cae || '', mail_enviado: completado.mailEnviado, transaccionid: r.transaccionid || '',
+  }));
 
   // Y se anula el ajuste de esa factura, si lo había. Las dos correcciones son excluyentes:
   // con la NC emitida, la deuda ya bajó en Xubio, y dejar el ajuste la bajaría de nuevo.
@@ -384,7 +408,19 @@ export async function emitirNCPorCorreccion(args: {
   if (!clienteId) return { ok: false, error: `No se encontró "${cli.nombre_xubio}" en los clientes de Xubio.` };
 
   const hoy = fechaArgentinaHoy();
-  const r = await emitirNotaCredito({ clienteId, esA, fecha: hoy, items, facturaOriginal: numeroFactura, usuario: args.usuario });
+  const conIva = Math.round(importe * (esA ? IVA_FACTURA_A : 1));
+  const registro = registroDeNota({
+    numero_factura: numeroFactura,
+    id_control: String(cli.id_control),
+    cliente: String(cli.nombre_display || cli.nombre_xubio || ''),
+    fecha: hoy,
+    importe: conIva,
+    importe_neto: Math.round(importe),
+    detalle: items.map((i) => `${i.cantidad} ${i.codigo}`).join(' · '),
+    usuario: args.usuario,
+    origen: args.origen || '',
+  });
+  const r = await emitirNotaCredito({ clienteId, esA, fecha: hoy, items, facturaOriginal: numeroFactura, usuario: args.usuario, alEmitir: registro.alEmitir });
   if (!r.ok) return { ok: false, error: r.error || 'Xubio rechazó la nota de crédito.' };
 
   // ── La nota de crédito tampoco está terminada hasta que llegó al cliente ──────────
@@ -401,42 +437,12 @@ export async function emitirNCPorCorreccion(args: {
   });
 
   // Las filas de Ventas NO se tocan: ya están corregidas, ese fue el disparador.
-  await asegurarHoja(HOJA_NOTAS, HEADERS_NOTAS);
-  // La hoja ya existía cuando se agregó esta columna, y `asegurarHoja` no toca una hoja que
-  // ya está: sin esto `appendRowObj` descarta el dato en silencio —mapea contra el header
-  // que hay— y la red de seguridad volvería a mandarle la nota al cliente mañana.
-  // `importe` pasó a guardarse CON IVA (ver abajo) y `importe_neto` es lo que la app
-  // calculó. Las dos columnas se aseguran por lo mismo: la hoja ya existía.
-  await asegurarColumnas(HOJA_NOTAS, ['mail_enviado', 'importe_neto']).catch(() => null);
-  // ── Cuánto acredita, con IVA ──────────────────────────────────────────────────────
-  //
-  // `importe` es la suma de cantidad × precio, y el precio de un cliente A es NETO: el IVA
-  // lo agrega Xubio al emitir. Guardar ese número y después restarlo de una factura —que
-  // viene de Xubio, con IVA— dejaba toda factura corregida con un saldo falso del 10,5% de
-  // la nota. Lo vimos entero en La Reina el 7-dic-2026: la nota figuraba $77.350, en Xubio
-  // era $85.471,75, y la orden de pago del cliente descontaba los $85.471.
-  //
-  // Se guarda lo que Xubio dice que vale la nota. Si no lo devolvió se le suma el IVA acá
-  // (pasó con la NC 87, 24-dic-2026: quedó anotada por el neto), y el total igual se corrige al día siguiente cuando la nota
-  // entra a la foto de Xubio (ver totalesDeNotasEnXubio en correccionesFactura.ts).
-  const acreditado = r.importeTotal || Math.round(importe * (esA ? IVA_FACTURA_A : 1));
-  await appendRowObj(HOJA_NOTAS, {
-    numero_nc: r.numeroDocumento || '',
-    numero_factura: numeroFactura,
-    id_control: String(cli.id_control),
-    cliente: String(cli.nombre_display || cli.nombre_xubio || ''),
-    fecha: hoy,
-    importe: acreditado,
-    importe_neto: Math.round(importe),
-    cae: completado.cae || '',
-    mail_enviado: completado.mailEnviado,
-    transaccionid: r.transaccionid || '',
-    detalle: items.map((i) => `${i.cantidad} ${i.codigo}`).join(' · '),
-    usuario: args.usuario,
-    fecha_carga: new Date().toISOString(),
-    estado: 'emitida',
-    origen: args.origen || '',
-  });
+  // Se guarda lo que Xubio dice que vale la nota, CON IVA: es lo que el cliente descuenta. Si
+  // no lo devolvió queda la cuenta nuestra, que también es con IVA.
+  const acreditado = r.importeTotal || conIva;
+  completado.problemas.push(...await registro.completar(r.numeroDocumento || '', {
+    importe: acreditado, cae: completado.cae || '', mail_enviado: completado.mailEnviado, transaccionid: r.transaccionid || '',
+  }));
 
   // El ajuste de esa factura se anula: con la NC emitida la deuda ya bajó en Xubio, y
   // dejarlo la bajaría de nuevo. Es la misma regla que en la NC manual.
