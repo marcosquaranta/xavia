@@ -1,5 +1,6 @@
 import { appendRowObj, asegurarHoja, asegurarColumnas, readSheet, updateRow, batchUpdateRows } from './sheets';
 import { emitirNotaCredito, getClientesXubio, matchClienteXubio } from './xubio';
+import { IVA_FACTURA_A } from './estadisticasVentas';
 import { precioFacturado, preciosDeFactura } from './preciosDeFactura';
 import { completarComprobante } from './completarComprobante';
 import { PRODUCTO_XUBIO } from './articulos';
@@ -244,10 +245,10 @@ export async function emitirNCDeFactura(args: {
   // la nota. Lo vimos entero en La Reina el 7-dic-2026: la nota figuraba $77.350, en Xubio
   // era $85.471,75, y la orden de pago del cliente descontaba los $85.471.
   //
-  // Se guarda lo que Xubio dice que vale la nota. Si Xubio no lo devolvió queda el neto,
-  // que es lo que había antes, y el total igual se corrige al día siguiente cuando la nota
+  // Se guarda lo que Xubio dice que vale la nota. Si no lo devolvió se le suma el IVA acá
+  // (pasó con la NC 87, 24-dic-2026: quedó anotada por el neto), y el total igual se corrige al día siguiente cuando la nota
   // entra a la foto de Xubio (ver totalesDeNotasEnXubio en correccionesFactura.ts).
-  const acreditado = r.importeTotal || Math.round(importe);
+  const acreditado = r.importeTotal || Math.round(importe * (esA ? IVA_FACTURA_A : 1));
   await appendRowObj(HOJA_NOTAS, {
     numero_nc: r.numeroDocumento || '',
     numero_factura: numeroFactura,
@@ -415,10 +416,10 @@ export async function emitirNCPorCorreccion(args: {
   // la nota. Lo vimos entero en La Reina el 7-dic-2026: la nota figuraba $77.350, en Xubio
   // era $85.471,75, y la orden de pago del cliente descontaba los $85.471.
   //
-  // Se guarda lo que Xubio dice que vale la nota. Si Xubio no lo devolvió queda el neto,
-  // que es lo que había antes, y el total igual se corrige al día siguiente cuando la nota
+  // Se guarda lo que Xubio dice que vale la nota. Si no lo devolvió se le suma el IVA acá
+  // (pasó con la NC 87, 24-dic-2026: quedó anotada por el neto), y el total igual se corrige al día siguiente cuando la nota
   // entra a la foto de Xubio (ver totalesDeNotasEnXubio en correccionesFactura.ts).
-  const acreditado = r.importeTotal || Math.round(importe);
+  const acreditado = r.importeTotal || Math.round(importe * (esA ? IVA_FACTURA_A : 1));
   await appendRowObj(HOJA_NOTAS, {
     numero_nc: r.numeroDocumento || '',
     numero_factura: numeroFactura,
