@@ -175,7 +175,7 @@ function normalizarMesHistorico(raw: any): string | null {
   return null;
 }
 
-function getPrecio(precios: PrecioVenta[], id_control: string, sucursal: string, key: string, clienteSucursales?: string): number {
+export function getPrecio(precios: PrecioVenta[], id_control: string, sucursal: string, key: string, clienteSucursales?: string): number {
   let row = precios.find((p) => String(p.id_control) === String(id_control) && p.sucursal_obs === sucursal);
   if (!row && clienteSucursales) {
     for (const s of clienteSucursales.split('|').map((x) => x.trim()).filter(Boolean)) {

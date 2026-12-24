@@ -27,14 +27,21 @@ import { claveComprobante } from './comprobantes';
 const num = (v: any) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
 
 // Nombre del producto en Xubio → clave nuestra.
+// Se compara sin acentos ni signos: nosotros mandamos "RUCULA_HIDROPONICA" y el renglón
+// vuelve como "Rucula Hidropónica". Comparados tal cual, la rúcula y la lechuga por paquete
+// no se ataban nunca y la nota salía con el precio de lista de hoy.
+const nombreProducto = (s: any) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .toUpperCase().replace(/[^A-Z0-9]+/g, ' ').trim();
 const KEY_DE_XUBIO: Record<string, string> = Object.fromEntries(
-  Object.entries(PRODUCTO_XUBIO).filter(([, x]) => x).map(([key, x]) => [String(x).trim().toUpperCase(), key]),
+  Object.entries(PRODUCTO_XUBIO).filter(([, x]) => x).map(([key, x]) => [nombreProducto(x), key]),
 );
 
 export interface PrecioFacturado {
   key: string;
   sucursal: string;
-  precio: number;      // tal cual viajó en el renglón: con IVA incluido para las A
+  // Tal cual viajó en el renglón. En una A es SIN IVA (verificado en A-00002-00001015: 10 kg
+  // a 12.100 y total del renglón 133.705); en una B es el precio final.
+  precio: number;
   cantidad: number;
 }
 
@@ -53,7 +60,7 @@ export function preciosDeBean(bean: any): PrecioFacturado[] {
   if (!Array.isArray(items)) return [];
   const out: PrecioFacturado[] = [];
   for (const it of items) {
-    const nombre = String(it?.producto?.nombre || it?.producto?.codigo || '').trim().toUpperCase();
+    const nombre = nombreProducto(it?.producto?.nombre || it?.producto?.codigo);
     const key = KEY_DE_XUBIO[nombre];
     if (!key) continue;
     // `precio` es el unitario del renglón. Se factura poniendo el mismo número en `precio` y
@@ -95,6 +102,11 @@ export function indexar(lineas: PrecioFacturado[]): PreciosReales {
     if (precios.size === 1) porKey.set(key, [...precios][0]);
   }
   return { porClave, porKey, ok: true };
+}
+
+// El precio de un renglón tal como hay que mandárselo a Xubio, o 0 si no está en la factura.
+export function precioFacturado(p: PreciosReales, key: string, sucursal: any): number {
+  return p.porClave.get(`${key}||${String(sucursal || '').trim()}`) ?? p.porKey.get(key) ?? 0;
 }
 
 // Los precios de una factura, buscándola por número. `dias` acota para atrás: Xubio se

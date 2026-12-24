@@ -18,7 +18,8 @@
 
 import { appendRowObj, asegurarHoja, readSheet, updateRow } from './sheets';
 import { emitirFactura, getClientesXubio, matchClienteXubio, PRODUCTO_CODIGO } from './xubio';
-import { precioFinal } from './estadisticasVentas';
+import { getPrecio } from './estadisticasVentas';
+import { precioFacturado, preciosDeFactura } from './preciosDeFactura';
 import { claveComprobante } from './comprobantes';
 import { HOJA_AJUSTES, type AjusteFactura } from './ajusteFactura';
 import { fechaArgentinaHoy } from './ocupacion';
@@ -75,11 +76,12 @@ export async function emitirFacturaPorCorreccion(args: {
   const altas = (args.altas || []).filter((l) => num(l.cantidad) > 0);
   if (!altas.length) return { ok: false, error: 'No hay nada para facturar.' };
 
-  const [ventas, precios, clientes, extra] = await Promise.all([
+  const [ventas, precios, clientes, extra, facturados] = await Promise.all([
     readSheet<VentaDia>('Ventas'),
     readSheet<PrecioVenta>('Precios').catch(() => [] as PrecioVenta[]),
     readSheet<ClienteVenta>('Clientes').catch(() => [] as ClienteVenta[]),
     leerArticulosExtra().catch(() => []),
+    preciosDeFactura(numeroOriginal, 365),
   ]);
 
   // El producto de Xubio de cada clave, incluidos los dados de alta desde Admin: sin esto,
@@ -112,7 +114,10 @@ export async function emitirFacturaPorCorreccion(args: {
     const v = porVenta.get(String(l.id_venta))!;
     const codigo = codigoDe[l.key];
     if (!codigo) return { ok: false, error: `El artículo ${l.key} no tiene producto equivalente en Xubio.` };
-    const precio = precioFinal(precios, String(v.id_control), v.sucursal, l.key, cli);
+    // El precio de la factura que se corrige; si el artículo no estaba en ella, el de lista.
+    // Siempre SIN IVA en las A, igual que la factura normal: el IVA lo suma Xubio.
+    const precio = precioFacturado(facturados, l.key, v.sucursal)
+      || getPrecio(precios, String(v.id_control), v.sucursal, l.key, cli.sucursales);
     if (!(precio > 0)) return { ok: false, error: `No hay precio cargado de ${l.key} para ${cli.nombre_display || cli.nombre_xubio}.` };
     const cant = num(l.cantidad);
     // La descripción dice de qué factura viene: en la grilla de Xubio, una factura suelta

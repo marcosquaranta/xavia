@@ -1,12 +1,12 @@
 import { appendRowObj, asegurarHoja, asegurarColumnas, readSheet, updateRow, batchUpdateRows } from './sheets';
 import { emitirNotaCredito, getClientesXubio, matchClienteXubio } from './xubio';
-import { precioFinal } from './estadisticasVentas';
+import { precioFacturado, preciosDeFactura } from './preciosDeFactura';
 import { completarComprobante } from './completarComprobante';
 import { PRODUCTO_XUBIO } from './articulos';
 import { claveComprobante } from './comprobantes';
 import { HOJA_AJUSTES, type AjusteFactura } from './ajusteFactura';
 import { fechaArgentinaHoy } from './ocupacion';
-import type { VentaDia, PrecioVenta, ClienteVenta } from './types';
+import type { VentaDia, ClienteVenta } from './types';
 
 // ── Notas de crédito emitidas desde la app ────────────────────────────────────────────
 //
@@ -128,7 +128,7 @@ export async function emitirNCDeFactura(args: {
 
   const [ventas, precios, clientes] = await Promise.all([
     readSheet<VentaDia>('Ventas'),
-    readSheet<PrecioVenta>('Precios').catch(() => [] as PrecioVenta[]),
+    preciosDeFactura(numeroFactura, 365),
     readSheet<ClienteVenta>('Clientes').catch(() => [] as ClienteVenta[]),
   ]);
 
@@ -173,16 +173,19 @@ export async function emitirNCDeFactura(args: {
   // cliente sería arriesgar que la NC salga con otra letra que la factura que corrige.
   const esA = /^A/i.test(numeroFactura.trim());
 
-  // Las líneas de la NC, valorizadas con el MISMO precio que la factura: el de ese cliente y
-  // esa sucursal. Si se usara otro, la NC no cancelaría lo que se facturó.
+  // Las líneas de la NC, valorizadas con el MISMO precio que la factura, leído de la factura.
+  //
+  // Hasta el 24-dic-2026 salía de la lista de precios de hoy y con el IVA ya sumado, y Xubio
+  // se lo volvía a sumar: la NC 77 de Select Food acreditó a $8.398 lo facturado a $6.900. Sin
+  // el precio de la factura no se emite: un comprobante fiscal mal valorizado no se deshace.
   const items: { codigo: string; cantidad: number; precio: number; descripcion?: string }[] = [];
   let importe = 0;
   for (const l of lineas) {
     const v = porVenta.get(String(l.id_venta))!;
     const codigo = (PRODUCTO_XUBIO as any)[l.key];
     if (!codigo) return { ok: false, error: `El artículo ${l.key} no tiene producto equivalente en Xubio.` };
-    const precio = precioFinal(precios, String(v.id_control), v.sucursal, l.key, cli);
-    if (!(precio > 0)) return { ok: false, error: `No hay precio cargado de ${l.key} para ${cli.nombre_display || cli.nombre_xubio}.` };
+    const precio = precioFacturado(precios, l.key, v.sucursal);
+    if (!(precio > 0)) return { ok: false, error: `No se pudo leer a qué precio se facturó ${l.key} en ${numeroFactura}, así que no se emite nada. ${precios.error || ''}`.trim() };
     const cant = num(l.cantidad);
     const ya = items.find((x) => x.codigo === codigo && x.precio === precio);
     if (ya) ya.cantidad += cant;
@@ -321,7 +324,7 @@ export async function emitirNCPorCorreccion(args: {
 
   const [ventas, precios, clientes] = await Promise.all([
     readSheet<VentaDia>('Ventas'),
-    readSheet<PrecioVenta>('Precios').catch(() => [] as PrecioVenta[]),
+    preciosDeFactura(numeroFactura, 365),
     readSheet<ClienteVenta>('Clientes').catch(() => [] as ClienteVenta[]),
   ]);
 
@@ -366,8 +369,8 @@ export async function emitirNCPorCorreccion(args: {
     const v = porVenta.get(String(l.id_venta))!;
     const codigo = (PRODUCTO_XUBIO as any)[l.key];
     if (!codigo) return { ok: false, error: `El artículo ${l.key} no tiene producto equivalente en Xubio.` };
-    const precio = precioFinal(precios, String(v.id_control), v.sucursal, l.key, cli);
-    if (!(precio > 0)) return { ok: false, error: `No hay precio cargado de ${l.key} para ${cli.nombre_display || cli.nombre_xubio}.` };
+    const precio = precioFacturado(precios, l.key, v.sucursal);
+    if (!(precio > 0)) return { ok: false, error: `No se pudo leer a qué precio se facturó ${l.key} en ${numeroFactura}, así que no se emite nada. ${precios.error || ''}`.trim() };
     const cant = num(l.cantidad);
     const ya = items.find((x) => x.codigo === codigo && x.precio === precio);
     if (ya) ya.cantidad += cant;

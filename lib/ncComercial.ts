@@ -27,11 +27,15 @@ import { HOJA_AJUSTES, type AjusteFactura } from './ajusteFactura';
 import { HOJA_NOTAS, HEADERS_NOTAS, avisarNotaCredito, type ResultadoNC } from './notaCredito';
 import { lineasParaCredito, totalDe, type LineaFactura, type ResultadoCredito } from './ncPorImporte';
 import { lineasPorPrecio, type PrecioNuevo } from './ncPorPrecio';
-import { preciosDeFactura } from './preciosDeFactura';
+import { precioFacturado, preciosDeFactura } from './preciosDeFactura';
 import { clavesDeVenta } from './clavesVenta';
 import type { VentaDia, PrecioVenta, ClienteVenta } from './types';
 
 const num = (v: any) => { const n = Number(v); return isNaN(n) ? 0 : n; };
+
+// Xubio le suma el IVA a los renglones de una A. Las cuentas de este archivo son con IVA —es
+// como se acuerda un descuento— y recién al armar el comprobante se le saca.
+const factorIva = (numero: string) => (/^A/i.test(String(numero).trim()) ? IVA_FACTURA_A : 1);
 
 // Las líneas reales de una factura: cada artículo con cantidad > 0 de cada venta, al
 // precio del cliente. Es la base del prorrateo, y sale del MISMO `precioFinal` que usa la
@@ -148,8 +152,9 @@ export async function lineasDeFactura(numeroFactura: string, idControl?: string)
   let sinAtar = 0;
   if (reales.ok) {
     for (const l of lineas) {
-      const p = reales.porClave.get(`${l.key}||${l.sucursal || ''}`) ?? reales.porKey.get(l.key);
-      if (p && p > 0) l.precio = p;
+      // Acá todo va CON IVA, como el catálogo de arriba; el renglón de una A viene sin.
+      const p = precioFacturado(reales, l.key, l.sucursal);
+      if (p > 0) l.precio = p * factorIva(numero);
       else sinAtar++;
     }
   }
@@ -223,9 +228,10 @@ export async function emitirNCPorImporte(args: {
     if (!codigo) return { ok: false, error: `El artículo ${l.key} no tiene producto equivalente en Xubio.` };
     // Se juntan las líneas del mismo artículo al mismo precio: una NC con el mismo producto
     // repetido cinco veces por sucursal es ilegible al lado de su factura.
-    const ya = items.find((x) => x.codigo === codigo && x.precio === l.precio);
+    const precio = Math.round((l.precio / factorIva(numeroFactura)) * 100) / 100;
+    const ya = items.find((x) => x.codigo === codigo && x.precio === precio);
     if (ya) ya.cantidad += l.cantidad;
-    else items.push({ codigo, cantidad: l.cantidad, precio: l.precio, descripcion: l.sucursal || '' });
+    else items.push({ codigo, cantidad: l.cantidad, precio, descripcion: l.sucursal || '' });
   }
 
   const clientesXubio = await getClientesXubio().catch(() => []);
@@ -264,7 +270,7 @@ export async function emitirNCPorImporte(args: {
     fecha: hoy,
     // Con IVA, que es lo que el cliente descuenta. Ver notaCredito.ts.
     importe: r.importeTotal || Math.round(rep.importe),
-    importe_neto: Math.round(rep.importe),
+    importe_neto: Math.round(rep.importe / factorIva(numeroFactura)),
     cae: completado.cae || '',
     mail_enviado: completado.mailEnviado,
     transaccionid: r.transaccionid || '',
