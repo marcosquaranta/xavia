@@ -71,6 +71,24 @@ export function totalesDeNotasEnXubio(comprobantes: any[]): Map<string, number> 
   return out;
 }
 
+// Una nota atada a la factura de OTRO cliente no la baja. La 69 es de Ruggieri y quedó
+// anotada contra la 1055, que es de La Gallega: le descontaba $17.094 a quien no era.
+// Manda Xubio, que es quien dice a nombre de quién está cada comprobante.
+export function notasDelMismoCliente(notas: NotaCreditoRegistrada[], comprobantes: any[]): NotaCreditoRegistrada[] {
+  const clienteDe = new Map<string, string>();
+  for (const c of comprobantes || []) {
+    const cl = c?.cliente;
+    const quien = String((typeof cl === 'string' ? cl : cl?.nombre || cl?.name) || '').trim().toLowerCase();
+    const k = claveComprobante(c?.numeroDocumento ?? c?.numero);
+    if (k && quien) clienteDe.set(`${Number(c?.tipo)}|${k}`, quien);
+  }
+  return (notas || []).map((n) => {
+    const nota = clienteDe.get(`3|${claveComprobante(n?.numero_nc)}`);
+    const factura = clienteDe.get(`1|${claveComprobante(n?.numero_factura)}`);
+    return nota && factura && nota !== factura ? { ...n, numero_factura: '' } : n;
+  });
+}
+
 // Las NC emitidas desde la app, agrupadas por la factura que acreditan.
 //
 // Solo las 'emitida': una anulada no acreditó nada, y restarla haría que la factura figure

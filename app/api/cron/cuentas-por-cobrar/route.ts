@@ -3,11 +3,12 @@ import { isAdmin } from '@/lib/auth';
 import { readSheet } from '@/lib/sheets';
 import type { ClienteVenta, ConfigItem } from '@/lib/types';
 import { comprobantesParaMirar, cobranzasParaMirar } from '@/lib/xubioLectura';
-import { facturasPorCliente, notasSinAplicar, notasYaAplicadas } from '@/lib/facturasCliente';
+import { facturasPorCliente } from '@/lib/facturasCliente';
 import { leerSaldadas, numerosSaldados } from '@/lib/facturasSaldadas';
 import { leerEdiciones, imputacionesManuales } from '@/lib/cobranzasEdit';
-import { leerAjustes, ajustesPorFactura } from '@/lib/ajusteFactura';
-import { correccionesPorFactura, totalesDeNotasEnXubio } from '@/lib/correccionesFactura';
+import { leerAjustes } from '@/lib/ajusteFactura';
+import { correccionesConNotas } from '@/lib/notasAplicadas';
+import { estaImpaga } from '@/lib/conciliacionCobro';
 import { leerNotas } from '@/lib/notaCredito';
 import { claveComprobante } from '@/lib/comprobantes';
 import { nombreClienteVisible } from '@/lib/clientes';
@@ -98,21 +99,19 @@ export async function GET(req: NextRequest) {
       readSheet<ConfigItem>('Configuracion').catch(() => [] as ConfigItem[]),
     ]);
 
-    const correcciones = correccionesPorFactura(ajustesPorFactura(ajustesRaw), notas, undefined, totalesDeNotasEnXubio(comps));
+    const correcciones = correccionesConNotas({
+      clientes: clientes, comps: comps, cobranzas: cobranzas, saldadas: saldadas, ajustes: ajustesRaw,
+      notas: notas, ediciones: edicionesRaw, cobrosApp: cobros, hoy,
+    });
     const todas = facturasPorCliente(
       comps, cobros, clientes, numerosSaldados(saldadas), cobranzas,
       imputacionesManuales(edicionesRaw, claveComprobante),
       correcciones,
     );
-    // Las notas de credito vivas que no le bajan nada a nadie. Van en este mail por la
-    // misma razon por la que estan en la pantalla: el monto de al lado no se puede
-    // explicar sin ellas. Y tienen que salir del MISMO calculo que usa la pantalla, o el
-    // mail del lunes y la pantalla del lunes dirian cosas distintas del mismo cliente.
-    const sueltas = notasSinAplicar(comps, clientes, notas, notasYaAplicadas(correcciones));
 
-    const filas: { id_control: string; cliente: string; monto: number; cantidad: number; masVieja: string; dias: number; nc: number; ncCantidad: number }[] = [];
+    const filas: { id_control: string; cliente: string; monto: number; cantidad: number; masVieja: string; dias: number; nc: number }[] = [];
     for (const [id, fs] of Object.entries(todas)) {
-      const impagas = fs.filter((f) => !f.yaCobrada && !f.cubierta && !f.saldadaManual && !f.imputadaManual);
+      const impagas = fs.filter((f) => estaImpaga(f) && Math.round(f.importe) > 0);
       if (!impagas.length) continue;
       const cli = clientes.find((c) => String(c.id_control) === String(id));
       const masVieja = impagas.map((f) => f.fecha).filter(Boolean).sort()[0] || '';
@@ -123,8 +122,8 @@ export async function GET(req: NextRequest) {
         cantidad: impagas.length,
         masVieja,
         dias: masVieja ? diasEntre(masVieja, hoy) : 0,
-        nc: (sueltas[String(id)] || []).reduce((a, n) => a + n.importe, 0),
-        ncCantidad: (sueltas[String(id)] || []).length,
+        // Lo que las notas de crédito ya le bajaron a estas facturas. El monto es el final.
+        nc: impagas.reduce((a, f) => a + (f.notasCredito || []).reduce((b, n) => b + n.importe, 0), 0),
       });
     }
     // Del que más debe al que menos: es el orden en el que se llama.
@@ -150,7 +149,7 @@ export async function GET(req: NextRequest) {
         </td>
         <td style="padding:8px 10px;border-bottom:1px solid #f0f0f0;text-align:right;font-weight:800;white-space:nowrap">
           ${fmt$(f.monto)}
-          ${f.nc > 0 ? `<br><span style="font-weight:600;font-size:10.5px;color:#c2410c">${f.ncCantidad === 1 ? 'una NC sin aplicar' : `${f.ncCantidad} NC sin aplicar`}: ${fmt$(f.nc)}</span>` : ''}
+          ${f.nc > 0 ? `<br><span style="font-weight:400;font-size:10.5px;color:#9ca3af">ya descontados ${fmt$(f.nc)} de NC</span>` : ''}
         </td>
         <td style="padding:8px 10px;border-bottom:1px solid #f0f0f0;text-align:right;white-space:nowrap">${f.cantidad}</td>
         <td style="padding:8px 10px;border-bottom:1px solid #f0f0f0;text-align:right;white-space:nowrap;color:${viejo ? '#b91c1c' : '#6b7280'};font-weight:${viejo ? 800 : 600}">

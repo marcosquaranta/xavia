@@ -21,6 +21,7 @@ import { claveComprobante } from './comprobantes';
 
 const num = (v: any) => Math.round(Number(v) || 0);
 const $ = (n: number) => '$' + Math.round(Math.abs(n)).toLocaleString('es-AR');
+const diasEntre = (a: string, b: string) => Math.abs(Date.parse(a) - Date.parse(b)) / 86_400_000;
 const dia = (f: string) => { const [, m, d] = String(f || '').split('-'); return d ? `${d}/${m}` : f; };
 
 export interface FacturaCuenta {
@@ -38,6 +39,7 @@ export interface NotaCuenta {
   fecha: string;
   importe: number;          // positivo: lo que se le acreditó
   factura: string;          // a qué factura va; vacío = no se sabe
+  sugerida?: string;        // la que dice una fila que no cuenta (anulada acá, viva en Xubio)
   excluido?: boolean;
 }
 
@@ -53,7 +55,12 @@ export interface CobroCuenta {
   oculto?: boolean;
 }
 
+// Una nota sin factura, descontada sola de una factura abierta.
+export interface NotaAplicada { nota: string; fecha: string; factura: string; importe: number }
+
 export interface ResultadoCuenta {
+  // Las notas sin factura que se descuentan de lo que está abierto.
+  aplicadas: NotaAplicada[];
   // Por clave de factura: lo que hay que mostrar como ajuste y como saldada.
   ajuste: Map<string, number>;
   saldada: Map<string, number>;
@@ -64,7 +71,12 @@ export interface ResultadoCuenta {
 }
 
 export function cuentaCorriente(
-  { facturas, notas, cobros }: { facturas: FacturaCuenta[]; notas: NotaCuenta[]; cobros: CobroCuenta[] },
+  { facturas, notas, cobros, aplicarDesde = '' }: {
+    facturas: FacturaCuenta[]; notas: NotaCuenta[]; cobros: CobroCuenta[];
+    // Las notas anteriores a esta fecha no se descuentan de nada: su factura puede haber
+    // quedado fuera de la ventana y no hay cómo saber si ya se usó.
+    aplicarDesde?: string;
+  },
 ): ResultadoCuenta {
   const vivas = facturas.filter((f) => !f.excluido);
   const porClave = new Map(vivas.map((f) => [claveComprobante(f.numero), f]));
@@ -97,6 +109,32 @@ export function cuentaCorriente(
     return falta;
   };
 
+  // ── Las notas sin factura se descuentan solas ──────────────────────────────────────
+  //
+  // Marcos, 27-dic-2026: "que las NC se apliquen siempre". Restarlas todas a ciegas daría
+  // de menos: casi todas son viejas y el cliente ya las descontó al pagar. Entonces primero
+  // se saca lo que ya se usó (ajustes, saldadas, pagos que vinieron cortos justo por esa
+  // plata) y lo que queda baja las facturas abiertas. El orden:
+  //   1. la que vale lo mismo que una factura abierta la anula: es de esa y de ninguna otra;
+  //   2. lo ya usado;
+  //   3. el resto, más abajo.
+  const libre = new Map(vivas
+    .filter((f) => !f.saldadaEl && !pagadas.has(claveComprobante(f.numero)))
+    .map((f) => [claveComprobante(f.numero), num(f.importe)]));
+  const aplicadas: NotaAplicada[] = [];
+  const aplicar = (s: { n: NotaCuenta; resta: number }, f?: FacturaCuenta) => {
+    const k = claveComprobante(f?.numero);
+    const usa = Math.min(s.resta, libre.get(k) || 0);
+    if (!f || usa <= 0) return;
+    s.resta -= usa;
+    libre.set(k, libre.get(k)! - usa);
+    aplicadas.push({ nota: s.n.numero, fecha: s.n.fecha, factura: f.numero, importe: usa });
+  };
+  for (const s of sueltas) {
+    if (s.n.fecha < aplicarDesde) continue;
+    aplicar(s, vivas.find((f) => f.fecha <= s.n.fecha && Math.abs((libre.get(claveComprobante(f.numero)) || 0) - s.resta) <= 2));
+  }
+
   // De la más nueva a la más vieja: lo suelto que se conoce es lo más reciente.
   const recientes = [...vivas].sort((a, b) => b.fecha.localeCompare(a.fecha));
 
@@ -108,8 +146,11 @@ export function cuentaCorriente(
     const bruto = num(f.importeFactura);
     const falta = Math.max(0, bruto - cred) - num(f.importe);
     if (!falta) continue;
+    // La de importe casi igual puede ser de unos días antes: la nota y la refacturación se
+    // cruzan (La Gallega, nota 58 del 5/11 y factura 996 del 9/11).
+    const gemela = sueltas.find((s) => Math.abs(s.resta - falta) <= 100 && diasEntre(s.n.fecha, f.fecha) <= 15);
     const resto = falta > 0
-      ? consumir(falta, sueltas.filter((s) => s.resta > 0 && s.n.fecha >= f.fecha))
+      ? consumir(falta, gemela ? [gemela] : sueltas.filter((s) => s.resta > 0 && s.n.fecha >= f.fecha))
       : falta;
     if (resto) ajuste.set(k, resto);
   }
@@ -126,26 +167,11 @@ export function cuentaCorriente(
     if (falta > 0) saldada.set(k, falta);
   }
 
-  const abiertas = vivas
-    .filter((f) => !f.saldadaEl && !pagadas.has(claveComprobante(f.numero)))
-    .reduce((a, f) => a + num(f.importe), 0);
-
-  // ── Lo que no cierra, con nombre ───────────────────────────────────────────────────
-  const motivos: ResultadoCuenta['motivos'] = [];
-  for (const s of sueltas) {
-    if (s.resta > 0) motivos.push({ monto: s.resta, texto: `La nota de crédito ${s.n.numero} (${dia(s.n.fecha)}) no dice de qué factura es: ${$(s.resta)} a favor del cliente que no se descuentan de ninguna.` });
-  }
-  for (const s of sinAsignar) {
-    if (s.resta > 0) motivos.push({ monto: s.resta, texto: `${s.c.etiqueta} no está asignado a ninguna factura: sobran ${$(s.resta)}.` });
-  }
-  for (const [k, cred] of acreditado) {
-    const f = porClave.get(k)!;
-    const extra = cred - num(f.importeFactura);
-    if (extra > 0) motivos.push({ monto: extra, texto: `Las notas de crédito de ${f.numero} suman ${$(extra)} más que la factura.` });
-  }
-
-  // Cobros y facturas se agrupan por lo que comparten: dos cobros sobre la misma factura
-  // son un solo problema, y mirarlos por separado no diría cuál sobra.
+  // ── Cobros y facturas agrupados por lo que comparten ───────────────────────────────
+  //
+  // Dos cobros sobre la misma factura son un solo problema, y mirarlos por separado no
+  // diría cuál sobra.
+  const grupos: { ks: Set<string>; cobros: CobroCuenta[]; dif: number }[] = [];
   const visto = new Set<string>();
   for (const k0 of pagadas) {
     if (visto.has(k0)) continue;
@@ -161,8 +187,57 @@ export function cuentaCorriente(
     ks.forEach((k) => visto.add(k));
     const cobrado = [...grupo].filter((c) => !c.oculto).reduce((a, c) => a + num(c.importe), 0);
     const debido = [...ks].reduce((a, k) => a + num(porClave.get(k)!.importe), 0);
-    const dif = cobrado - debido;
+    grupos.push({ ks, cobros: [...grupo], dif: cobrado - debido });
+  }
+
+  // Un pago que vino corto justo por lo que valen una o más notas: el cliente ya la usó.
+  for (const g of grupos) {
+    if (g.dif >= 0) continue;
+    const desdeG = [...g.ks].map((k) => porClave.get(k)!.fecha).sort()[0];
+    const hastaG = g.cobros.map((c) => (c.cargadoEl > c.fecha ? c.cargadoEl : c.fecha)).sort().pop() || '';
+    const cand = sueltas.filter((s) => s.resta > 0 && s.n.fecha >= desdeG && s.n.fecha <= hastaG);
+    // Todas las combinaciones, prefiriendo la de menos notas. Hasta 10: más que eso no pasa.
+    let usadas: typeof cand = [];
+    for (let bits = 1; cand.length <= 10 && bits < 1 << cand.length; bits++) {
+      const xs = cand.filter((_, i) => bits & (1 << i));
+      if (usadas.length && xs.length >= usadas.length) continue;
+      if (Math.abs(xs.reduce((a, s) => a + s.resta, 0) + g.dif) <= 100) usadas = xs;
+    }
+    for (const s of usadas) { g.dif += s.resta; s.resta = 0; }
+  }
+
+  // Lo que queda baja las facturas abiertas: primero la que alguien anotó, después la
+  // última emitida antes de la nota donde entra entera, y si no entra en ninguna, se
+  // reparte. Solo queda suelta si el cliente no debe nada: ahí es saldo a favor.
+  for (const s of [...sueltas].sort((a, b) => a.n.fecha.localeCompare(b.n.fecha))) {
+    if (s.resta <= 0 || s.n.fecha < aplicarDesde) continue;
+    aplicar(s, porClave.get(claveComprobante(s.n.sugerida)));
+    const previas = recientes.filter((f) => f.fecha <= s.n.fecha);
+    const posteriores = recientes.filter((f) => f.fecha > s.n.fecha).reverse();
+    aplicar(s, previas.find((f) => (libre.get(claveComprobante(f.numero)) || 0) >= s.resta));
+    for (const f of [...previas, ...posteriores]) aplicar(s, f);
+  }
+
+  const abiertas = [...libre.values()].reduce((a, n) => a + n, 0);
+
+  // ── Lo que no cierra, con nombre ───────────────────────────────────────────────────
+  const motivos: ResultadoCuenta['motivos'] = [];
+  for (const s of sueltas) {
+    if (s.resta > 0) motivos.push({ monto: s.resta, texto: `La nota de crédito ${s.n.numero} (${dia(s.n.fecha)}) no dice de qué factura es y no hay ninguna abierta donde descontarla: ${$(s.resta)} a favor del cliente.` });
+  }
+  for (const s of sinAsignar) {
+    if (s.resta > 0) motivos.push({ monto: s.resta, texto: `${s.c.etiqueta} no está asignado a ninguna factura: sobran ${$(s.resta)}.` });
+  }
+  for (const [k, cred] of acreditado) {
+    const f = porClave.get(k)!;
+    const extra = cred - num(f.importeFactura);
+    if (extra > 0) motivos.push({ monto: extra, texto: `Las notas de crédito de ${f.numero} suman ${$(extra)} más que la factura.` });
+  }
+
+  for (const { ks, cobros: delGrupo, dif } of grupos) {
     if (!dif) continue;
+    const grupo = new Set(delGrupo);
+    const debido = [...ks].reduce((a, k) => a + num(porClave.get(k)!.importe), 0);
     const quienes = [...grupo].map((c) => c.etiqueta + (c.oculto ? ' (sacado de la cuenta)' : '')).join(' + ');
     const cuales = [...ks].map((k) => porClave.get(k)!.numero).join(', ');
     motivos.push({
@@ -172,5 +247,5 @@ export function cuentaCorriente(
     });
   }
   motivos.sort((a, b) => Math.abs(b.monto) - Math.abs(a.monto));
-  return { ajuste, saldada, abiertas, motivos };
+  return { ajuste, saldada, abiertas, aplicadas, motivos };
 }

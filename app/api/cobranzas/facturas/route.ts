@@ -16,8 +16,9 @@ import { cubrirConCobrosDeXubio, cierresDeCobrosApp, type CierreFactura } from '
 import { comprobantesParaMirar, cobranzasParaMirar } from '@/lib/xubioLectura';
 import { leerEdiciones, imputacionesManuales } from '@/lib/cobranzasEdit';
 import { HOJA_BANDEJA, type ItemBandeja } from '@/lib/bandejaCobranzas';
-import { leerAjustes, ajustesPorFactura } from '@/lib/ajusteFactura';
-import { correccionesPorFactura, totalesDeNotasEnXubio, importeAReclamar, explicarCorreccion } from '@/lib/correccionesFactura';
+import { leerAjustes } from '@/lib/ajusteFactura';
+import { importeAReclamar, explicarCorreccion } from '@/lib/correccionesFactura';
+import { correccionesConNotas } from '@/lib/notasAplicadas';
 import { leerNotas } from '@/lib/notaCredito';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
@@ -71,7 +72,10 @@ export async function GET(req: NextRequest) {
     // original. Se restan de la hoja de la app y no de la foto de Xubio porque la NC de hoy
     // no está en esa foto hasta mañana, y esperar un día para ver el efecto de una
     // corrección es exactamente lo que no puede pasar.
-    const correcciones = correccionesPorFactura(ajustesPorFactura(ajustesRaw), notasRaw, undefined, totalesDeNotasEnXubio(comps));
+    const correcciones = correccionesConNotas({
+      clientes: [cli], comps: comps, cobranzas: cobranzas, saldadas: saldadasFilas, ajustes: ajustesRaw,
+      notas: notasRaw, ediciones: edicionesRaw, cobrosApp: cobros, hoy,
+    });
 
     const k = norm(cli.nombre_xubio || cli.nombre_display);
 
@@ -156,7 +160,10 @@ export async function GET(req: NextRequest) {
     // Van TODAS: las que no dicen de qué factura son, y las que están en otra. Las
     // segundas son el caso de La Reina — la nota estaba bien puesta y el cliente la
     // descontó de otra factura. Ver lib/notasHuerfanas.ts.
-    const notasCliente = notasDelCliente(compsDelCliente, notasRaw);
+    // Una que se descuenta sola muestra de qué factura; anotarla a mano en otra la mueve.
+    const auto = new Map([...correcciones].flatMap(([, c]) => c.notas.map((n) => [claveComprobante(n.numero), n] as const)));
+    const facturaDeNota = (numero: string) => facturas.find((f) => f.notasCredito.some((n) => n === auto.get(claveComprobante(numero))))?.numero || '';
+    const notasCliente = notasDelCliente(compsDelCliente, notasRaw).map((n) => (n.factura ? n : { ...n, factura: facturaDeNota(n.numero) }));
 
     // Por CLAVE y no por texto literal, igual que la precarga: el mismo comprobante escrito
     // distinto no se reconocía y una factura ya cobrada se seguía ofreciendo como abierta.

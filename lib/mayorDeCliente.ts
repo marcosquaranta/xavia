@@ -10,7 +10,7 @@ import { importeCobranza } from './xubio';
 import { cuentaDeCobranza } from './xubioCache';
 import { type FacturaSaldada } from './facturasSaldadas';
 import { ajustesPorFactura, type AjusteFactura } from './ajusteFactura';
-import { correccionesPorFactura, totalesDeNotasEnXubio, importeAReclamar } from './correccionesFactura';
+import { correccionesPorFactura, notasDelMismoCliente, totalesDeNotasEnXubio, importeAReclamar } from './correccionesFactura';
 import { notasDeLaCuenta } from './notasHuerfanas';
 import { type NotaCreditoRegistrada } from './notaCredito';
 import { imputacionesManuales, type CobranzaEdit } from './cobranzasEdit';
@@ -33,7 +33,7 @@ function sumanExacto(cobros: CobroMayor[], importe: number): CobroMayor[] | null
   return null;
 }
 
-export function mayorDeCliente({ cliente, comps, cobranzas, saldadas, ajustes, notas, ediciones, cobrosApp, desde, hoy }: {
+export function mayorDeCliente({ cliente, comps, cobranzas, saldadas, ajustes, notas: notasHoja, ediciones, cobrosApp, desde, hoy }: {
   cliente: ClienteVenta;
   comps: any[];               // con los excluidos adentro, marcados
   cobranzas: any[];
@@ -48,6 +48,7 @@ export function mayorDeCliente({ cliente, comps, cobranzas, saldadas, ajustes, n
   const k = norm(cliente.nombre_xubio || cliente.nombre_display);
   const delCliente = (c: any) => norm(nombreClienteComprobante(c)) === k;
   const compsCli = comps.filter(delCliente);
+  const notas = notasDelMismoCliente(notasHoja, comps);
 
   const marca = new Map<string, string>();
   for (const s of saldadas) {

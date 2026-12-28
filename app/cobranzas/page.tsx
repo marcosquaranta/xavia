@@ -17,8 +17,9 @@ import { facturasPorCliente, notasSinAplicar, notasYaAplicadas, type FacturaClie
 import { cuentasFaltantes } from '@/lib/cuentasCobro';
 import { sugerirCombinaciones } from '@/lib/conciliacionCobro';
 import { claveComprobante } from '@/lib/comprobantes';
-import { leerAjustes, ajustesPorFactura } from '@/lib/ajusteFactura';
-import { correccionesPorFactura, totalesDeNotasEnXubio } from '@/lib/correccionesFactura';
+import { leerAjustes } from '@/lib/ajusteFactura';
+import { correccionesConNotas } from '@/lib/notasAplicadas';
+import { estaImpaga } from '@/lib/conciliacionCobro';
 import { leerNotas } from '@/lib/notaCredito';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import type { ClienteVenta } from '@/lib/types';
@@ -159,9 +160,6 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
   // Las imputaciones hechas a mano sobre los cobros de Xubio: qué factura paga cada uno.
   // Mandan sobre el reparto automático — ver lib/cobranzasEdit.ts.
   const imputadas = imputacionesManuales(edicionesRaw, claveComprobante);
-  // Ajustes a mano Y notas de crédito emitidas. La NC es hoy el camino normal para
-  // corregir una factura, y hasta ahora no bajaba la deuda en ninguna pantalla.
-  const ajustes = correccionesPorFactura(ajustesPorFactura(ajustesRaw), notasParaDeuda, undefined, totalesDeNotasEnXubio(cacheXubio));
 
   // ── Qué factura paga cada cobranza de Xubio ─────────────────────────────────────────
   //
@@ -255,6 +253,11 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
     // su cobro no alcanzó a cubrir entera la factura más vieja— y hasta ahora el cálculo lo
     // sabía y no lo decía.
     const cortesReparto = new Map<string, { numero: string; fecha: string; importe: number; restaba: number }>();
+    // Ajustes a mano y TODAS las notas de crédito, digan o no de qué factura son.
+    const ajustes = correccionesConNotas({
+      clientes, comps, cobranzas: cobs, saldadas, ajustes: ajustesRaw,
+      notas: notasParaDeuda, ediciones: edicionesRaw, cobrosApp: cobros, hoy: hoyF,
+    });
     const todas = facturasPorCliente(comps, cobros, clientes, saldadasSet, cobs, imputadas, ajustes, { cortes: cortesReparto });
     // Las mismas correcciones que ya se usaron para restar deciden qué cuenta como
     // aplicada: lo que resta y lo que queda suelto tienen que salir de la misma fuente, o
@@ -265,7 +268,8 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
       // Impaga = ni imputada desde la app, ni cubierta por los cobros de Xubio, ni dada por
       // saldada a mano. Es el mismo criterio con el que se decide qué reclamar, así que el
       // número de la tabla y el del mail no se pueden contradecir.
-      const impagas = fs.filter((f) => !f.yaCobrada && !f.cubierta && !f.saldadaManual && !f.imputadaManual);
+      // Una factura que las notas dejaron en cero no se debe ni se cuenta.
+      const impagas = fs.filter((f) => estaImpaga(f) && Math.round(f.importe) > 0);
       if (!impagas.length) continue;
       deudaPorCliente[String(id)] = {
         monto: impagas.reduce((a, f) => a + (Number(f.importe) || 0), 0),
@@ -289,7 +293,7 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
       // lo que se serializa y se transfiere — que es exactamente lo que hacía lenta esta
       // pantalla. El resumen no muestra otra cosa, así que no se pierde nada.
       for (const id of Object.keys(todas)) {
-        const abiertas = todas[id].filter((f) => !f.yaCobrada && !f.cubierta && !f.saldadaManual && !f.imputadaManual);
+        const abiertas = todas[id].filter((f) => estaImpaga(f) && Math.round(f.importe) > 0);
         if (abiertas.length) impagasCliente[id] = abiertas;
       }
     }

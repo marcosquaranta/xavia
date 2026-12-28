@@ -122,6 +122,8 @@ export interface NotaDeLaCuenta {
   fecha: string;
   importe: number;
   factura: string;
+  // Lo que dice una fila anulada en la app cuya nota sigue viva en Xubio.
+  sugerida?: string;
   excluido?: boolean;
   motivoExcluido?: string;
 }
@@ -132,6 +134,7 @@ export function notasDeLaCuenta(comprobantesDelCliente: any[], notas: NotaCredit
   for (const filas of notasPorFactura(notas).values()) {
     for (const n of filas) facturaDe.set(claveComprobante(n.numero_nc), n);
   }
+  const filaDe = new Map((notas || []).map((n) => [claveComprobante(n?.numero_nc), n]));
   const out: NotaDeLaCuenta[] = [];
   const vistas = new Set<string>();
   const facturas = new Set<string>();
@@ -145,6 +148,7 @@ export function notasDeLaCuenta(comprobantesDelCliente: any[], notas: NotaCredit
       numero, importe: Math.abs(Math.round(Number(c?.importetotal) || 0)),
       fecha: String(c?.fecha || '').split(/[T ]/)[0],
       factura: String(facturaDe.get(k)?.numero_factura || ''),
+      sugerida: String(filaDe.get(k)?.numero_factura || ''),
       excluido: !!c?.excluido, motivoExcluido: String(c?.motivoExcluido || ''),
     });
   }

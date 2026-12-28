@@ -7,11 +7,11 @@ import { fechaArgentinaHoy } from './ocupacion';
 import type { ClienteVenta } from './types';
 import { leerSaldadas, numerosSaldados } from './facturasSaldadas';
 import { claveComprobante } from './comprobantes';
-import { HOJA_COBROS } from './cobros';
+import { HOJA_COBROS, type CobroRegistrado } from './cobros';
 import { VENTANA_MINIMA_DIAS } from './cobranzasVentana';
 import { leerEdiciones, imputacionesManuales } from './cobranzasEdit';
-import { leerAjustes, ajustesPorFactura } from './ajusteFactura';
-import { correccionesPorFactura, totalesDeNotasEnXubio, importeAReclamar, type CorreccionFactura, restasDeFactura, type RestaFactura } from './correccionesFactura';
+import { leerAjustes } from './ajusteFactura';
+import { importeAReclamar, type CorreccionFactura, restasDeFactura, type RestaFactura } from './correccionesFactura';
 import { leerNotas } from './notaCredito';
 import { HOJA_BANDEJA, type ItemBandeja } from './bandejaCobranzas';
 import { comprometidasDeBandeja } from './comprometidas';
@@ -697,7 +697,7 @@ export async function correrRecordatoriosCobro(
     const [comprobantes, saldadasFilas, cobrosApp, edicionesCobranzas, bandeja] = await Promise.all([
       getComprobantes(desde, hoy),
       leerSaldadas(),
-      readSheet<{ estado: string; comprobantes: string }>(HOJA_COBROS).catch(() => []),
+      readSheet<CobroRegistrado>(HOJA_COBROS).catch(() => []),
       leerEdiciones(),
       readSheet<ItemBandeja>(HOJA_BANDEJA).catch(() => [] as ItemBandeja[]),
     ]);
@@ -746,25 +746,21 @@ export async function correrRecordatoriosCobro(
     // las que quedaron imputadas a una factura se le pasan a `calcularSaldos` para que no
     // las vuelva a restar del total. Cada peso se cuenta una vez, y en el lugar donde se
     // mira.
-    const ajustes = correccionesPorFactura(
-      ajustesPorFactura(await leerAjustes()), await leerNotas(), undefined,
-      totalesDeNotasEnXubio(comprobantes),
+    //
+    // Y las que no dicen de qué factura son se descuentan solas, igual que en la pantalla
+    // (ver lib/notasAplicadas.ts). Se importa acá adentro porque ese módulo usa a este.
+    const { correccionesConNotas } = await import('./notasAplicadas');
+    const { cobranzasParaMirar } = await import('./xubioLectura');
+    const [ajustesRaw, notasRaw, cobranzas] = await Promise.all([leerAjustes(), leerNotas(), cobranzasParaMirar(desde, hoy)]);
+    const ajustes = correccionesConNotas({
+      clientes: clientesRaw, comps: comprobantes, cobranzas, saldadas: saldadasFilas, ajustes: ajustesRaw,
+      notas: notasRaw, ediciones: edicionesCobranzas, cobrosApp, hoy,
+    });
+    // Ninguna nota se resta aparte del total: o ya bajó su factura, o el cliente ya la
+    // descontó en un pago viejo, y restarla de nuevo haría parecer que no debe.
+    const ncYaImputadas = new Set<string>(
+      comprobantes.filter((c: any) => Number(c?.tipo) === 3).map((c: any) => claveComprobante(c?.numeroDocumento)),
     );
-    // Solo las imputadas a una factura que ESTÁ en esta foto de Xubio: si la factura cayó
-    // fuera de la ventana, su importe no entró al total y descontar la nota igual dejaría
-    // al cliente con un crédito que no se compensa contra nada.
-    const facturasEnFoto = new Set<string>(
-      comprobantes.filter((c: any) => Number(c?.tipo) === 1)
-        .map((c: any) => claveComprobante(c?.numeroDocumento)).filter(Boolean),
-    );
-    const ncYaImputadas = new Set<string>();
-    for (const [facturaK, corr] of ajustes) {
-      if (!facturasEnFoto.has(facturaK)) continue;
-      for (const n of corr.notas) {
-        const k = claveComprobante(n.numero);
-        if (k) ncYaImputadas.add(k);
-      }
-    }
     // Cerradas = todo lo que NOSOTROS decidimos: cobrado desde la app, imputado a mano o
     // dado por saldado. Es el mismo conjunto que decide a quién no se le reclama, así que
     // la guarda de saldo y el filtro de facturas no pueden contradecirse.

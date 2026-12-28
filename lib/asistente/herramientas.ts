@@ -15,8 +15,8 @@ import {
 import { facturasPorCliente, diagnosticoReparto } from '../facturasCliente';
 import { leerSaldadas, numerosSaldados } from '../facturasSaldadas';
 import { leerEdiciones, imputacionesManuales } from '../cobranzasEdit';
-import { leerAjustes, ajustesPorFactura } from '../ajusteFactura';
-import { correccionesPorFactura, totalesDeNotasEnXubio } from '../correccionesFactura';
+import { leerAjustes } from '../ajusteFactura';
+import { correccionesConNotas } from '../notasAplicadas';
 import { leerNotas } from '../notaCredito';
 import { claveComprobante } from '../comprobantes';
 import { nombreClienteVisible } from '../clientes';
@@ -590,7 +590,10 @@ export const HERRAMIENTAS: Herramienta[] = [
       const todas = facturasPorCliente(
         comprobantes, cobros, clientes, numerosSaldados(saldadasFilas), cobranzasXubio,
         imputacionesManuales(edic, claveComprobante),
-        correccionesPorFactura(ajustesPorFactura(ajustesRaw), await leerNotas(), undefined, totalesDeNotasEnXubio(comprobantes)), diag,
+        correccionesConNotas({
+      clientes: clientes, comps: comprobantes, cobranzas: cobranzasXubio, saldadas: saldadasFilas, ajustes: ajustesRaw,
+      notas: await leerNotas(), ediciones: edic, cobrosApp: cobros, hoy,
+    }), diag,
       );
       const norm = (x: any) => String(x || '').toLowerCase();
       const filtro = norm(a?.cliente);
@@ -599,7 +602,7 @@ export const HERRAMIENTAS: Herramienta[] = [
           const id = String(c.id_control);
           const fs = todas[id] || [];
           const abiertas = fs
-            .filter((f) => !f.yaCobrada && !f.saldadaManual && !f.imputadaManual && !f.cubierta)
+            .filter((f) => !f.yaCobrada && !f.saldadaManual && !f.imputadaManual && !f.cubierta && Math.round(f.importe) > 0)
             .sort((x, y) => x.fecha.localeCompare(y.fecha));
           const cobradoSinImputar = Math.round(diag.cobradoSinImputar?.get(id) || 0);
           // ── Por qué este cliente figura debiendo esto ───────────────────────────────

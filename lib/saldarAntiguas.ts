@@ -21,8 +21,8 @@ import { HOJA_COBROS, type CobroRegistrado } from './cobros';
 import { comprobantesParaMirar, cobranzasParaMirar } from './xubioLectura';
 import { leerSaldadas, numerosSaldados } from './facturasSaldadas';
 import { leerEdiciones, imputacionesManuales } from './cobranzasEdit';
-import { leerAjustes, ajustesPorFactura } from './ajusteFactura';
-import { correccionesPorFactura, totalesDeNotasEnXubio } from './correccionesFactura';
+import { leerAjustes } from './ajusteFactura';
+import { correccionesConNotas } from './notasAplicadas';
 import { leerNotas } from './notaCredito';
 import { claveComprobante } from './comprobantes';
 import { facturasPorCliente, type FacturaCliente } from './facturasCliente';
@@ -102,7 +102,10 @@ export async function facturasAntiguas(dias: number): Promise<ResultadoAntiguas>
   const todas = facturasPorCliente(
     comps, cobros, clientes, numerosSaldados(saldadasFilas), cobranzasX,
     imputacionesManuales(edicionesRaw, claveComprobante),
-    correccionesPorFactura(ajustesPorFactura(ajustesRaw), await leerNotas(), undefined, totalesDeNotasEnXubio(comps)),
+    correccionesConNotas({
+      clientes: clientes, comps: comps, cobranzas: cobranzasX, saldadas: saldadasFilas, ajustes: ajustesRaw,
+      notas: await leerNotas(), ediciones: edicionesRaw, cobrosApp: cobros, hoy,
+    }),
   );
 
   const nombres = new Map(clientes.map((c) => [String(c.id_control), nombreClienteVisible(c)]));

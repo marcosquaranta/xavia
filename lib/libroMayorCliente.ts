@@ -8,7 +8,7 @@
 // El saldo tiene que dar lo mismo que las facturas abiertas. Cuando no da, `diferencia`
 // dice exactamente qué movimiento lo separa. Cómo se arma está en lib/cuentaCorriente.ts.
 
-import { cuentaCorriente } from './cuentaCorriente';
+import { cuentaCorriente, type NotaAplicada } from './cuentaCorriente';
 import { claveComprobante } from './comprobantes';
 
 export type TipoMovimientoMayor = 'factura' | 'nota_credito' | 'ajuste' | 'cobro' | 'saldada';
@@ -54,6 +54,7 @@ export interface NotaMayor {
   fecha: string;
   importe: number;            // positivo
   factura?: string;           // a qué factura va, si se sabe
+  sugerida?: string;
   excluido?: boolean;
   motivoExcluido?: string;
 }
@@ -143,6 +144,8 @@ export interface LibroMayor {
   saldo: number;
   // Lo que suman las facturas abiertas.
   deudaAbierta?: number;
+  // Notas sin factura que se descuentan solas de lo abierto (ver cuentaCorriente.ts).
+  aplicadas: NotaAplicada[];
   // Por qué los dos números pueden no coincidir. Vacío cuando coinciden.
   diferencia: string[];
   // Los movimientos sacados de la cuenta a mano. No entran en el saldo ni en los totales;
@@ -151,6 +154,7 @@ export interface LibroMayor {
 }
 
 const soloFecha = (v: any) => String(v || '').split(/[T ]/)[0];
+const haceDias = (f: string, d: number) => f ? new Date(Date.parse(`${f}T12:00:00Z`) - d * 86_400_000).toISOString().slice(0, 10) : '';
 const num = (v: any) => Math.round(Number(v) || 0);
 
 // Dentro del mismo día: primero lo que se facturó, después lo que se cobró. Un cobro que
@@ -235,7 +239,8 @@ export function libroMayorCliente({
       numero: f.numero, fecha: soloFecha(f.fecha), importe: f.importe,
       importeFactura: f.importeFactura ?? f.importe, saldadaEl: f.saldadaEl, excluido: f.excluido,
     })),
-    notas: notasEn.map((n) => ({ numero: n.numero, fecha: soloFecha(n.fecha), importe: n.importe, factura: n.factura || '', excluido: n.excluido })),
+    notas: notasEn.map((n) => ({ numero: n.numero, fecha: soloFecha(n.fecha), importe: n.importe, factura: n.factura || '', sugerida: n.sugerida, excluido: n.excluido })),
+    aplicarDesde: haceDias(hasta, 300),
     cobros: cobrosEn.map((c) => ({
       id: String(c.idCobro || c.transaccionid || ''), fecha: soloFecha(c.fecha), importe: c.importe,
       comprobantes: c.comprobantes || [], cargadoEl: c.cargadoEl || soloFecha(c.fecha), oculto: c.oculto,
@@ -306,6 +311,7 @@ export function libroMayorCliente({
 
   for (const n of notasEn) {
     const fecha = soloFecha(n.fecha);
+    const auto = cuenta.aplicadas.filter((a) => a.nota === n.numero).map((a) => a.factura);
     movimientos.push({
       fecha,
       tipo: 'nota_credito',
@@ -317,7 +323,9 @@ export function libroMayorCliente({
       esPlata: false,
       nota: n.excluido
         ? `la app dejó de contarla${n.motivoExcluido ? `: ${n.motivoExcluido}` : ''} — en Xubio sigue estando`
-        : n.factura ? `se resta de la factura ${n.factura}` : 'no dice de qué factura es',
+        : n.factura ? `se resta de la factura ${n.factura}`
+          : auto.length ? `se resta de ${auto.length > 1 ? 'las facturas' : 'la factura'} ${auto.join(', ')}`
+            : 'no dice de qué factura es; no baja ninguna de las abiertas',
       oculto: !!n.excluido,
       acciones: accionesDeComprobante(n, true),
     });
@@ -401,6 +409,7 @@ export function libroMayorCliente({
     totalSaldadoAMano,
     saldo,
     deudaAbierta,
+    aplicadas: cuenta.aplicadas,
     diferencia,
   };
 }

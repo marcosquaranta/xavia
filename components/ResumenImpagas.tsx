@@ -363,63 +363,21 @@ export default function ResumenImpagas({
                 )}
               </p>
             )}
-            {/* ── Las notas de crédito que no está restando nadie ──────────────────
-                Una NC solo baja una factura si la app la tiene linkeada. Las que no lo
-                están no restaban NI SE VEÍAN: el cliente figuraba debiendo el bruto y no
-                había nada que explicara por qué. Acá se muestran con el motivo, y con la
-                cuenta hecha de cuánto daría la deuda si se aplicaran — pero no se aplican
-                solas: a qué factura va cada una es una decisión, y tomarla sola sería
-                inventar plata movida de lugar. */}
-            {(notasSueltas[f.id_control] || []).length > 0 && (() => {
-              // Una nota no puede ser de una factura emitida después que ella. Las anteriores a
-              // la factura abierta más vieja no bajan nada de esta lista: decir "si se
-              // aplicaran, la deuda quedaría en menos" era falso (Poly, 23-dic-2026). Quedan
-              // a la vista en una línea gris, sin tocar el número.
-              const todas = notasSueltas[f.id_control];
-              const viejas = todas.filter((n) => n.fecha && n.fecha < f.masVieja);
-              const ns = todas.filter((n) => !viejas.includes(n));
-              const lineaViejas = viejas.length > 0 && (
-                <details style={{ margin: '0 0 8px', fontSize: '11.5px', color: '#6b7280' }}>
-                  <summary style={{ cursor: 'pointer' }}>
-                    {viejas.length} nota(s) de crédito sin factura asignada, por {fmt(viejas.reduce((a, n) => a + n.importe, 0))}, anteriores
-                    a todas estas facturas: no son de ninguna de ellas.
-                  </summary>
-                  {viejas.map((n) => (
-                    <p key={n.numero} style={{ margin: '3px 0 0', paddingLeft: '14px' }}>
-                      <span style={{ fontFamily: 'ui-monospace, monospace' }}>{n.numero}</span> ({fmtFecha(n.fecha)}) {fmt(n.importe)} — {n.motivo}
-                    </p>
-                  ))}
-                </details>
-              );
-              if (!ns.length) return lineaViejas;
-              const totalNc = ns.reduce((a, n) => a + n.importe, 0);
-              return (<>
-                {lineaViejas}
-                <div style={{ margin: '0 0 8px', fontSize: '11.5px', color: '#7c2d12', background: '#fff7ed', border: '1px solid #fed7aa', borderRadius: '7px', padding: '8px 10px', lineHeight: 1.5 }}>
-                  <p style={{ margin: '0 0 5px' }}>
-                    <strong>
-                      {ns.length === 1
-                        ? 'Hay una nota de crédito que no se está restando'
-                        : `Hay ${ns.length} notas de crédito que no se están restando`}
-                      {' '}— {fmt(totalNc)}.
-                    </strong>{' '}
-                    Están en Xubio y vivas. Arriba dice {fmt(f.total)}; si se aplicaran, la deuda
-                    quedaría en <strong>{fmt(Math.max(0, f.total - totalNc))}</strong>.
+            {/* Las notas que bajan estas facturas ya están restadas en la tabla de abajo. Las
+                que quedan acá son viejas: el cliente ya las descontó en lo que pagó. */}
+            {(notasSueltas[f.id_control] || []).length > 0 && (
+              <details style={{ margin: '0 0 8px', fontSize: '11.5px', color: '#6b7280' }}>
+                <summary style={{ cursor: 'pointer' }}>
+                  {notasSueltas[f.id_control].length} nota(s) de crédito de antes, por {fmt(notasSueltas[f.id_control].reduce((a, n) => a + n.importe, 0))},
+                  ya usadas en pagos anteriores: no bajan esta deuda.
+                </summary>
+                {notasSueltas[f.id_control].map((n) => (
+                  <p key={n.numero} style={{ margin: '3px 0 0', paddingLeft: '14px' }}>
+                    <span style={{ fontFamily: 'ui-monospace, monospace' }}>{n.numero}</span> ({fmtFecha(n.fecha)}) {fmt(n.importe)}
                   </p>
-                  {ns.map((n) => (
-                    <p key={n.numero} style={{ margin: '0 0 3px', paddingLeft: '10px', borderLeft: '2px solid #fed7aa' }}>
-                      <span style={{ fontFamily: 'ui-monospace, monospace' }}>{n.numero}</span>
-                      {' '}({fmtFecha(n.fecha)}) <strong>{fmt(n.importe)}</strong> — {n.motivo}
-                    </p>
-                  ))}
-                  <p style={{ margin: '5px 0 0', color: '#9a3412' }}>
-                    No se aplican solas: a qué factura va cada una hay que decidirlo. Se arregla
-                    asignándole la factura en la hoja <strong>NotasCredito</strong>, o corrigiendo
-                    el importe de la factura acá abajo con el lápiz.
-                  </p>
-                </div>
-              </>);
-            })()}
+                ))}
+              </details>
+            )}
 
             {/* El corte del reparto. Sin esto, un cliente con un cobro grande en Xubio que
                 no alcanza para cubrir entera la factura más vieja aparece debiendo TODO el

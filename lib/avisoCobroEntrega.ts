@@ -279,7 +279,10 @@ export async function avisarEntregasNuevas(
   // no se puede calcular la deuda, el aviso sale igual sin ella, que es mejor que no salir.
   try {
     const { facturasPorCliente } = await import('./facturasCliente');
-    const { comprobantesParaMirar } = await import('./xubioLectura');
+    const { comprobantesParaMirar, cobranzasParaMirar } = await import('./xubioLectura');
+    const { correccionesConNotas } = await import('./notasAplicadas');
+    const { leerAjustes } = await import('./ajusteFactura');
+    const { leerNotas } = await import('./notaCredito');
     const { leerSaldadas, numerosSaldados } = await import('./facturasSaldadas');
     const { leerEdiciones, imputacionesManuales } = await import('./cobranzasEdit');
     const { claveComprobante } = await import('./comprobantes');
@@ -290,16 +293,24 @@ export async function avisarEntregasNuevas(
     // Las mismas fuentes que usa Cobranzas: lo cobrado desde la app, lo imputado a mano y
     // lo dado por saldado. Con menos de eso, el cliente recibiría un pedido de pago por
     // facturas que ya pagó, que es el peor mail que le podemos mandar.
-    const [comprobantes, cobros, saldadasFilas, edicionesRaw] = await Promise.all([
+    const [comprobantes, cobros, saldadasFilas, edicionesRaw, cobranzas, ajustes, notas] = await Promise.all([
       comprobantesParaMirar(desde, hoyISO).catch(() => [] as any[]),
       readSheet<any>(HOJA_COBROS).catch(() => [] as any[]),
       leerSaldadas().catch(() => [] as any[]),
       leerEdiciones().catch(() => [] as any[]),
+      cobranzasParaMirar(desde, hoyISO).catch(() => [] as any[]),
+      leerAjustes(),
+      leerNotas(),
     ]);
     const porCliente = facturasPorCliente(
       comprobantes, cobros, clientes,
       numerosSaldados(saldadasFilas), undefined,
       imputacionesManuales(edicionesRaw, claveComprobante),
+      // Sin esto se pedía el importe de la factura entero, sin las notas de crédito.
+      correccionesConNotas({
+        clientes, comps: comprobantes, cobranzas, saldadas: saldadasFilas, ajustes,
+        notas, ediciones: edicionesRaw, cobrosApp: cobros, hoy: hoyISO,
+      }),
     );
 
     for (const e of nuevas) {
@@ -314,7 +325,7 @@ export async function avisarEntregasNuevas(
       e.emailCliente = mail.split(/[,;]+/).map((x) => x.trim()).find((x) => x.includes('@')) || '';
 
       const abiertas = (porCliente[String(cli.id_control)] || [])
-        .filter((f: any) => !f.yaCobrada && !f.saldadaManual && !f.imputadaManual && !f.cubierta);
+        .filter((f: any) => !f.yaCobrada && !f.saldadaManual && !f.imputadaManual && !f.cubierta && Math.round(f.importe) > 0);
       if (abiertas.length) {
         e.deuda = {
           facturas: abiertas.length,

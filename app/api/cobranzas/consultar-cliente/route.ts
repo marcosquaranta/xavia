@@ -3,11 +3,15 @@ import { getCurrentUser } from '@/lib/auth';
 import { readSheet } from '@/lib/sheets';
 import { HOJA_BANDEJA, type ItemBandeja } from '@/lib/bandejaCobranzas';
 import { nombreClienteComprobante, sumarDias } from '@/lib/recordatoriosCobro';
-import { comprobantesParaMirar } from '@/lib/xubioLectura';
+import { comprobantesParaMirar, cobranzasParaMirar } from '@/lib/xubioLectura';
 import { claveComprobante } from '@/lib/comprobantes';
-import { leerAjustes, ajustesPorFactura } from '@/lib/ajusteFactura';
+import { leerAjustes } from '@/lib/ajusteFactura';
 import { leerNotas } from '@/lib/notaCredito';
-import { correccionesPorFactura, totalesDeNotasEnXubio, importeAReclamar } from '@/lib/correccionesFactura';
+import { importeAReclamar } from '@/lib/correccionesFactura';
+import { correccionesConNotas } from '@/lib/notasAplicadas';
+import { leerSaldadas } from '@/lib/facturasSaldadas';
+import { leerEdiciones } from '@/lib/cobranzasEdit';
+import { HOJA_COBROS, type CobroRegistrado } from '@/lib/cobros';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { getComprobantes } from '@/lib/xubio';
 import { enviarConsultaImputacion, type FacturaConsulta } from '@/lib/consultaImputacion';
@@ -63,12 +67,19 @@ export async function POST(req: NextRequest) {
     // se corrigió después de emitida, mandarle el importe del comprobante es mandarle algo
     // que las dos partes ya saben que no se debe.
     const hoy = fechaArgentinaHoy();
-    const [comps, ajustesRaw, notasRaw] = await Promise.all([
+    const [comps, ajustesRaw, notasRaw, cobranzas, saldadas, ediciones, cobrosApp] = await Promise.all([
       comprobantesParaMirar(sumarDias(hoy, -365), hoy),
       leerAjustes(),
       leerNotas(),
+      cobranzasParaMirar(sumarDias(hoy, -365), hoy),
+      leerSaldadas(),
+      leerEdiciones(),
+      readSheet<CobroRegistrado>(HOJA_COBROS),
     ]);
-    const correcciones = correccionesPorFactura(ajustesPorFactura(ajustesRaw), notasRaw, undefined, totalesDeNotasEnXubio(comps));
+    const correcciones = correccionesConNotas({
+      clientes: [cli], comps, cobranzas, saldadas, ajustes: ajustesRaw,
+      notas: notasRaw, ediciones, cobrosApp, hoy,
+    });
 
     const k = norm(cli.nombre_xubio || cli.nombre_display);
     const facturas: FacturaConsulta[] = [];
