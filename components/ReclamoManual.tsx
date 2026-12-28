@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { estaImpaga } from '@/lib/conciliacionCobro';
-import { restasDeFactura } from '@/lib/correccionesFactura';
+import { canceladasPorNotas, restasDeFactura } from '@/lib/correccionesFactura';
 
 interface ClienteOpt { id_control: string; nombre: string }
 interface Factura {
@@ -134,11 +134,16 @@ export default function ReclamoManual({ clientes, clienteInicial, sinSelector = 
       + '\n\nEl mail sale al cliente con copia a administración. ¿Confirmás?';
     if (!confirm(aviso)) return;
 
+    // Las que una nota de crédito dejó en cero, con el mismo criterio que el mail del lunes.
+    const canceladas = canceladasPorNotas(
+      facturas.filter((f) => !f.yaCobrada && !f.saldadaManual && !f.imputadaManual && !elegidas.includes(f.numero)),
+      seleccionadas, new Date().toLocaleDateString('en-CA'),
+    );
     setEnviando(true); setMsg(null);
     try {
       const r = await fetch('/api/cobranzas/reclamo', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id_control: cliente, facturas: seleccionadas.map((f) => ({ numero: f.numero, fecha: f.fecha, importe: f.importe, importeFactura: f.importeFactura, notasCredito: f.notasCredito })) }),
+        body: JSON.stringify({ id_control: cliente, canceladas, facturas: seleccionadas.map((f) => ({ numero: f.numero, fecha: f.fecha, importe: f.importe, importeFactura: f.importeFactura, notasCredito: f.notasCredito })) }),
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error || 'No se pudo enviar');

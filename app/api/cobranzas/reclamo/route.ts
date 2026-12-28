@@ -17,9 +17,9 @@ export async function POST(req: NextRequest) {
     const idControl = String(body.id_control || '').trim();
     if (!idControl) return NextResponse.json({ error: 'Falta el cliente.' }, { status: 400 });
 
-    const facturas: FacturaPendiente[] = (Array.isArray(body.facturas) ? body.facturas : [])
+    const leer = (lista: any): FacturaPendiente[] => (Array.isArray(lista) ? lista : [])
       .map((f: any) => ({
-        numero: String(f?.numero || '').trim(),
+        numero: String(f?.numero || '').replace(/[^A-Za-z0-9 -]/g, '').trim(),
         fecha: String(f?.fecha || '').split(/[T ]/)[0],
         importe: Number(f?.importe) || 0,
         importeFactura: Number(f?.importeFactura) || undefined,
@@ -28,9 +28,14 @@ export async function POST(req: NextRequest) {
         })),
       }))
       .filter((f: FacturaPendiente) => f.numero && /^\d{4}-\d{2}-\d{2}$/.test(f.fecha));
+    const facturas = leer(body.facturas);
+    // Las que quedaron en cero por notas de crédito: van al pie del mail, sin sumar.
+    const canceladas = leer(body.canceladas).map((f) => ({
+      numero: f.numero, fecha: f.fecha, importeFactura: f.importeFactura || 0, notasCredito: f.notasCredito || [],
+    }));
     if (!facturas.length) return NextResponse.json({ error: 'Elegí al menos una factura.' }, { status: 400 });
 
-    const r = await enviarReclamoManual({ idControl, facturas, usuario: user.email });
+    const r = await enviarReclamoManual({ idControl, facturas, canceladas, usuario: user.email });
     if (!r.ok) return NextResponse.json({ error: r.error || 'No se pudo enviar' }, { status: 502 });
     return NextResponse.json({ ok: true, enviadoA: r.enviadoA, total: r.total, cantidad: facturas.length });
   } catch (err: any) {

@@ -11,7 +11,7 @@ import { HOJA_COBROS, type CobroRegistrado } from './cobros';
 import { VENTANA_MINIMA_DIAS } from './cobranzasVentana';
 import { leerEdiciones, imputacionesManuales } from './cobranzasEdit';
 import { leerAjustes } from './ajusteFactura';
-import { importeAReclamar, type CorreccionFactura, restasDeFactura, type RestaFactura } from './correccionesFactura';
+import { importeAReclamar, type CorreccionFactura, restasDeFactura, type RestaFactura, canceladasPorNotas, type FacturaCancelada } from './correccionesFactura';
 import { leerNotas } from './notaCredito';
 import { HOJA_BANDEJA, type ItemBandeja } from './bandejaCobranzas';
 import { comprometidasDeBandeja } from './comprometidas';
@@ -207,6 +207,8 @@ export interface FacturaPendiente {
 export interface EnvioRecordatorio {
   cliente: ClienteRecordatorio;
   facturas: FacturaPendiente[];
+  // Las que quedaron en cero por notas de crédito: se muestran, no se reclaman ni suman.
+  canceladas?: FacturaCancelada[];
   total: number;
   saldoCliente: number | null; // facturado − cobrado en la ventana; null si no se pudo calcular
 }
@@ -365,8 +367,7 @@ export function calcularEnvios(
       continue;
     }
 
-    const facturas = delCliente
-      .map((c) => {
+    const aFactura = (c: any) => {
         const numero = String(c?.numeroDocumento || '').trim();
         const aj = opciones.ajustes?.get(claveComprobante(numero));
         return {
@@ -379,7 +380,9 @@ export function calcularEnvios(
           importeFactura: Number(c?.importetotal) || 0,
           notasCredito: aj?.notas || [],
         };
-      })
+    };
+    const facturas = delCliente
+      .map(aFactura)
       .filter((f) => {
         if (!f.numero) return false;
         const k = claveComprobante(f.numero);
@@ -423,9 +426,18 @@ export function calcularEnvios(
       continue;
     }
 
+    const canceladas = canceladasPorNotas(
+      todasDelCliente.map(aFactura).filter((f) => {
+        const n = claveComprobante(f.numero);
+        return !opciones.cobradas?.has(n) && !opciones.saldadas?.has(n);
+      }),
+      facturas, hoy,
+    );
+
     envios.push({
       cliente,
       facturas,
+      canceladas,
       total: facturas.reduce((a, f) => a + f.importe, 0),
       saldoCliente: saldo,
     });
@@ -445,8 +457,26 @@ export function asuntoRecordatorio(envio: EnvioRecordatorio): string {
   return `Estado de cuenta — ${envio.cliente.nombre} — ${detalle} — Xavia`;
 }
 
-const rotuloResta = (r: RestaFactura) => r.tipo === 'nota'
-  ? `Nota de crédito ${r.numero}${r.fecha ? ` del ${fmtFecha(r.fecha)}` : ''}`
+// Una nota puede repartirse entre varias facturas. El cliente tiene un papel con un solo
+// importe, así que cuando va una parte se dice, con el total al lado para que lo encuentre.
+function totalesDeNotas(envio: EnvioRecordatorio): Map<string, { total: number; veces: number }> {
+  const m = new Map<string, { total: number; veces: number }>();
+  for (const f of [...envio.facturas, ...(envio.canceladas || [])]) {
+    for (const n of f.notasCredito || []) {
+      const x = m.get(n.numero) || { total: 0, veces: 0 };
+      m.set(n.numero, { total: x.total + n.importe, veces: x.veces + 1 });
+    }
+  }
+  return m;
+}
+function parteDe(numero: string, totales: ReturnType<typeof totalesDeNotas>): string {
+  const t = totales.get(numero);
+  return t && t.veces > 1 ? ` (parte de ${fmtMoneda(t.total)})` : '';
+}
+const TITULO_CANCELADAS = 'Ya canceladas con notas de crédito (no se deben, van para su control)';
+
+const rotuloResta = (r: RestaFactura, totales: ReturnType<typeof totalesDeNotas>) => r.tipo === 'nota'
+  ? `Nota de crédito ${r.numero}${r.fecha ? ` del ${fmtFecha(r.fecha)}` : ''}${parteDe(r.numero, totales)}`
   : 'Ajuste acordado';
 const montoResta = (r: RestaFactura) => `${r.importe < 0 ? '+' : '−'} ${fmtMoneda(Math.abs(r.importe))}`;
 
@@ -455,13 +485,14 @@ export function cuerpoRecordatorioHtml(envio: EnvioRecordatorio, datosPago: stri
   // "A-0002-00917 por $294.206" se lee como un recordatorio, "hace 38 días" se lee como lo
   // que es. Y el que recibe el mail puede priorizar sin tener que sacar la cuenta.
   const hoyISO = fechaArgentinaHoy();
+  const totales = totalesDeNotas(envio);
   const filas = envio.facturas.map((f) => {
     const d = diasEntre(f.fecha, hoyISO);
     // La factura va por lo que dice, y abajo lo que se le resta. El cliente compara contra
     // el papel: un importe distinto y sin explicación se lee como un error nuestro.
     const { bruto, restas } = restasDeFactura(f);
     const filasResta = restas.map((r) => `<tr style="color:#6d28d9">
-      <td colspan="3" style="padding:5px 12px 5px 26px;border-bottom:1px solid #eee">${rotuloResta(r)}</td>
+      <td colspan="3" style="padding:5px 12px 5px 26px;border-bottom:1px solid #eee">${rotuloResta(r, totales)}</td>
       <td style="padding:5px 12px;border-bottom:1px solid #eee;text-align:right">${montoResta(r)}</td>
     </tr>`).join('');
     return `<tr>
@@ -471,6 +502,14 @@ export function cuerpoRecordatorioHtml(envio: EnvioRecordatorio, datosPago: stri
       <td style="padding:7px 12px;border-bottom:1px solid #eee;text-align:right">${fmtMoneda(bruto)}</td>
     </tr>${filasResta}`;
   }).join('');
+  const canceladas = (envio.canceladas || []).map((f) => `<tr>
+      <td style="padding:5px 12px">${f.numero}</td>
+      <td style="padding:5px 12px">${fmtFecha(f.fecha)}</td>
+      <td style="padding:5px 12px;text-align:right">${fmtMoneda(f.importeFactura)}</td>
+    </tr>${f.notasCredito.map((n) => `<tr style="color:#6d28d9">
+      <td colspan="2" style="padding:3px 12px 3px 26px">Nota de crédito ${n.numero}${n.fecha ? ` del ${fmtFecha(n.fecha)}` : ''}${parteDe(n.numero, totales)}</td>
+      <td style="padding:3px 12px;text-align:right">− ${fmtMoneda(n.importe)}</td>
+    </tr>`).join('')}`).join('');
   const pago = datosPago.split('\n').filter(Boolean)
     .map((l) => `<p style="margin:0;font-size:13px;color:#111">${l}</p>`).join('');
   return `
@@ -492,6 +531,8 @@ export function cuerpoRecordatorioHtml(envio: EnvioRecordatorio, datosPago: stri
         <td style="padding:8px 12px;text-align:right;font-weight:800">${fmtMoneda(envio.total)}</td>
       </tr></tfoot>
     </table>
+    ${canceladas ? `<p style="margin:14px 0 4px;font-size:12px;font-weight:700;color:#6b7280">${TITULO_CANCELADAS}</p>
+    <table style="border-collapse:collapse;width:100%;font-size:12px;color:#6b7280;margin:0 0 14px"><tbody>${canceladas}</tbody></table>` : ''}
     ${pago ? `<div style="background:#f9fafb;border:1px solid #e5e7eb;border-radius:8px;padding:12px 14px;margin:14px 0">
       <p style="margin:0 0 6px;font-size:12px;font-weight:700;color:#6b7280;text-transform:uppercase">Datos para transferir</p>
       ${pago}
@@ -517,13 +558,22 @@ export function cuerpoRecordatorioTexto(envio: EnvioRecordatorio, datosPago: str
   // correo en texto plano, y una de las dos sin el dato sería otra vez dos versiones del
   // mismo mail diciendo cosas distintas.
   const hoyTxt = fechaArgentinaHoy();
+  const totales = totalesDeNotas(envio);
   for (const f of envio.facturas) {
     const d = diasEntre(f.fecha, hoyTxt);
     const { bruto, restas } = restasDeFactura(f);
     L.push(`  ${f.numero} · ${fmtFecha(f.fecha)} · ${d > 0 ? `${d} días` : 'hoy'} · ${fmtMoneda(bruto)}`);
-    for (const r of restas) L.push(`      ${rotuloResta(r)}: ${montoResta(r)}`);
+    for (const r of restas) L.push(`      ${rotuloResta(r, totales)}: ${montoResta(r)}`);
   }
   L.push(`  TOTAL A PAGAR: ${fmtMoneda(envio.total)}`, '');
+  if (envio.canceladas?.length) {
+    L.push(`${TITULO_CANCELADAS}:`);
+    for (const f of envio.canceladas) {
+      L.push(`  ${f.numero} · ${fmtFecha(f.fecha)} · ${fmtMoneda(f.importeFactura)}`);
+      for (const n of f.notasCredito) L.push(`      Nota de crédito ${n.numero}${n.fecha ? ` del ${fmtFecha(n.fecha)}` : ''}${parteDe(n.numero, totales)}: − ${fmtMoneda(n.importe)}`);
+    }
+    L.push('');
+  }
   if (datosPago.trim()) { L.push('Datos para transferir:'); for (const l of datosPago.split('\n').filter(Boolean)) L.push('  ' + l); L.push(''); }
   L.push('IMPORTANTE: si alguno de estos comprobantes ya está pagado, por favor envíennos el');
   L.push('comprobante de pago respondiendo este correo, así lo registramos y lo sacamos del');
@@ -593,6 +643,7 @@ export interface ResultadoCorrida {
 export async function enviarReclamoManual(args: {
   idControl: string;
   facturas: FacturaPendiente[];
+  canceladas?: FacturaCancelada[];
   usuario: string;
 }): Promise<{ ok: boolean; error?: string; enviadoA?: string; total?: number }> {
   if (!args.facturas.length) return { ok: false, error: 'No elegiste ninguna factura.' };
@@ -620,6 +671,7 @@ export async function enviarReclamoManual(args: {
     const envio: EnvioRecordatorio = {
       cliente: { id_control: String(cli.id_control).trim(), nombre, nombreXubio: cli.nombre_xubio || nombre, email, antiguedadDias: 0, antiguedadHasta: 0 },
       facturas,
+      canceladas: args.canceladas || [],
       total: facturas.reduce((a, f) => a + f.importe, 0),
       saldoCliente: null,
     };

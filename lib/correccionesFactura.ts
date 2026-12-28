@@ -232,3 +232,35 @@ export function restasDeFactura(f: {
   if (Math.abs(resto) > 2) restas.push({ tipo: 'ajuste', numero: '', fecha: '', importe: resto });
   return { bruto, restas };
 }
+
+// ── Las facturas que una nota de crédito dejó en cero ────────────────────────────────
+//
+// No se reclaman, y por eso no salían en el mail. Pero con ellas desaparecía también la nota:
+// el 28-dic-2026 Refinería contestó "falta incluir la NC 83", que ya estaba descontada en dos
+// facturas que quedaron en cero. Van aparte y sin sumar, para que el cliente encuentre todas
+// las notas que tiene en la mano.
+//
+// Solo las recientes, o las que comparten nota con una factura que sí se reclama: si no, cada
+// lunes saldría la historia entera.
+export const DIAS_CANCELADAS = 30;
+
+type NotaDeFactura = { numero: string; importe: number; fecha: string };
+export interface FacturaCancelada { numero: string; fecha: string; importeFactura: number; notasCredito: NotaDeFactura[] }
+
+export function canceladasPorNotas(
+  facturas: { numero: string; fecha: string; importe: number; importeFactura?: number; notasCredito?: NotaDeFactura[] }[],
+  listadas: { notasCredito?: NotaDeFactura[] }[],
+  hoy: string,
+): FacturaCancelada[] {
+  const limite = new Date(Date.parse(`${hoy}T12:00:00Z`) - DIAS_CANCELADAS * 86400000).toISOString().slice(0, 10);
+  const compartidas = new Set(listadas.flatMap((f) => (f.notasCredito || []).map((n) => n.numero)));
+  return facturas
+    .map((f) => ({
+      numero: f.numero, fecha: f.fecha, importe: f.importe, importeFactura: Number(f.importeFactura) || 0,
+      notasCredito: (f.notasCredito || []).filter((n) => n.importe > 0),
+    }))
+    .filter((f) => f.numero && !(f.importe > 0) && f.importeFactura > 0
+      && f.notasCredito.some((n) => n.fecha >= limite || compartidas.has(n.numero)))
+    .sort((a, b) => a.fecha.localeCompare(b.fecha))
+    .map(({ importe, ...f }) => f);
+}
