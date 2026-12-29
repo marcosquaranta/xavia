@@ -7,9 +7,7 @@ import Link from 'next/link';
 // duplicados y el acuse; meterle columnas, filtros o pestañas nuevas sería cambiarle el
 // trabajo a alguien que no lo pidió.
 //
-// A las 16 el cron las factura igual con lo que se cargó (ver api/cron/cierre-entregas),
-// así que esto no es una tarea pendiente: es saber por qué una venta de hoy todavía no
-// tiene comprobante.
+// Es saber por qué una venta de hoy todavía no tiene comprobante.
 export default function EsperandoReparto({ entregas }: { entregas: { cliente: string; sucursal: string }[] }) {
   if (!entregas.length) return null;
   const n = entregas.length;
@@ -26,7 +24,7 @@ export default function EsperandoReparto({ entregas }: { entregas: { cliente: st
         {n > 8 ? ` y ${n - 8} más` : ''}.
       </div>
       <div style={{ fontSize: '12px', color: '#a16207', marginTop: '6px' }}>
-        Si nadie las confirma, se facturan solas a las 14 con lo que se cargó.{' '}
+        No se facturan hasta que les des el OK.{' '}
         <Link href="/reparto" style={{ color: '#92400e', fontWeight: 700 }}>Ver las entregas del día</Link>
       </div>
     </div>

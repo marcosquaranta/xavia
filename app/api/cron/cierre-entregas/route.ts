@@ -11,7 +11,8 @@ import {
 import { getComprobantes } from '@/lib/xubio';
 import { nombreClienteComprobante } from '@/lib/recordatoriosCobro';
 import { leerEntregas } from '@/lib/entregasServer';
-import { emitirPendientes } from '@/lib/facturacionEmitir';
+import { emitirPendientes, esperaLaManana } from '@/lib/facturacionEmitir';
+import { enviarMail } from '@/lib/recordatoriosCobro';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { destinatariosDe } from '@/lib/avisosConfig';
 import { precioFinal } from '@/lib/estadisticasVentas';
@@ -40,10 +41,10 @@ const BASE = 'https://xavia-self.vercel.app';
 //
 // Dos cosas, en este orden:
 //
-//  1. Se factura todo lo que se cargó y nadie confirmó, con las cantidades que se cargaron.
-//     Esto es lo que hace que la herramienta no pueda romper nada: el día que el reparto no
-//     use el celular, la facturación del día sale igual, como salía antes de que esto
-//     existiera. El único costo es que esas facturas salen a las 14 y no a la mañana.
+//  1. Sale la factura de los clientes que se facturan solos (`comprobante_diferido`, hoy La
+//     Gallega) si la pasada de la mañana no la hizo: su venta se cargó tarde, o falló. La
+//     necesitan sí o sí en el día. Las de todos los demás esperan el OK en Facturación
+//     (Marcos, 29-dic-2026; ver lib/facturasListas.ts), confirmadas o no.
 //
 //  2. Sale el mail de diferencias.
 //
@@ -102,9 +103,13 @@ export async function GET(req: NextRequest) {
     const trabadas = trabadasEnPendiente(ventas, hoy);
     const rescatadas: { numero: string; cliente: string; fecha: string }[] = [];
     const devueltasALaCola: string[] = [];
+    const paraMirar: string[] = [];
     if (trabadas.length && !soloVer) {
       const fechas = trabadas.map((t) => t.fecha).sort();
-      const comps = await getComprobantes(fechas[0], hoy).catch(() => [] as any[]);
+      // Sin poder leer Xubio no se decide nada: devolver a la lista una venta que ya tiene
+      // factura es invitar a emitirla otra vez. Queda para mañana.
+      const comps = await getComprobantes(fechas[0], hoy).catch(() => null);
+      const extras = await readSheet<{ numero_nuevo: string }>('FacturasPorCorreccion').catch(() => []);
       const norm = (x: any) => String(x || '').trim().toUpperCase()
         .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ');
       const nombrePorId = new Map(clientes.map((c) => [String(c.id_control), norm(c.nombre_xubio || c.nombre_display)]));
@@ -112,16 +117,20 @@ export async function GET(req: NextRequest) {
       // Un comprobante por cliente y fecha. Si hay varios del mismo día —dos sucursales—
       // se van tomando de a uno para no escribir el mismo número en las dos filas.
       const disponibles = new Map<string, string[]>();
-      for (const c of comps as any[]) {
+      const porCliente = new Map<string, { fecha: string; numero: string }[]>();
+      for (const c of (comps || []) as any[]) {
         if (Number(c?.tipo) !== 1) continue;
-        const k = `${String(c?.fecha || '').slice(0, 10)}__${norm(nombreClienteComprobante(c))}`;
+        const nom = norm(nombreClienteComprobante(c));
+        porCliente.set(nom, [...(porCliente.get(nom) || []), { fecha: String(c?.fecha || '').slice(0, 10), numero: String(c?.numeroDocumento || '') }]);
+        const k = `${String(c?.fecha || '').slice(0, 10)}__${nom}`;
         if (!disponibles.has(k)) disponibles.set(k, []);
         disponibles.get(k)!.push(String(c?.numeroDocumento || ''));
       }
       // Los números que las OTRAS filas ya tienen escritos no se pueden reasignar.
       const yaUsados = new Set(ventas.map((v) => String(v.exportado || '').trim()).filter((x) => x && x !== 'PENDIENTE'));
+      for (const x of extras) yaUsados.add(String(x.numero_nuevo || '').trim());
       const updatesTrabadas: any[] = [];
-      for (const t of trabadas) {
+      for (const t of comps ? trabadas : []) {
         const k = `${t.fecha}__${nombrePorId.get(t.id_control) || ''}`;
         const libres = (disponibles.get(k) || []).filter((n) => n && !yaUsados.has(n));
         const numero = libres[0];
@@ -134,6 +143,10 @@ export async function GET(req: NextRequest) {
           // cliente y la misma fecha saldria facturada de nuevo en esta misma corrida.
           const fr = filas.get(t.id_venta);
           if (fr) (fr as any).exportado = numero;
+        } else if ((porCliente.get(nombrePorId.get(t.id_control) || '') || []).some((c) => c.fecha > t.fecha && c.numero && !yaUsados.has(c.numero))) {
+          // La factura se fecha el día que se aprueba, no el de la venta. Si ese cliente tiene
+          // una posterior que no es de ninguna venta, puede ser esta: lo mira una persona.
+          paraMirar.push(`${t.id_control} ${t.fecha}`);
         } else {
           updatesTrabadas.push({ keyValue: t.id_venta, fila: filaDe(filas.get(t.id_venta)), updates: { exportado: '' } });
           devueltasALaCola.push(`${t.id_control} ${t.fecha}`);
@@ -154,81 +167,40 @@ export async function GET(req: NextRequest) {
     // la tomaba nadie: su fecha ya no era "hoy". Se quedaba colgada hasta que alguien la
     // veía en el historial. Qué entra y qué no —y por qué— está en atrasadasSinFacturar.
     const atrasadas = atrasadasSinFacturar(ventas, entregas, hoy, (v) => tieneCantidad(v, claves));
-    const pendientes = [...delDia, ...atrasadas];
+    const solas = new Set(clientes.filter((c) => esperaLaManana(c)).map((c) => String(c.id_control)));
+    const pendientes = [...delDia, ...atrasadas].filter((p) => solas.has(p.id_control));
+    const esperanOk = delDia.filter((p) => !solas.has(p.id_control));
     let emitidas: any[] = [];
     let errores: any[] = [];
-    // Lo que no entró en el tiempo de esta corrida. No es un error: no se tocó, y la
-    // próxima corrida lo factura sola. Se informa igual —si aparece seguido, el problema
-    // es que la cola no entra en una corrida y hay que partirla de otra forma.
-    let sinTiempo: string[] = [];
-    if (pendientes.length && !soloVer) {
-      // ── Se marca de a poco, y solo lo que se va a emitir ahora ─────────────────
-      //
-      // Antes se marcaban TODAS las filas en 'PENDIENTE' de una y después se emitía una por
-      // una. El día que Vercel mata la función a mitad de la cola —y la mata, pasó el
-      // 11-dic-2026— lo que queda es lo peor posible: las que no se alcanzaron a emitir
-      // quedan marcadas igual, y todo lo que busca ventas sin facturar las saltea porque
-      // ya tienen algo escrito en `exportado`. Desaparecen.
-      //
-      // Ese día se cortó antes de Pacheco, CARNES y CARLOS AVALLE. Al otro día hubo que
-      // facturarlas a mano, y con Avalle salió peor: terminó con tres facturas por la
-      // misma entrega.
-      //
-      // Ahora se marca y se emite de a tandas chicas, y antes de cada tanda se mira el
-      // reloj. Lo que no entra en el presupuesto de tiempo NO se marca: queda con
-      // `exportado` vacío, que es la verdad —no se facturó— y lo toma sola la próxima
-      // corrida por el camino de siempre (`atrasadasSinFacturar`). Nadie tiene que
-      // rescatar nada a mano.
-      //
-      // El presupuesto es menor que el maxDuration a propósito: tiene que sobrar tiempo
-      // para contestar y para mandar el mail que avisa qué quedó afuera.
-      const INICIO = Date.now();
-      const PRESUPUESTO_MS = 230_000;
-      const POR_TANDA = 3;
-
+    if (!soloVer) {
       const filas = new Map(ventas.map((v) => [String(v.id_venta), v]));
-
-      // ── Nunca dos rondas sobre la misma venta ────────────────────────────
-      //
-      // Los crons de Vercel no salen puntuales: se los ha visto arrancar 40 minutos tarde
-      // (la factura de La Gallega del 10-dic salió 11:41 para un cron de las 11:00). O sea
-      // que la ronda de las 14:15 puede empezar con la de las 14 todavía corriendo.
-      //
-      // Si las dos miran el mismo cliente y la misma fecha, las dos le emiten factura. Eso
-      // es exactamente el duplicado que todo esto viene a evitar, así que la regla es
-      // simple: un par cliente+fecha que YA tiene alguna fila en 'PENDIENTE' no se toca.
-      // O lo está emitiendo la otra ronda, o quedó trabado y lo resuelve el rescate de
-      // arriba mañana. En los dos casos, meter mano acá solo puede empeorarlo.
-      const yaEnVuelo = new Set(
-        ventas.filter((v) => String(v.exportado || '').trim().toUpperCase() === 'PENDIENTE')
-          .map((v) => `${String(v.id_control)}||${soloDia(v.fecha)}`),
-      );
-      const aFacturar = pendientes.filter((p) => !yaEnVuelo.has(`${p.id_control}||${p.fecha}`));
-
-      for (let i = 0; i < aFacturar.length; i += POR_TANDA) {
-        const tanda = aFacturar.slice(i, i + POR_TANDA);
-        if (Date.now() - INICIO > PRESUPUESTO_MS) {
-          sinTiempo = aFacturar.slice(i).map((p) => `${nombreClienteVisible(clientes.find((c) => String(c.id_control) === String(p.id_control)) as any) || p.id_control}${p.sucursal ? ` (${p.sucursal})` : ''} · ${p.fecha}`);
-          break;
+      const claveSet = new Set(pendientes.map((p) => `${p.id_control}||${p.sucursal}||${p.fecha}`));
+      const aMarcar = ventas.filter((v) => !String(v.exportado || '').trim() && tieneCantidad(v, claves)
+        && claveSet.has(`${String(v.id_control)}||${String(v.sucursal || '')}||${soloDia(v.fecha)}`));
+      if (aMarcar.length) await batchUpdateRows('Ventas', 'id_venta', aMarcar.map((v) => ({
+        keyValue: String(v.id_venta), fila: filaDe(filas.get(String(v.id_venta))), updates: { exportado: 'PENDIENTE' },
+      })));
+      // Las recién marcadas y las que ya estaban en la cola. Dos rondas a la vez no emiten dos
+      // veces: el turno se saca por venta (ver lib/emisionReserva.ts).
+      const marcadas = new Set(aMarcar.map((v) => String(v.id_venta)));
+      const deHoy = ventas.filter((v) => solas.has(String(v.id_control)) && soloDia(v.fecha) <= hoy && tieneCantidad(v, claves)
+        && (marcadas.has(String(v.id_venta)) || String(v.exportado || '').trim() === 'PENDIENTE'));
+      if (deHoy.length) {
+        const r = await emitirPendientes(null, { soloDiferidos: true, idsVenta: deHoy.map((v) => String(v.id_venta)) });
+        emitidas = r.emitidas;
+        errores = r.errores.filter((e) => !e.enCurso);
+        if (emitidas.length || (errores.length && !segundaRonda)) {
+          const lineas = [
+            ...emitidas.map((e: any) => `${e.cliente}: factura ${e.numero}, ${e.mailEnviado ? `enviada a ${e.mailEnviado}` : 'NO se le pudo mandar al cliente'}.`),
+            ...errores.map((e: any) => `${e.cliente}: NO salió. ${e.error}`),
+          ];
+          await enviarMail({
+            to: destinatariosDe('email_factura_al_cargar', config as any),
+            asunto: errores.length ? '⚠ No salió la factura de un cliente que va en el día' : `Factura del día: ${emitidas.map((e: any) => e.cliente).join(', ')}`,
+            html: `<div style="font-family:system-ui,Arial,sans-serif;font-size:14px;color:#111">${lineas.map((l) => `<p style="margin:0 0 8px">${l}</p>`).join('')}</div>`,
+            texto: lineas.join('\n'),
+          });
         }
-        // La clave lleva la FECHA además del cliente y la sucursal: sin eso, marcar lo
-        // atrasado de ayer arrastraría también la venta de hoy del mismo cliente, que
-        // todavía está esperando al reparto.
-        const claveSet = new Set(tanda.map((p) => `${p.id_control}||${p.sucursal}||${p.fecha}`));
-        const updates = ventas
-          .filter((v) => !String(v.exportado || '').trim()
-            && tieneCantidad(v, claves)
-            && claveSet.has(`${String(v.id_control)}||${String(v.sucursal || '')}||${soloDia(v.fecha)}`))
-          .map((v) => ({ keyValue: String(v.id_venta), fila: filaDe(filas.get(String(v.id_venta))), updates: { exportado: 'PENDIENTE' } }));
-        if (updates.length) await batchUpdateRows('Ventas', 'id_venta', updates);
-        // En memoria también: si no, la tanda siguiente vuelve a ver estas filas vacías.
-        for (const u of updates) {
-          const f = filas.get(String(u.keyValue));
-          if (f) (f as any).exportado = 'PENDIENTE';
-        }
-        const r = await emitirPendientes(null, { pares: tanda.map((p) => ({ id_control: p.id_control, fecha: p.fecha })) });
-        emitidas = [...emitidas, ...r.emitidas];
-        errores = [...errores, ...r.errores];
       }
     }
 
@@ -281,11 +253,9 @@ export async function GET(req: NextRequest) {
       ...p, cliente: nombreDe.get(p.id_control) || p.id_control, articulo: etiqueta(p.key),
     }));
 
-    const autosHoy = soloVer ? pendientes : emitidas.map((x: any) => ({ id_control: String(x.id_control || ''), cliente: x.cliente || '', fecha: hoy }));
-
     const resumen = {
       hoy,
-      sinConfirmar: delDia.length,
+      sinConfirmar: esperanOk.length,
       atrasadas: atrasadas.length,
       diasArrastre: DIAS_ARRASTRE_CIERRE,
       emitidas: emitidas.length,
@@ -294,16 +264,12 @@ export async function GET(req: NextRequest) {
       // mitad: si esto aparece seguido, algo esta fallando antes y hay que mirarlo.
       rescatadas,
       devueltasALaCola,
-      // Lo que no entró en el tiempo de esta corrida. Queda sin tocar y lo factura sola la
-      // próxima. Si aparece seguido, la cola ya no entra en una corrida.
-      sinTiempo,
+      paraMirar,
       errores: [
         ...errores.map((e: any) => `${e.cliente || e.id_control}: ${e.error}`),
         ...rescatadas.map((r) => `Quedo trabada en PENDIENTE y ya estaba emitida en Xubio: se le escribio ${r.numero} (cliente ${r.cliente}, ${r.fecha}).`),
         ...devueltasALaCola.map((d) => `Quedo trabada en PENDIENTE y NO estaba en Xubio: volvio a la cola para facturarse (${d}).`),
-        ...(sinTiempo.length
-          ? [`No alcanzo el tiempo de esta corrida para ${sinTiempo.length}: ${sinTiempo.join(' · ')}. NO quedaron marcadas, asi que las factura sola la proxima corrida — o se pueden facturar ahora desde Ventas.`]
-          : []),
+        ...paraMirar.map((d) => `Quedo trabada en PENDIENTE y puede haber salido con otra fecha: mirar en Xubio antes de volver a facturarla (${d}).`),
       ],
       confirmadas: enVentana.length,
       rechazadas: rechazos.length,
@@ -318,7 +284,7 @@ export async function GET(req: NextRequest) {
 
     // Sale cuando hubo reparto: alguien confirmó algo, o se facturó solo a las 14. Un día
     // sin nada de eso —un domingo, un feriado— no genera mail.
-    if (!enVentana.length && !autosHoy.length) {
+    if (!enVentana.length && !esperanOk.length) {
       return NextResponse.json({ ok: true, enviado: false, motivo: 'no hubo reparto', ...resumen });
     }
     if (!process.env.RESEND_API_KEY) return NextResponse.json({ ok: false, error: 'RESEND_API_KEY no configurada', ...resumen }, { status: 500 });
@@ -334,28 +300,13 @@ export async function GET(req: NextRequest) {
           ${enVentana.length} ${enVentana.length === 1 ? 'entrega confirmada' : 'entregas confirmadas'} en las últimas 24 horas·
           ${rechazos.length ? `<strong style="color:#b91c1c">${rechazos.length} ${rechazos.length === 1 ? 'rechazada' : 'rechazadas'}</strong> · ` : ''}
           ${recientes.length} con diferencias ·
-          ${autosHoy.length} ${autosHoy.length === 1 ? 'se facturó sola' : 'se facturaron solas'} a las 14 porque nadie las confirmó.
+          ${esperanOk.length} de hoy sin confirmar${esperanOk.length ? `: ${esperanOk.map((p) => `${nombreDe.get(p.id_control) || p.id_control}${p.sucursal && p.sucursal !== nombreDe.get(p.id_control) ? ` (${p.sucursal})` : ''}`).join(', ')}` : ''}.
         </p>
-
-        ${atrasadas.length ? `
-        <div style="background:#fffbeb;border:1px solid #fcd34d;border-radius:8px;padding:13px 15px;margin-bottom:18px">
-          <div style="font-size:14px;font-weight:800;color:#92400e;margin-bottom:6px">
-            ${atrasadas.length === 1 ? 'Una venta de días anteriores' : `${atrasadas.length} ventas de días anteriores`} que habían quedado sin facturar
-          </div>
-          <div style="font-size:12.5px;color:#78350f;line-height:1.6">
-            Se cargaron después del cierre de su día, así que ese día nadie las tomó. Salieron ahora, con las
-            cantidades cargadas. Se barren hasta ${DIAS_ARRASTRE_CIERRE} días para atrás; lo más viejo que eso
-            sigue en el historial de Ventas, para mirarlo y facturarlo a mano.
-          </div>
-          <ul style="margin:8px 0 0;padding-left:18px;font-size:12.5px;color:#78350f;line-height:1.6">
-            ${atrasadas.slice(0, 15).map((a) => `<li><strong>${nombreDe.get(a.id_control) || a.id_control}</strong>${a.sucursal ? ` (${a.sucursal})` : ''} — venta del ${a.fecha}</li>`).join('')}
-          </ul>
-        </div>` : ''}
 
         ${rechazos.length ? `
         <div style="background:#fef2f2;border:1px solid #fecaca;border-left:4px solid #b91c1c;border-radius:8px;padding:13px 15px;margin-bottom:18px">
           <div style="font-size:15px;font-weight:800;color:#b91c1c;margin-bottom:6px">
-            ${rechazos.length === 1 ? 'Un pedido rechazado' : `${rechazos.length} pedidos rechazados`} — no se entregó nada y no se facturó
+            ${rechazos.length === 1 ? 'Un pedido rechazado' : `${rechazos.length} pedidos rechazados`} — no se entregó nada y no se factura
           </div>
           <ul style="margin:0;padding-left:18px;font-size:13px;color:#7f1d1d;line-height:1.65">
             ${rechazos.map((e) => `<li><strong>${nombreDe.get(e.id_control) || e.id_control}</strong>${e.sucursal ? ` (${e.sucursal})` : ''}: ${
@@ -367,10 +318,10 @@ export async function GET(req: NextRequest) {
         ${filas.length ? `
         <div style="background:${totalPlata < 0 ? '#fef2f2' : '#f0fdf4'};border:1px solid ${totalPlata < 0 ? '#fecaca' : '#bbf7d0'};border-radius:8px;padding:13px 15px;margin-bottom:18px">
           <div style="font-size:15px;font-weight:800;color:${totalPlata < 0 ? '#b91c1c' : '#166534'}">
-            Se facturaron ${fmt(totalPlata)} ${totalPlata < 0 ? 'menos' : 'más'} de lo que se había cargado
+            Se entregaron ${fmt(totalPlata)} ${totalPlata < 0 ? 'menos' : 'más'} de lo que se había cargado
           </div>
           <div style="font-size:12.5px;color:#6b7280;line-height:1.5;margin-top:4px">
-            Valorizado con el precio de cada cliente, con IVA incluido: es lo que se facturó de más o de menos.
+            Valorizado con el precio de cada cliente, con IVA incluido.
           </div>
         </div>
 
@@ -421,8 +372,7 @@ export async function GET(req: NextRequest) {
         })()}
 
         <p style="margin:0;font-size:11.5px;color:#9ca3af;line-height:1.55">
-          Lo que se entregó ya quedó en la venta y en la factura: esta lista es para ver si hay algo que corregir
-          hacia atrás, no una tarea pendiente. Lo rechazado no se facturó.
+          Lo que se entregó ya quedó en la venta, y la factura sale con eso. Lo rechazado no se factura.
         </p>
       </div>`;
 

@@ -285,7 +285,7 @@ export const ACCIONES_VENTAS: Accion[] = [
       }
 
       const advertencias: string[] = [
-        'La venta queda CARGADA, no facturada: sale cuando el reparto confirme la entrega, o a las 14.',
+        'La venta queda CARGADA, no facturada: la factura espera el OK en Facturación.',
         ...(fecha < hoy ? [`Ojo: el ${fecha} ya pasó. Si ese día ya se facturó, no se va a guardar y te aviso.`] : []),
         ...pisa,
         ...supuestos,

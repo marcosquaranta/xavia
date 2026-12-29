@@ -14,10 +14,10 @@ export default async function NotasPendientesPage() {
     <>
       <Header user={user} current="ventas" />
       <div className="container">
-        <h1 className="page-title">Notas de crédito para aprobar</h1>
+        <h1 className="page-title">Correcciones para aprobar</h1>
         <p className="page-subtitle">
-          Ninguna nota de crédito sale sola. Acá se decide: hasta que no aprietes,
-          no se emite el CAE ni le llega nada al cliente.
+          Lo que cambió después de facturar: notas de crédito y facturas por la diferencia.
+          Ninguna sale sola; hasta que no aprietes, al cliente no le llega nada.
         </p>
         <div className="card">
           <PendientesManager />

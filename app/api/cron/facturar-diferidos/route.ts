@@ -7,6 +7,8 @@ import { fechaArgentinaHoy } from '@/lib/ocupacion';
 import { destinatariosDe } from '@/lib/avisosConfig';
 import { nombreClienteVisible } from '@/lib/clientes';
 import { clavesDeVenta, tieneCantidad } from '@/lib/clavesVenta';
+import { motivosDe } from '@/lib/facturasListas';
+import { LABELS_LARGOS } from '@/lib/articulos';
 
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
@@ -115,7 +117,11 @@ export async function GET(req: NextRequest) {
           : 'Ningún cliente tiene comprobante_diferido = SI en la ficha.',
       });
     }
-    if (soloVer) return NextResponse.json({ ok: true, ver: true, facturaria: cola });
+    // Sale igual —la necesitan en el día—, pero si la venta parece repetida o fuera de lo
+    // común el mail lo dice, para corregirla enseguida.
+    const dudas = enCola.flatMap((v) => motivosDe(v, ventas, claves, (k) => LABELS_LARGOS[k] || k)
+      .map((m) => `${nombreDe.get(v.id_control) || v.id_control}: ${m.texto}`));
+    if (soloVer) return NextResponse.json({ ok: true, ver: true, facturaria: cola, dudas });
 
     // Los días exactos que se miraron, y ninguno más: entre el recuento de arriba y la
     // emisión no puede aparecer una venta para mañana y colarse en esta pasada.
@@ -163,6 +169,9 @@ export async function GET(req: NextRequest) {
         </tr>
         ${filasOk}
       </table>` : ''}
+      ${dudas.length ? `<div style="background:#fffbeb;border-left:3px solid #d97706;padding:12px 14px;margin:0 0 20px;font-size:13px;color:#92400e">
+        <strong>Salió, pero conviene mirarla:</strong><br>${dudas.join('<br>')}
+      </div>` : ''}
       ${errores.length ? `<div style="background:#fef2f2;border-left:3px solid #dc2626;padding:12px 14px;margin:0 0 20px">
         <p style="margin:0 0 8px;font-size:13px;color:#991b1b;font-weight:600">
           ${errores.length} no se pudo emitir — la venta sigue PENDIENTE y se reintenta desde Facturación
@@ -183,7 +192,7 @@ export async function GET(req: NextRequest) {
         from: 'Xavia App <ventas@xavia.com.ar>',
         to: destinatarios,
         subject: `Facturas de la mañana — ${emitidas.length} emitida${emitidas.length === 1 ? '' : 's'}`
-          + `${errores.length ? ` · ${errores.length} CON ERROR` : ''}`,
+          + `${errores.length ? ` · ${errores.length} CON ERROR` : ''}${dudas.length ? ' · conviene mirarla' : ''}`,
         html,
       }),
     });

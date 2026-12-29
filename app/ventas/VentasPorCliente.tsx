@@ -81,7 +81,6 @@ export default function VentasPorCliente({
   // precargan. La pregunta no es "¿es de hoy?": una venta cargada para mañana tampoco es
   // de hoy, y emitirla sería facturar una entrega que no ocurrió (pasó el 13-dic-2026).
   // Argentina no tiene horario de verano, así que el offset es siempre -3.
-  const yaPaso = fecha < new Date(Date.now() - 3 * 3600 * 1000).toISOString().slice(0, 10);
   const [abierto, setAbierto] = useState<string | null>(null);
   const [buscar, setBuscar] = useState('');
   const [errorDe, setErrorDe] = useState<Record<string, string>>({});
@@ -329,16 +328,8 @@ export default function VentasPorCliente({
                     <strong style={{ fontSize: '13.5px', color: c.importe > 0 ? '#166534' : '#9ca3af' }}>
                       {c.importe > 0 ? fmt$(c.importe) : 'Sin cargar'}
                     </strong>
-                    {/* Qué hace Confirmar, que NO es lo mismo según el día.
-                        En la venta de HOY deja la venta cargada, y la factura sale cuando
-                        el reparto confirma el remito o a las 14. En una venta de un día
-                        pasado emite ahí mismo, porque no hay ningún reparto que esperar.
-                        El cartel decía siempre "se emite en AFIP": en la carga del día eso
-                        no es cierto, y hace creer que ya salió algo que todavía no salió. */}
                     <span style={{ fontSize: '10.5px', color: '#9ca3af' }}>
-                      {!yaPaso
-                        ? <>Confirmar <strong>guarda la venta</strong>. La factura sale cuando el reparto confirme la entrega, o a las 14.</>
-                        : <>Confirmar <strong>factura este cliente</strong> en Xubio. Se emite en AFIP y no se deshace.</>}
+                      Confirmar <strong>guarda la venta</strong>. La factura espera el OK en Facturación.
                     </span>
                     {/* ── Confirmar ───────────────────────────────────────────────────
                         Confirmar FACTURA este cliente, ahí mismo. Antes se cargaba todo el
@@ -388,16 +379,13 @@ export default function VentasPorCliente({
                                 carga de ventas no pongamos más facturar, sino precargar.
                                 Así queda clara la diferencia".)
 
-                                En una fecha pasada sí emite ahí mismo, porque no hay ningún
-                                reparto que esperar, y ahí el botón dice "Facturar".
-
                                 Un cliente de varias sucursales va entero, y el botón lo
                                 dice: "Precargar" a secas, estando parado en una sucursal, se
                                 lee como que va solo esa. */}
-                            {trabajando ? (!yaPaso ? 'Precargando…' : 'Facturando…')
+                            {trabajando ? 'Precargando…'
                               : sucursalesDe(f.id_control).length > 1
-                                ? `${!yaPaso ? 'Precargar' : 'Facturar'} las ${sucursalesDe(f.id_control).length} sucursales`
-                                : !yaPaso ? 'Precargar' : 'Facturar'}
+                                ? `Precargar las ${sucursalesDe(f.id_control).length} sucursales`
+                                : 'Precargar'}
                           </button>
                         </span>
                       );

@@ -12,6 +12,7 @@ import { evolucionVentaPorArticulo, resumenMesActual } from '@/lib/estadisticasV
 import { generarAlertas, motivoAlertaCosecha, alertasStockBajo, alertaEnergiaPendiente, type MotivoAlertaCosecha } from '@/lib/alertasPanel';
 import { HOJA_ENERGIA, type ConsumoEnergiaRow } from '@/lib/consumoEnergia';
 import { leerPendientes } from '@/lib/notasPendientes';
+import { leerListas } from '@/lib/facturasListasServer';
 import { leerDescartes, sinDescartadas } from '@/lib/alertasDescartadas';
 import DescartarAlerta from '@/components/DescartarAlerta';
 import { calcularDriversMes } from '@/lib/usoTeorico';
@@ -321,13 +322,26 @@ export default async function PanelPage() {
   // no puede sacar.
   if (user.rol === 'admin') {
     try {
+      const { listas, hoy } = await leerListas();
+      // Las de hoy sin confirmar no son una tarea: todavía se están entregando.
+      const paraOk = listas.filter((l) => l.fecha < hoy || l.grupo !== 'sin_confirmar');
+      if (paraOk.length) {
+        alertas = [...alertas, {
+          tipo: 'warn' as const,
+          msg: `${paraOk.length === 1 ? 'Hay una entrega' : `Hay ${paraOk.length} entregas`} para facturar esperando tu OK.`,
+          href: '/facturacion',
+          categoria: 'general' as const,
+        }];
+      }
+    } catch {}
+    try {
       const esperando = (await leerPendientes()).filter((n) => String(n.estado || 'pendiente').trim() === 'pendiente');
       if (esperando.length) {
         alertas = [...alertas, {
           tipo: 'warn' as const,
           msg: esperando.length === 1
-            ? `Hay una nota de crédito esperando tu aprobación (${esperando[0].cliente}). Al cliente todavía no le llegó nada.`
-            : `Hay ${esperando.length} notas de crédito esperando tu aprobación. A los clientes todavía no les llegó nada.`,
+            ? `Hay una corrección de una factura esperando tu aprobación (${esperando[0].cliente}). Al cliente todavía no le llegó nada.`
+            : `Hay ${esperando.length} correcciones de facturas esperando tu aprobación. A los clientes todavía no les llegó nada.`,
           href: '/notas-pendientes',
           categoria: 'general' as const,
         }];

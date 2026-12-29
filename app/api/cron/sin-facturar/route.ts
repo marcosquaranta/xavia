@@ -58,7 +58,9 @@ export async function GET(req: NextRequest) {
     //
     // Las viejas no desaparecen: siguen en Ventas y en el historial, que es donde se las
     // mira cuando uno decide ponerse con eso.
-    const lista = paraElMail(todas) as typeof todas;
+    // Las que nadie facturó todavía van en el mail de las que esperan el OK (ver
+    // api/cron/facturas-listas). Acá quedan las que se mandaron a Xubio y no salieron.
+    const lista = (paraElMail(todas) as typeof todas).filter((p) => p.mandadaYFallo);
     const viejas = todas.length - lista.length;
 
     if (!lista.length) {

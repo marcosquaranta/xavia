@@ -164,7 +164,7 @@ export async function GET(req: NextRequest) {
         </div>` : ''}
 
         <p style="margin:14px 0 0;font-size:11.5px;color:#9ca3af;line-height:1.5">
-          Lo de hoy y lo de ayer no entra: una venta recién cargada se factura sola a las 14 cuando el reparto confirma,
+          Lo de hoy y lo de ayer no entra: una venta recién cargada espera el OK en Facturación,
           y reclamarla sería un mail por día. ${r.totalPendientes > vencidos.length ? `Hay ${r.totalPendientes - vencidos.length} cargada${r.totalPendientes - vencidos.length === 1 ? '' : 's'} más sin facturar, todas de menos de ${DIAS_PARA_AVISAR} días.` : ''}
         </p>
 

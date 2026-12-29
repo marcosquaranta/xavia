@@ -57,7 +57,9 @@ export default function PendientesManager() {
     // Lo que se está por hacer, dicho entero y antes. Emitir una nota de crédito mueve
     // plata en la cuenta del cliente y le manda un comprobante fiscal: las dos cosas se
     // deshacen a mano y con otro comprobante.
-    const texto = aprobar
+    const texto = aprobar && n.tipo === 'factura_extra'
+      ? `Se va a emitir una factura más a ${n.cliente} por lo que se entregó y no estaba en ${n.numero_factura}.\n\n${n.detalle || ''}\n\n¿Confirmás?`
+      : aprobar
       ? `Se va a emitir la nota de crédito de ${n.cliente}${Number(n.importe) > 0 ? ` por ${fmt$(n.importe)}` : ''}`
         + `, pedir el CAE a AFIP y mandársela al cliente por mail.\n\n${n.detalle || ''}\n\n¿Confirmás?`
       : `No se le va a mandar nada al cliente.\n\nOjo: si esta nota ya existe en Xubio, sigue existiendo allá — rechazar acá solo frena el envío.\n\n¿Confirmás?`;
@@ -100,7 +102,7 @@ export default function PendientesManager() {
 
       {!pendientes.length && (
         <p style={{ color: '#6b7280', fontSize: '14px' }}>
-          No hay ninguna nota de crédito esperando. Cuando el reparto confirme una entrega con menos
+          No hay ninguna corrección esperando. Cuando el reparto confirme una entrega distinta
           de lo facturado, o aparezca una nota emitida directo en Xubio, va a aparecer acá y te
           llega un mail.
         </p>
@@ -116,7 +118,9 @@ export default function PendientesManager() {
               <div style={{ fontWeight: 700, fontSize: '15px' }}>{n.cliente}</div>
               <div style={{ fontSize: '13px', color: '#374151', marginTop: '3px' }}>{n.detalle || 'sin detalle'}</div>
               <div style={{ fontSize: '11.5px', color: '#92400e', marginTop: '5px' }}>
-                {n.tipo === 'enviar'
+                {n.tipo === 'factura_extra'
+                  ? 'El reparto dejó más de lo facturado. Aprobar emite otra factura por la diferencia.'
+                  : n.tipo === 'enviar'
                   ? 'Se emitió directo en Xubio, no desde la app. Aprobar le pide el CAE y se la manda al cliente.'
                   : 'La pidió el reparto. Todavía no existe en Xubio: aprobar la emite, le pide el CAE y se la manda.'}
               </div>

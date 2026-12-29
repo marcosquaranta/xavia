@@ -4,6 +4,7 @@ import { getCurrentUser } from '@/lib/auth';
 import { batchUpdateRows, filaDe, readSheet, updateRow } from '@/lib/sheets';
 import { leerPendientes, marcarResuelta, type NotaPendiente } from '@/lib/notasPendientes';
 import { emitirNCPorCorreccion, HOJA_NOTAS, ORIGEN_NC } from '@/lib/notaCredito';
+import { emitirFacturaPorCorreccion } from '@/lib/facturaCorreccion';
 import { solicitarCae, enviarComprobantePorMail, transaccionidPorNumero } from '@/lib/xubio';
 
 export const dynamic = 'force-dynamic';
@@ -58,6 +59,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, estado: 'rechazada' });
     }
 
+    // Se cierra ANTES de emitir. Si el pedido se corta por la mitad no queda abierto para
+    // apretarlo de nuevo: la factura pudo haber salido.
+    if (String(nota.tipo).trim() === 'factura_extra') {
+      if (!(await marcarResuelta(idPedido, { estado: 'emitiendo', resuelto_por: user.email, fecha_resuelto: ahora }))) {
+        return NextResponse.json({ error: 'No se pudo anotar en la planilla, así que no se emitió nada. Probá de nuevo.' }, { status: 500 });
+      }
+      const payload = parse(nota.payload);
+      const f = await emitirFacturaPorCorreccion({
+        numeroOriginal: String(nota.numero_factura || ''), altas: Array.isArray(payload?.altas) ? payload.altas : [], usuario: user.email,
+      }).catch((e: any) => ({ ok: false, error: e?.message || 'error' } as any));
+      if (f.ok) await actualizarVentas(payload?.ventas);
+      const detalle = f.ok
+        ? `Factura ${f.numero} emitida por la diferencia. El CAE y el mail al cliente salen solos a las 15.`
+        : `No se pudo emitir: ${f.error}. Antes de volver a hacerla, fijate en Xubio que no haya salido.`;
+      await marcarResuelta(idPedido, { estado: f.ok ? 'aprobada' : 'error', resultado: detalle, motivo: f.ok ? '' : detalle });
+      return f.ok ? NextResponse.json({ ok: true, estado: 'aprobada', detalle }) : NextResponse.json({ error: detalle }, { status: 400 });
+    }
+
     const r = await ejecutar(nota, user.email);
 
     // ── Si la nota YA salió y falló lo de después ───────────────────────────────
@@ -93,6 +112,24 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true, estado: 'aprobada', detalle: r.detalle });
   } catch (e: any) {
     return NextResponse.json({ error: e?.message || 'error' }, { status: 500 });
+  }
+}
+
+async function actualizarVentas(upds: any): Promise<void> {
+  if (!Array.isArray(upds) || !upds.length) return;
+  try {
+    const ventas = await readSheet<any>('Ventas');
+    const filas = new Map(ventas.map((v: any) => [String(v.id_venta), v]));
+    await batchUpdateRows('Ventas', 'id_venta', upds.map((u: any) => ({
+      keyValue: String(u.id_venta),
+      fila: filaDe(filas.get(String(u.id_venta))),
+      updates: u.updates || {},
+    })));
+  } catch (e: any) {
+    // El comprobante ya salió: eso es lo irreversible y salió bien. Que la venta no se haya
+    // podido actualizar es un arreglo de planilla, no un motivo para dar todo por fallado y
+    // que alguien apriete de nuevo y emita otro.
+    console.error('[notas-pendientes] comprobante emitido pero no se pudo actualizar la venta:', e?.message || e);
   }
 }
 
@@ -135,23 +172,7 @@ async function ejecutar(nota: NotaPendiente, usuario: string): Promise<{ ok: boo
     // si la nota no sale, la venta tiene que seguir coincidiendo con la factura. Dejarla
     // con lo entregado y la factura con lo viejo es la forma de que nadie vuelva a
     // encontrar la diferencia. (Misma regla que tenía el reparto antes de la compuerta.)
-    const upds = Array.isArray(payload?.ventas) ? payload.ventas : [];
-    if (upds.length) {
-      try {
-        const ventas = await readSheet<any>('Ventas');
-        const filas = new Map(ventas.map((v: any) => [String(v.id_venta), v]));
-        await batchUpdateRows('Ventas', 'id_venta', upds.map((u: any) => ({
-          keyValue: String(u.id_venta),
-          fila: filaDe(filas.get(String(u.id_venta))),
-          updates: u.updates || {},
-        })));
-      } catch (e: any) {
-        // La nota ya salió: eso es lo irreversible y salió bien. Que la venta no se haya
-        // podido actualizar es un arreglo de planilla, no un motivo para dar todo por
-        // fallado y que alguien apriete de nuevo y emita una segunda nota.
-        console.error('[notas-pendientes] NC emitida pero no se pudo actualizar la venta:', e?.message || e);
-      }
-    }
+    await actualizarVentas(payload?.ventas);
   }
 
   if (!transaccionid) {

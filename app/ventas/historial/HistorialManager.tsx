@@ -1397,9 +1397,8 @@ Se emite en Xubio con CAE y se le manda la factura por mail al cliente. Una fact
             La pantalla contesta una sola pregunta —¿dónde está cada venta?— y hay
             exactamente tres respuestas:
 
-              1. PRECARGADO. Está guardada y la factura sale sola cuando llegue su hora: la
-                 confirmación del reparto, el cierre de las 14, o la pasada de las 8 de los
-                 clientes diferidos. No hay nada que hacer.
+              1. PRECARGADO. Está guardada y la factura espera el OK en Facturación,
+                 o la pasada de la mañana si es un cliente diferido.
               2. SIN FACTURAR. Su hora pasó y no salió. Es la única que pide algo.
               3. FACTURADO. Ya salió, con número. Es el archivo: cientos de líneas.
 

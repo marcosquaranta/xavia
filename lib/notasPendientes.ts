@@ -21,7 +21,7 @@
 // historial o desde el asistente. Ahí ya hay alguien decidiendo, que es justo lo que esto
 // viene a conseguir en los otros dos casos.
 
-import { readSheet, appendRowObj, asegurarHoja, updateRow } from './sheets';
+import { readSheet, appendRowObj, asegurarHoja, updateRow, batchUpdateRows } from './sheets';
 
 export const HOJA_PENDIENTES = 'NotasPendientes';
 
@@ -37,7 +37,9 @@ export const HEADERS_PENDIENTES = [
 // `emitir`: todavía no existe en Xubio. Aprobarla la emite, le pide el CAE y la manda.
 // `enviar`: ya existe en Xubio (la emitió una persona allá). Aprobarla le pide el CAE si le
 //           falta y la manda. Nunca se emite nada nuevo.
-export type TipoPendiente = 'emitir' | 'enviar';
+// `factura_extra`: el reparto dejó más de lo facturado. Aprobarla emite otra factura por la
+//           diferencia.
+export type TipoPendiente = 'emitir' | 'enviar' | 'factura_extra';
 
 export interface NotaPendiente {
   id: string;
@@ -115,6 +117,29 @@ export async function encolarNota(args: {
   }
 }
 
+// El repartidor se corrigió de nuevo sobre la misma entrega: los pedidos que nadie aprobó
+// todavía dejan de valer. Devuelve false si no se pudieron cerrar; ahí no hay que anotar otro.
+export async function reemplazarPedidosDelReparto(numeroFactura: string, idsVenta: string[]): Promise<boolean> {
+  try {
+    const suyas = (await leerPendientes()).filter((n) => {
+      if (!esperando(n) || (n.tipo !== 'emitir' && n.tipo !== 'factura_extra')) return false;
+      if (String(n.numero_factura || '').trim() !== numeroFactura.trim()) return false;
+      try {
+        const p = JSON.parse(String(n.payload || '{}'));
+        return [...(p.bajas || []), ...(p.altas || [])].some((l: any) => idsVenta.includes(String(l?.id_venta)));
+      } catch { return false; }
+    });
+    if (suyas.length) await batchUpdateRows(HOJA_PENDIENTES, 'id', suyas.map((n) => ({
+      keyValue: String(n.id),
+      updates: { estado: 'reemplazada', resultado: 'El reparto volvió a corregir esa entrega.', fecha_resuelto: new Date().toISOString() },
+    })));
+    return true;
+  } catch (e: any) {
+    console.error('[notasPendientes] no se pudieron cerrar los pedidos anteriores:', e?.message || e);
+    return false;
+  }
+}
+
 export async function marcarResuelta(id: string, updates: Partial<NotaPendiente>): Promise<boolean> {
   return updateRow(HOJA_PENDIENTES, 'id', id, updates as any).catch(() => false);
 }
@@ -140,6 +165,12 @@ export function yaAnotada(pendientes: NotaPendiente[], numeroNC: string, transac
 // comprobante fiscal se dispara solo: los clientes de correo abren los enlaces para
 // previsualizarlos, y además el mail se reenvía. En la pantalla está el detalle y el
 // botón de verdad, con la sesión del que aprieta — que es la que queda registrada.
+function tituloAviso(notas: { tipo: string }[]): string {
+  const extra = notas.filter((n) => n.tipo === 'factura_extra').length;
+  if (!extra) return notas.length === 1 ? 'Una nota de crédito espera tu OK' : notas.length + ' notas de crédito esperan tu OK';
+  return notas.length === 1 ? 'Una factura por la diferencia espera tu OK' : notas.length + ' correcciones esperan tu OK';
+}
+
 export function htmlAviso(
   notas: { cliente: string; detalle: string; numero_factura: string; importe: any; tipo: string }[],
   baseUrl: string,
@@ -161,7 +192,7 @@ export function htmlAviso(
   return [
     '<div style="font-family:system-ui,Arial,sans-serif;color:#0f172a;max-width:680px">',
     '<h2 style="margin:0 0 4px;font-size:18px">',
-    notas.length === 1 ? 'Una nota de crédito espera tu OK' : notas.length + ' notas de crédito esperan tu OK',
+    tituloAviso(notas),
     '</h2>',
     '<p style="margin:0 0 14px;font-size:13px;color:#64748b">Al cliente todavía no le llegó nada, y no se pidió el CAE.</p>',
     '<table style="border-collapse:collapse;width:100%;border:1px solid #e2e8f0">',
@@ -184,7 +215,7 @@ export function htmlAviso(
 
 export function textoAviso(notas: { cliente: string; detalle: string }[], baseUrl: string): string {
   const l = notas.map((n) => '- ' + n.cliente + ': ' + (n.detalle || 'sin detalle')).join('\n');
-  return 'Notas de crédito esperando aprobación:\n' + l
+  return 'Correcciones esperando aprobación:\n' + l
     + '\n\nAl cliente no le llegó nada todavía. Aprobar en ' + baseUrl + '/notas-pendientes';
 }
 
@@ -204,7 +235,7 @@ export async function avisarPendientes(
     const cfg = await leer<{ clave: string; valor: any }>('Configuracion').catch(() => [] as any[]);
     const para = destinatariosDe('email_notas_pendientes', cfg as any);
     if (!para.length) return;
-    const cuantas = notas.length === 1 ? 'Una nota de crédito espera tu OK' : notas.length + ' notas de crédito esperan tu OK';
+    const cuantas = tituloAviso(notas);
     await enviarMail({
       to: para,
       asunto: cuantas,

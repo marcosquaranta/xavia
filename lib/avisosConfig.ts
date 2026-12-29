@@ -17,6 +17,12 @@ export interface AvisoConfigurable {
 
 export const AVISOS: AvisoConfigurable[] = [
   {
+    clave: 'email_facturas_listas',
+    titulo: 'Facturas esperando el OK',
+    descripcion: 'Todos los días a las 14, y otra vez a las 18 y a las 8 si quedó algo. Las entregas para facturar, separadas en correctas, sin confirmar y dudosas. Si la facturación está en automático, cuenta además cuáles salieron solas.',
+    porDefecto: ['marcos.quaranta@gmail.com'],
+  },
+  {
     clave: 'email_notas_pendientes',
     titulo: 'Notas de crédito esperando aprobación',
     descripcion: 'En el momento. Cada vez que el reparto o el barrido de Xubio dejan una nota de crédito anotada para aprobar. Hasta que alguien la apruebe, al cliente no le llega nada.',

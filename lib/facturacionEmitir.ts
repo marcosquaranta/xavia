@@ -279,6 +279,9 @@ export interface FacturaConError {
   duplicado?: { numero: string; fecha: string; total: number };
   // Otro pedido está facturando estas mismas ventas en este momento. No es una falla.
   enCurso?: boolean;
+  // Se frenó antes de mandarla a Xubio: seguro que no hay comprobante.
+  noSalio?: boolean;
+  idsVenta?: string[];
 }
 
 export interface ResultadoEmision {
@@ -347,6 +350,9 @@ export async function emitirPendientes(
     // anoche, un cliente sin CUIT), y facturarlas de rebote sería emitir comprobantes que
     // nadie pidió a esa hora.
     soloDiferidos?: boolean;
+    // Solo estas ventas: las que alguien aprobó en la pantalla, y ninguna otra que esté en
+    // la cola del mismo cliente y día.
+    idsVenta?: string[];
   } = {},
 ): Promise<ResultadoEmision> {
   // Una sola lectura del catálogo para toda la corrida: incluye los artículos dados de
@@ -377,11 +383,13 @@ export async function emitirPendientes(
   // Las fichas se consultan ya en el filtro, no mas abajo: quien espera a la manana no
   // tiene que llegar ni a agruparse.
   const fichaDe = new Map(clientes.map((c) => [c.id_control, c]));
+  const ventaSet = opciones.idsVenta ? new Set(opciones.idsVenta.map(String)) : null;
   const soloDif = !!opciones.soloDiferidos;
   const conDif = soloDif || !!opciones.incluirDiferidos;
   const esPendiente = (v: VentaDia) => {
     if (v.exportado !== 'PENDIENTE') return false;
     if (idSet && !idSet.has(String(v.id_control))) return false;
+    if (ventaSet && !ventaSet.has(String(v.id_venta))) return false;
     if (parSet && !parSet.has(`${String(v.id_control)}||${String(v.fecha || '').split(/[T ]/)[0]}`)) return false;
     const difiere = esperaLaManana(fichaDe.get(v.id_control));
     // El cliente espera a la mañana y esta corrida no es la de la mañana: se queda
@@ -522,7 +530,8 @@ export async function emitirPendientes(
       cliente: cliente?.nombre_xubio || nombreClienteVisible(cliente) || idControl,
       sucursal: sucursal || undefined, fechaVenta: fechaLinea, items: [], total: 0,
     };
-    if (!cliente) { errores.push({ ...datos, clave, error: 'cliente no encontrado en la base local' }); continue; }
+    const antesDeXubio = { noSalio: true, idsVenta: lineas.map((l) => String(l.id_venta)) };
+    if (!cliente) { errores.push({ ...datos, clave, ...antesDeXubio, error: 'cliente no encontrado en la base local' }); continue; }
 
     // ── Los dos testigos tienen que coincidir ───────────────────────────────────────
     //
@@ -531,7 +540,7 @@ export async function emitirPendientes(
     // resuelve eligiendo uno: se frena y se dice qué pasó. Una factura emitida mal en AFIP
     // no se borra, se compensa con una nota de crédito.
     const problema = revisarIdentidad(idControl, String(lineas[0]?.nombre_cliente || ''), clientes, repetidos);
-    if (problema) { errores.push({ ...datos, clave, error: problema.mensaje }); continue; }
+    if (problema) { errores.push({ ...datos, clave, ...antesDeXubio, error: problema.mensaje }); continue; }
 
 
     // Se calcula antes de armar los renglones porque la descripción de cada uno lleva la
@@ -577,7 +586,7 @@ export async function emitirPendientes(
       // No debería pasar (ya se filtró por cantidad>0 antes de marcar PENDIENTE), pero
       // si pasa no lo dejamos en silencio: sin esto, el cliente quedaba PENDIENTE para
       // siempre sin ningún rastro de error ni de éxito.
-      errores.push({ ...datos, clave, error: 'sin productos con cantidad > 0 (revisar la carga de esta venta)' });
+      errores.push({ ...datos, clave, ...antesDeXubio, error: 'sin productos con cantidad > 0 (revisar la carga de esta venta)' });
       continue;
     }
 
@@ -589,7 +598,7 @@ export async function emitirPendientes(
     // más común de todos, y sin los items el aviso no diría qué mercadería quedó sin
     // facturar, que es lo primero que hay que saber para resolverlo.
     const clienteId = matchClienteXubio(cliente.nombre_xubio, clientesXubio);
-    if (!clienteId) { errores.push({ ...datos, clave, error: 'no se encontró el cliente en Xubio (revisá que el nombre coincida)' }); continue; }
+    if (!clienteId) { errores.push({ ...datos, clave, ...antesDeXubio, error: 'no se encontró el cliente en Xubio (revisá que el nombre coincida)' }); continue; }
     const esA = esA_;
 
     // ── El freno ──────────────────────────────────────────────────────

@@ -543,11 +543,11 @@ Esto NO se puede deshacer. ¿Confirmás?`;
                   </div>
                 )}
                 <div>
-                  <label style={{ fontSize: '11px' }} title="Normalmente la factura sale cuando el reparto confirma la entrega, y lo que nadie confirma se factura a las 14. Este cliente es la excepción: se le factura al cargar la venta, con CAE y mail en el momento, porque necesita la factura cuando le bajan la mercadería. Si después se entregó otra cosa, va una nota de crédito.">
+                  <label style={{ fontSize: '11px' }} title="Normalmente la factura espera tu OK en Facturación. Este cliente es la excepción: se le factura al cargar la venta, con CAE y mail en el momento, porque necesita la factura cuando le bajan la mercadería. Si después se entregó otra cosa, va una nota de crédito.">
                     ¿Cuándo se le factura?
                   </label>
                   <select value={fields.factura_al_cargar} onChange={e => setFields(f => ({ ...f, factura_al_cargar: e.target.value }))} disabled={saving}>
-                    <option value="">Cuando el reparto confirma la entrega (lo normal)</option>
+                    <option value="">Cuando le das el OK en Facturación (lo normal)</option>
                     <option value="SI">Al cargar la venta, sin esperar el remito</option>
                   </select>
                 </div>
@@ -568,7 +568,7 @@ Esto NO se puede deshacer. ¿Confirmás?`;
                       orden, así que cualquier factura emitida después lo deja sin poder
                       autorizarse. Lo que se difiere es la emisión entera. */}
                   <label style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '12px', marginTop: '5px' }}
-                    title="Sin marcar, la venta se factura en el día: el comprobante sale con el CAE y el mail al cliente en el momento. Marcado, la venta queda pendiente y la factura se crea recién a las 8 de la mañana siguiente, con el CAE y el mail juntos. Así tenés la tarde y la noche para corregir la venta en la app, sin notas de crédito y sin tocar nada en Xubio. Para que una salga en el momento, el botón Facturar así del historial de ventas.">
+                    title="Sin marcar, la factura espera tu OK en Facturación. Marcado, sale sola a la mañana del día de la entrega, con el CAE y el mail juntos, y si se cargó más tarde, a las 14. Así tenés la tarde y la noche para corregir la venta en la app, sin notas de crédito y sin tocar nada en Xubio. Para que una salga en el momento, el botón Facturar así del historial de ventas.">
                     <input type="checkbox" checked={fields.comprobante_diferido === 'SI'} disabled={saving}
                       onChange={e => setFields(f => ({ ...f, comprobante_diferido: e.target.checked ? 'SI' : 'NO' }))} />
                     Facturarle a las 8 de la mañana siguiente

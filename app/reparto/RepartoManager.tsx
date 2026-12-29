@@ -117,7 +117,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
   // la hay, no hay nada que explicar y un campo mas es una traba.
   const [motivo, setMotivo] = useState<MotivoEntrega | ''>('');
   const [envios, setEnvios] = useState<Record<string, Envio>>({});
-  const [exito, setExito] = useState<{ clave: string; cliente: string; comprobante: string; diferencias: number; rechazada?: boolean; diferido?: boolean; enCurso?: boolean; notaCredito?: string; facturaExtra?: string; notaPendiente?: boolean; aviso?: string } | null>(null);
+  const [exito, setExito] = useState<{ clave: string; cliente: string; comprobante: string; diferencias: number; rechazada?: boolean; diferido?: boolean; enCurso?: boolean; notaPendiente?: boolean; aviso?: string } | null>(null);
 
   const cargar = useCallback(async (atras?: boolean) => {
     setCargando(true); setError('');
@@ -150,6 +150,8 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
       });
       const j = await r.json();
+      // Justo se está haciendo esa factura: se vuelve a mandar solo en un rato.
+      if (r.status === 409) setTimeout(() => { const p = leerCola()[clave]; if (p) enviar(clave, p); }, 90000);
       if (!r.ok) throw new Error(j?.error || 'No se pudo confirmar.');
       const cola = leerCola(); delete cola[clave]; escribirCola(cola);
       setEnvios((p) => { const n = { ...p }; delete n[clave]; return n; });
@@ -273,7 +275,6 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
     if (j) setExito({
       clave: e.clave, cliente: e.cliente, comprobante: j.comprobante || '', diferencias: difs,
       rechazada: j.estado === 'rechazada', diferido: !!j.diferido, enCurso: j.estado === 'en_curso',
-      notaCredito: j.nota_credito || '', facturaExtra: j.factura_extra || '',
       notaPendiente: !!j.nota_pendiente,
       // Si la diferencia no se pudo cerrar con un comprobante hay que decirlo acá y no
       // sólo en un log: el que confirmó es el único que sabe qué pasó de verdad.
@@ -568,7 +569,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
         </div>
         <p style={{ margin: '10px 0 0', fontSize: '12.5px', color: '#9ca3af', lineHeight: 1.45 }}>
           {diaAtras
-            ? 'Entregas de ayer. Tocá una para arreglar lo que dejaste: si ya estaba facturada, la nota de crédito por la diferencia sale sola.'
+            ? 'Entregas de ayer. Tocá una para arreglar lo que dejaste: si ya estaba facturada, administración revisa la diferencia.'
             : `Hola ${nombre}. Confirmá lo que dejaste en cada cliente: eso es lo que se le factura.`}
         </p>
       </div>
@@ -594,23 +595,19 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
               : exito.rechazada
                 ? 'No se entregó nada y no se hizo factura.'
                 : exito.notaPendiente
-                  ? 'Ya estaba facturada. Quedó anotada la diferencia y administración la revisa antes de hacerle la nota de crédito al cliente. Está todo bien.'
-                : exito.notaCredito
-                  ? `Ya estaba facturada: se le hizo la nota de crédito ${exito.notaCredito} por la diferencia.`
-                  : exito.facturaExtra
-                    ? `Ya estaba facturada: se le hizo la factura ${exito.facturaExtra} por lo que faltaba.`
+                  ? 'Ya estaba facturada. Quedó anotada la diferencia y administración la revisa. Está todo bien.'
                   : exito.comprobante
-                  ? `Se hizo la factura ${exito.comprobante}.`
+                  ? `Ya tiene la factura ${exito.comprobante}.`
                   : exito.diferido
-                    ? 'A este cliente se le factura mañana a las 8, como está pedido. Está todo bien.'
+                    ? 'A este cliente la factura le sale sola. Está todo bien.'
                     : exito.enCurso
                       ? 'La factura ya se está haciendo junto con la otra sucursal. Está todo bien.'
-                    : 'Administración la va a facturar.'}
-            {exito.diferencias > 0 && !exito.notaCredito && !exito.facturaExtra && !exito.notaPendiente ? ' Avisamos de la diferencia.' : ''}
+                    : 'Administración la revisa y hace la factura.'}
+            {exito.diferencias > 0 && !exito.notaPendiente ? ' Avisamos de la diferencia.' : ''}
           </div>
           {exito.aviso && (
             <div style={{ marginTop: '8px', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '9px', padding: '10px 12px', fontSize: '12.5px', color: '#92400e', lineHeight: 1.5 }}>
-              Quedó anotada la diferencia pero el comprobante no salió: {exito.aviso} Administración lo va a ver.
+              {exito.aviso}
             </div>
           )}
           {/* El error que esto evita: bajar la mercaderia de una de las dos razones

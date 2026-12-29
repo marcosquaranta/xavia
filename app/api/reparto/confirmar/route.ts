@@ -5,18 +5,15 @@ import { leerVentasConIdsUnicos } from '@/lib/ventasIds';
 import type { ClienteVenta } from '@/lib/types';
 import { clavesDeVenta } from '@/lib/clavesVenta';
 import { entregasDelDia, claveEntrega, nuevoIdEntrega, diferenciasDe, soloDia, esMotivo, type LineaEntrega, type Entrega, type MotivoEntrega } from '@/lib/entregas';
-import { leerEntregas, guardarEntrega, marcarComprobante } from '@/lib/entregasServer';
-import { emitirPendientes, esperaLaManana } from '@/lib/facturacionEmitir';
-import { encolarNota, avisarPendientes } from '@/lib/notasPendientes';
+import { leerEntregas, guardarEntrega } from '@/lib/entregasServer';
+import { esperaLaManana } from '@/lib/facturacionEmitir';
+import { ventasEnEmision } from '@/lib/emisionReserva';
+import { encolarNota, avisarPendientes, reemplazarPedidosDelReparto } from '@/lib/notasPendientes';
 import { mailParaNotaCredito } from '@/lib/remitos';
-import { emitirFacturaPorCorreccion } from '@/lib/facturaCorreccion';
 import { fechaArgentinaHoy } from '@/lib/ocupacion';
 
 export const dynamic = 'force-dynamic';
-// 120 y no 60: corregir una entrega ya facturada emite acá mismo la nota de crédito, le
-// pide el CAE y se la manda al cliente. Es lo mismo que dejó notas de crédito sin CAE en
-// /api/ventas/guardar cuando esa ruta corría con el tope por defecto.
-export const maxDuration = 120;
+export const maxDuration = 60;
 
 // Hasta cuántos días atrás se puede confirmar una entrega.
 //
@@ -33,28 +30,21 @@ const HEADERS_CAJONES = ['id_movimiento', 'fecha', 'id_control', 'nombre_cliente
 //
 //   1. se guarda la entrega,
 //   2. se actualiza la venta con lo que se entregó,
-//   3. recién ahí se emite la factura.
+//   3. la factura queda lista para que administración le dé el OK (lib/facturasListas.ts).
 //
-// Si Xubio falla, la entrega ya quedó registrada. Al revés —emitir primero— una caída de
-// Xubio dejaría al repartidor con la pantalla en rojo y sin rastro de lo que dijo, que es
-// lo único acá que no se puede volver a averiguar.
+// Acá no se emite ningún comprobante, ni factura ni nota de crédito (Marcos, 29-dic-2026).
+// Lo que dijo el repartidor es lo único que no se puede volver a averiguar: va primero.
 // ── Quién puede entrar ───────────────────────────────────────────────
 //
 // Cualquiera que tenga usuario. Decisión de Marcos (28-nov-2026): los repartidores ya
 // tenían cuenta y arrancar cambiándole el rol a cada uno frenaba el lanzamiento por un
 // trámite.
 //
-// Lo que eso implica, dicho para que no se pierda: confirmar una entrega EMITE UNA FACTURA
-// en AFIP, así que esto es lo único que un rol `usuario` puede hacer que mueve plata. El
-// resto de la plata sigue siendo solo de admin. El día que se quiera cerrar, se vuelve a
-// pedir el rol `reparto` acá y en los dos endpoints, y nada más cambia.
+// Confirmar cambia las cantidades de la venta, pero no emite nada: eso es solo de admin.
 // Lo que faltó, en castellano, para que el aviso y la pantalla digan de qué se trata sin
 // que haya que ir a buscar la venta. El mismo formato que usa la nota de crédito.
-function resumenBajas(difs: { key: string; delta: number }[]): string {
-  const faltantes = difs.filter((d) => d.delta < 0);
-  if (!faltantes.length) return 'Se entregó menos de lo facturado.';
-  return 'Faltó: ' + faltantes.map((d) => String(-d.delta) + ' ' + d.key).join(' · ');
-}
+const resumenBajas = (ls: { key: string; cantidad: number }[]) => 'Faltó: ' + ls.map((l) => `${l.cantidad} ${l.key}`).join(' · ');
+const resumenAltas = (ls: { key: string; cantidad: number }[]) => 'Se entregó de más: ' + ls.map((l) => `${l.cantidad} ${l.key}`).join(' · ');
 
 export async function POST(req: NextRequest) {
   const user = await getCurrentUser();
@@ -92,6 +82,16 @@ export async function POST(req: NextRequest) {
 
     // ── Lo que dijo el repartidor, cruzado contra lo que había ──────────────────────
     //
+    // Si la factura de esta entrega se está emitiendo justo ahora, cambiar las cantidades la
+    // dejaría distinta de lo que salió. El celular guarda la confirmación y la reintenta.
+    const enEmision = await ventasEnEmision();
+    // Lo mismo si quedó en la cola sin terminar: puede tener ya un comprobante en Xubio.
+    const seFacturaSolo = esperaLaManana(clientes.find((c) => String(c.id_control) === idControl));
+    const enCola = new Set(ventas.filter((v) => String(v.exportado || '').trim() === 'PENDIENTE').map((v) => String(v.id_venta)));
+    if (grupo.lineas.some((l) => enEmision.has(l.id_venta) || (!seFacturaSolo && enCola.has(l.id_venta)))) {
+      return NextResponse.json({ error: 'La factura se está haciendo en este momento. Probá de nuevo en un minuto.' }, { status: 409 });
+    }
+
     // Se parte de las líneas del grupo (que traen el pedido original) y solo se pisa el
     // `entregado`. El `pedido` NUNCA sale de lo que manda el celular: si viniera de ahí,
     // un bug del cliente podría borrar el único dato que prueba que hubo una diferencia.
@@ -102,17 +102,48 @@ export async function POST(req: NextRequest) {
       entradas.set(`${String(l?.id_venta || '')}||${key}`, Math.max(0, Number(l?.entregado) || 0));
     }
 
-    const lineas: LineaEntrega[] = grupo.lineas.map((l) => {
-      const dicho = entradas.get(`${l.id_venta}||${l.key}`);
-      entradas.delete(`${l.id_venta}||${l.key}`);
-      return { ...l, entregado: dicho === undefined ? l.pedido : dicho };
-    });
-    // Lo que dejó y no estaba en la lista. No crea una venta —cargar sigue siendo del
-    // admin— pero queda registrado y sale en el mail del día.
+    const previa = entregas.find((e) => claveEntrega(e.fecha, e.id_control, e.sucursal) === clave);
+    const filaVenta = new Map(ventas.map((v) => [String(v.id_venta), v]));
+    const facturaDe = (id: string) => {
+      const e = String(filaVenta.get(id)?.exportado || '').trim();
+      return e.toUpperCase() === 'PENDIENTE' ? '' : e;
+    };
+    // El pedido contra el que se compara. Ya facturada: lo que dice la venta, que es lo que
+    // dice la factura. Sin facturar: el original, aunque se confirme por segunda vez y la
+    // venta ya diga lo entregado; si no, la diferencia desaparecería.
+    const pedidoDe = (id: string, key: string, siNo: number) => {
+      if (facturaDe(id)) return Number((filaVenta.get(id) as any)?.[key]) || 0;
+      return previa?.lineas.find((l) => l.id_venta === id && l.key === key)?.pedido ?? siNo;
+    };
+    const idBase = grupo.lineas.find((l) => l.id_venta)?.id_venta || '';
+    const dichas = new Set(entradas.keys());
+    const lineas: LineaEntrega[] = [];
+    for (const l of grupo.lineas) {
+      const id = `${l.id_venta}||${l.key}`;
+      const dicho = entradas.get(id);
+      entradas.delete(id);
+      // Anotada sin venta por la versión anterior, y ya cargada aparte.
+      if (!l.id_venta && grupo.lineas.some((x) => x.id_venta && x.key === l.key)) continue;
+      const id_venta = l.id_venta || idBase;
+      lineas.push({
+        id_venta, key: l.key, pedido: pedidoDe(id_venta, l.key, l.id_venta ? l.pedido : 0),
+        entregado: dicho === undefined ? l.entregado : dicho,
+      });
+    }
+    // ── Lo que dejó y no estaba en la lista ──
+    //
+    // Se suma a la venta de esa entrega, con pedido 0. Antes quedaba solo anotado en la
+    // entrega y no lo facturaba nadie: el 18-dic-2026 fueron 120 hojas de roble en cuatro
+    // sucursales, que hubo que facturar a mano después.
     for (const [k, entregado] of entradas) {
       const key = k.split('||')[1];
       if (!key || !claves.includes(key) || entregado <= 0) continue;
-      lineas.push({ id_venta: '', key, pedido: 0, entregado });
+      const ya = lineas.find((l) => l.id_venta === idBase && l.key === key);
+      if (!ya) lineas.push({ id_venta: idBase, key, pedido: pedidoDe(idBase, key, 0), entregado });
+      // El celular reenvía la misma confirmación si no le contestaron: lo agregado ya está en
+      // la venta y sumarlo otra vez lo duplicaría. Solo se suma si mandó los dos renglones.
+      else if (dichas.has(`${idBase}||${key}`)) ya.entregado += entregado;
+      else ya.entregado = entregado;
     }
 
     const entrega: Entrega = {
@@ -170,16 +201,10 @@ export async function POST(req: NextRequest) {
 
     // ── La entrega de una venta YA FACTURADA ────────────────────────────────────────
     //
-    // Antes esto sólo dejaba anotada la diferencia y le avisaba a administración, que la
-    // corregía a mano desde Historial. Pedido de Marcos: que el reparto pueda volver un día
-    // atrás a arreglar una entrega, y que si cambia algo la nota de crédito salga sola.
+    // La factura no se toca. La diferencia queda pedida para que administración la apruebe:
+    // menos de lo facturado es una nota de crédito, más es otra factura por lo que faltaba.
+    // Si sube una cosa y baja otra son los dos pedidos, cada uno con su OK.
     //
-    // La factura NO se toca —lo que salió a AFIP no se edita— y la diferencia se cierra con
-    // el comprobante que corresponda: menos de lo facturado es una nota de crédito, más es
-    // otra factura por lo que faltaba. El criterio es el MISMO que el de corregir desde
-    // Historial (ver app/api/ventas/guardar/route.ts): si sube y baja a la vez no se emite
-    // nada solo, porque no es una diferencia, son dos movimientos, y partirlos en una NC más
-    // una factura es una decisión contable que no se toma sin mirar.
     // ── La MISMA confirmación dos veces no emite dos comprobantes ───────────────────
     //
     // El 12-dic-2026 Refinería recibió DOS notas de crédito idénticas por los mismos 12 kg
@@ -196,7 +221,6 @@ export async function POST(req: NextRequest) {
     // que distingue un reintento de una corrección es el contenido: un reintento manda
     // exactamente los mismos números. Si son los mismos, no hay nada nuevo que facturar.
     const mismaQueAntes = (() => {
-      const previa = entregas.find((e) => claveEntrega(e.fecha, e.id_control, e.sucursal) === clave);
       if (!previa || previa.estado !== 'validada') return false;
       const firma = (ls: LineaEntrega[]) => ls
         .map((l) => `${l.id_venta}||${l.key}||${Number(l.entregado) || 0}`)
@@ -208,104 +232,60 @@ export async function POST(req: NextRequest) {
       // No es un error: es la misma confirmación llegando de nuevo. Se contesta que salió
       // bien —para el repartidor salió bien, y la primera vez de verdad salió— y no se
       // emite nada.
-      console.warn('[reparto/confirmar] confirmación repetida sin cambios, no se emite:', clave);
+      return NextResponse.json({ ok: true, estado: 'ya_facturada', comprobante: grupo.comprobante, nota_pendiente: false, error: '', diferencias: [] });
     }
 
-    if (grupo.yaFacturada && !mismaQueAntes) {
+    if (grupo.yaFacturada) {
       const difs = diferenciasDe(lineas);
-      // Sólo las líneas que vienen de una venta de ESTA factura: una línea extra que el
-      // repartidor agregó a mano no tiene venta ni precio facturado contra el que comparar.
-      const bajas = difs.filter((d) => d.id_venta && d.delta < 0).map((d) => ({ id_venta: d.id_venta, key: d.key, cantidad: -d.delta }));
-      const altas = difs.filter((d) => d.id_venta && d.delta > 0).map((d) => ({ id_venta: d.id_venta, key: d.key, cantidad: d.delta }));
+      let error = '';
+      const avisos: { cliente: string; detalle: string; numero_factura: string; importe: any; tipo: string }[] = [];
+      const FALLO = 'No se pudo anotar la diferencia. Avisá a administración.';
 
-      let notaCredito = '', facturaExtra = '', errorComprobante = '';
-      // La nota quedó esperando el OK de administración. Para el repartidor no es un error
-      // —él hizo lo suyo— pero tampoco es "ya está".
-      let pendienteAviso = false;
-      if (bajas.length && altas.length) {
-        errorComprobante = 'La corrección sube y baja a la vez: no se emite nada solo. Queda para administración.';
-      } else if (bajas.length) {
-        // ── La nota de crédito ya no sale sola ──────────────────────────────
-        //
-        // Hasta el 14-dic-2026 acá se emitía, se autorizaba y se le mandaba al cliente sin
-        // que nadie la mirara. Ese día Compras de DAVID ROSENTAL pidió por escrito que
-        // dejaran de llegarles notas de crédito que no piden, y Marcos pidió la compuerta:
-        // que avise y que no salga nada hasta que él apriete.
-        //
-        // Queda anotado el pedido con TODO lo que hace falta para emitirla después: las
-        // bajas y cómo quedan las ventas. Reconstruir eso más tarde sería adivinar lo que
-        // el repartidor dijo.
-        //
-        // Las cantidades de la venta NO se tocan todavía: la venta tiene que seguir
-        // coincidiendo con la factura mientras la diferencia no esté cerrada con un
-        // comprobante. Es la misma regla de antes, con el comprobante llegando más tarde.
-        const upsVenta: { id_venta: string; updates: Record<string, any> }[] = [];
-        const porVentaPend = new Map<string, Record<string, any>>();
-        for (const l of lineas) {
-          if (!l.id_venta) continue;
-          const upd = porVentaPend.get(l.id_venta) || {};
-          upd[l.key] = l.entregado;
-          porVentaPend.set(l.id_venta, upd);
-        }
-        for (const [idVenta, upd] of porVentaPend) upsVenta.push({ id_venta: idVenta, updates: upd });
+      // Una entrega puede tener una venta facturada y otra que todavía no: a esa se le
+      // corrige la cantidad y listo.
+      const sinFactura = new Map<string, Record<string, number>>();
+      for (const d of difs) if (!facturaDe(d.id_venta)) sinFactura.set(d.id_venta, { ...(sinFactura.get(d.id_venta) || {}), [d.key]: d.entregado });
+      if (sinFactura.size) await batchUpdateRows('Ventas', 'id_venta', [...sinFactura].map(([id, updates]) => ({
+        keyValue: id, fila: filaDe(filaVenta.get(id)), updates,
+      })));
 
-        const idPedido = await encolarNota({
-          tipo: 'emitir',
-          numero_factura: String(grupo.comprobante || ''),
-          id_control: String(idControl),
-          cliente: String(grupo.cliente || ''),
-          detalle: resumenBajas(difs),
-          payload: { bajas, ventas: upsVenta },
-          mails: mailParaNotaCredito(clientes.find((c) => String(c.id_control) === String(idControl))).emails,
-          pedido_por: user.email,
-        });
-        if (idPedido) {
-          notaCredito = '';
-          pendienteAviso = true;
-          await avisarPendientes([{
-            cliente: String(grupo.cliente || ''), detalle: resumenBajas(difs),
-            numero_factura: String(grupo.comprobante || ''), importe: '', tipo: 'emitir',
-          }]);
-        } else {
-          errorComprobante = 'No se pudo anotar la diferencia para que administración la apruebe. Avisá a administración.';
+      // Las cantidades de lo facturado NO se tocan todavía: tienen que seguir coincidiendo con
+      // la factura hasta que la diferencia se cierre con un comprobante. Cada pedido lleva cómo
+      // quedan SUS renglones, así aprobar uno solo no da por cerrado el otro.
+      const quedan = (ds: typeof difs) => {
+        const porVenta = new Map<string, Record<string, number>>();
+        for (const d of ds) porVenta.set(d.id_venta, { ...(porVenta.get(d.id_venta) || {}), [d.key]: d.entregado });
+        return [...porVenta].map(([id_venta, updates]) => ({ id_venta, updates }));
+      };
+      const ids = [...new Set(lineas.map((l) => l.id_venta))];
+      for (const numero_factura of new Set(ids.map(facturaDe).filter(Boolean))) {
+        const suyas = ids.filter((id) => facturaDe(id) === numero_factura);
+        const base = {
+          numero_factura, id_control: idControl, cliente: String(grupo.cliente || ''), pedido_por: user.email,
+          mails: mailParaNotaCredito(clientes.find((c) => String(c.id_control) === idControl)).emails,
+        };
+        // El que se corrige dos veces manda dos diferencias contra la MISMA factura. Vale la
+        // última: dejar las dos acreditaría dos veces lo mismo.
+        if (!(await reemplazarPedidosDelReparto(numero_factura, suyas))) { error = FALLO; continue; }
+        const menos = difs.filter((d) => suyas.includes(d.id_venta) && d.delta < 0);
+        const mas = difs.filter((d) => suyas.includes(d.id_venta) && d.delta > 0);
+        const como = (ds: typeof difs) => ds.map((d) => ({ id_venta: d.id_venta, key: d.key, cantidad: Math.abs(d.delta) }));
+        if (menos.length) {
+          const detalle = resumenBajas(como(menos));
+          const id = await encolarNota({ ...base, tipo: 'emitir', detalle, payload: { bajas: como(menos), ventas: quedan(menos) } });
+          if (id) avisos.push({ ...base, detalle, importe: '', tipo: 'emitir' }); else error = FALLO;
         }
-      } else if (altas.length) {
-        const f = await emitirFacturaPorCorreccion({ numeroOriginal: String(grupo.comprobante || ''), altas, usuario: user.email })
-          .catch((e: any) => ({ ok: false, error: e?.message || 'error' } as any));
-        if (f.ok) facturaExtra = String((f as any).numero || '');
-        else errorComprobante = String((f as any).error || 'no se pudo emitir la factura por la diferencia');
+        if (mas.length) {
+          const detalle = resumenAltas(como(mas));
+          const id = await encolarNota({ ...base, tipo: 'factura_extra', detalle, payload: { altas: como(mas), ventas: quedan(mas) } });
+          if (id) avisos.push({ ...base, detalle, importe: '', tipo: 'factura_extra' }); else error = FALLO;
+        }
       }
-
-      // Las cantidades de la venta pasan a decir lo que de verdad se entregó, pero SÓLO si
-      // la diferencia quedó cerrada con un comprobante. Si no salió, la venta tiene que
-      // seguir coincidiendo con la factura: dejarla con lo entregado y la factura con lo
-      // viejo es la forma de que nadie vuelva a encontrar la diferencia.
-      //
-      // `exportado` no se toca en ningún caso: esa venta es de esa factura, y la nota de
-      // crédito o la factura extra son comprobantes aparte.
-      // Solo la factura extra: la nota de crédito pasó a la cola de aprobación, y la venta
-      // se actualiza recién cuando la nota se emite de verdad (ver el resolver).
-      if (facturaExtra && difs.length) {
-        const porVentaFact = new Map<string, Record<string, any>>();
-        for (const l of lineas) {
-          if (!l.id_venta) continue;
-          const upd = porVentaFact.get(l.id_venta) || {};
-          upd[l.key] = l.entregado;
-          porVentaFact.set(l.id_venta, upd);
-        }
-        const filas = new Map(ventas.map((v) => [String(v.id_venta), v]));
-        const ups = [...porVentaFact.entries()].map(([idVenta, upd]) => ({
-          keyValue: idVenta, fila: filaDe(filas.get(idVenta)), updates: upd,
-        }));
-        if (ups.length) await batchUpdateRows('Ventas', 'id_venta', ups);
-      }
+      await avisarPendientes(avisos);
 
       return NextResponse.json({
         ok: true, estado: 'ya_facturada', comprobante: grupo.comprobante,
-        nota_credito: notaCredito, factura_extra: facturaExtra,
-        nota_pendiente: pendienteAviso,
-        error: errorComprobante,
-        diferencias: difs,
+        nota_pendiente: avisos.length > 0, error, diferencias: difs,
       });
     }
 
@@ -322,6 +302,7 @@ export async function POST(req: NextRequest) {
 
     // 3. La venta pasa a decir lo que se entregó. A partir de acá, todo lo que lee ventas
     //    —estadísticas, cámara, cobranzas, el reporte— ve la realidad y no el pedido.
+    const diferido = seFacturaSolo;
     const porVenta = new Map<string, Record<string, any>>();
     for (const l of lineas) {
       if (!l.id_venta) continue;
@@ -329,11 +310,12 @@ export async function POST(req: NextRequest) {
       upd[l.key] = l.entregado;
       porVenta.set(l.id_venta, upd);
     }
-    const filasVenta = new Map(ventas.map((v) => [String(v.id_venta), v]));
     const updates = [...porVenta.entries()].map(([idVenta, upd]) => ({
       keyValue: idVenta,
-      fila: filaDe(filasVenta.get(idVenta)),
-      updates: { ...upd, exportado: nadaEntregado ? '' : 'PENDIENTE' },
+      fila: filaDe(filaVenta.get(idVenta)),
+      // La cola es solo de los que se facturan solos. Los demás no llevan nada: la factura
+      // aparece en la lista de administración con lo que se entregó.
+      updates: diferido ? { ...upd, exportado: nadaEntregado ? '' : 'PENDIENTE' } : upd,
     }));
     if (updates.length) await batchUpdateRows('Ventas', 'id_venta', updates);
 
@@ -344,30 +326,9 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 4. Y recién ahora la factura, con lo que se entregó.
-    //
-    // Salvo que la ficha del cliente diga que se le factura a la mañana siguiente: ahí
-    // `emitirPendientes` no emite nada y la venta queda PENDIENTE a propósito (ver
-    // `esperaLaManana`). Se avisa para que la pantalla del repartidor pueda decir qué pasó:
-    // "Administración la va a facturar" es cierto pero suena a que algo falló.
-    const diferido = esperaLaManana(clientes.find((c) => String(c.id_control) === String(idControl)));
-    const r = await emitirPendientes(null, { pares: [{ id_control: idControl, fecha }] });
-    const emitida = r.emitidas[0];
-    // Las sucursales de un cliente se confirman una atrás de la otra: la factura de esta la
-    // puede estar haciendo la confirmación anterior. No es un error.
-    const enCurso = !emitida && r.errores.some((e) => e.enCurso);
-    if (emitida?.numero) await marcarComprobante(entrega, String(emitida.numero));
-
     return NextResponse.json({
-      ok: true,
-      estado: emitida ? 'facturada' : diferido ? 'diferida' : enCurso ? 'en_curso' : 'sin_facturar',
-      diferido,
-      comprobante: emitida?.numero || '',
-      // Un error de Xubio NO es un error de la confirmación: lo que dijo el repartidor ya
-      // está guardado y la venta quedó en la cola. Se informa para que la pantalla lo
-      // pueda decir sin asustar, y para que quede en los logs.
-      error: r.errores.find((e) => !e.enCurso)?.error || '',
-      diferencias: diferenciasDe(lineas),
+      ok: true, estado: diferido ? 'diferida' : 'espera_ok', diferido,
+      comprobante: '', error: '', diferencias: diferenciasDe(lineas),
     });
   } catch (err: any) {
     console.error('[api/reparto/confirmar]', err);

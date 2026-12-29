@@ -11,6 +11,7 @@ import { readSheet, batchUpdateRows, filaDe, updateRow } from '../sheets';
 import { escribirGastoSimple } from '../gastosEscribir';
 import { CATEGORIAS_GASTO, MEDIOS_PAGO, type VentaDia, type ClienteVenta, type PrecioVenta, type Lote } from '../types';
 import { emitirPendientes } from '../facturacionEmitir';
+import { leerListas } from '../facturasListasServer';
 import { precioFinal } from '../estadisticasVentas';
 import { clavesDeVenta } from '../clavesVenta';
 import { nombreClienteVisible } from '../clientes';
@@ -74,6 +75,8 @@ export const ACCIONES_OPERATIVAS: Accion[] = [
         detalles.push(`${Math.round(cant)} de ${k}`);
       }
       if (!detalles.length) throw new Error('Esa venta no tiene ninguna cantidad cargada.');
+      const dudas = (await leerListas()).listas
+        .filter((l) => l.id_control === idControl && l.fecha === fecha).flatMap((l) => l.motivos.map((m) => m.texto));
 
       return {
         accion: 'proponer_facturar',
@@ -88,6 +91,7 @@ export const ACCIONES_OPERATIVAS: Accion[] = [
             : []),
         ],
         advertencias: [
+          ...dudas.map((d) => `DUDOSA: ${d}`),
           'Se emite en AFIP y no se deshace desde la app.',
           'Sale sin esperar el remito: si después se entregó otra cosa, va una nota de crédito.',
           ...(cli.tipo_factura === 'A' ? ['Sale con CAE y se le manda al cliente por mail.'] : []),

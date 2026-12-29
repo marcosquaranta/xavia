@@ -3,9 +3,10 @@ import { getCurrentUser } from '@/lib/auth';
 import { batchUpdateRows, filaDe } from '@/lib/sheets';
 import { leerVentasConIdsUnicos } from '@/lib/ventasIds';
 import { emitirPendientes } from '@/lib/facturacionEmitir';
+import { leerListas } from '@/lib/facturasListasServer';
 
 export const dynamic = 'force-dynamic';
-export const maxDuration = 60;
+export const maxDuration = 300;
 
 const soloDia = (f: any) => String(f || '').split(/[T ]/)[0];
 
@@ -48,6 +49,19 @@ export async function POST(req: NextRequest) {
     const permitirDuplicados: string[] = Array.isArray(body?.permitirDuplicados)
       ? body.permitirDuplicados.map(String) : [];
     if (!pares.length) return NextResponse.json({ error: 'No vino ninguna venta para facturar.' }, { status: 400 });
+
+    // Lo dudoso se decide en Facturación, con el motivo a la vista. Esta puerta es para lo
+    // que está bien.
+    const { listas } = await leerListas();
+    const dudosas = listas.filter((l) => l.grupo === 'dudosa'
+      && pares.some((p: any) => p.id_control === l.id_control && p.fecha === l.fecha)
+      && !permitirDuplicados.includes(`${l.id_control}||${l.fecha}`));
+    if (dudosas.length) {
+      return NextResponse.json({
+        error: 'No se emitió nada. Revisalo en Facturación: '
+          + dudosas.map((l) => `${l.cliente}${l.sucursal && l.sucursal !== l.cliente ? ` (${l.sucursal})` : ''} — ${l.motivos.map((m) => m.texto).join(' ')}`).join(' · '),
+      }, { status: 409 });
+    }
 
     const ventas = await leerVentasConIdsUnicos();
     const pedidos = new Set(pares.map((p: any) => `${p.id_control}||${p.fecha}`));

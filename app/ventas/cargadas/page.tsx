@@ -36,8 +36,8 @@ export default async function VentasCargadasPage() {
         <Link href="/ventas" style={{ fontSize: '13px', display: 'inline-block', marginBottom: '14px' }}>← Volver a Ventas</Link>
         <h1 className="page-title">Ventas cargadas</h1>
         <p className="page-subtitle">
-          Qué se cargó cada día y qué pasó con eso. La factura sale cuando el reparto confirma la entrega;
-          lo que nadie confirma se factura solo a las 14, <strong>con las cantidades que se cargaron</strong>.{' '}
+          Qué se cargó cada día y qué pasó con eso. La factura
+          espera en <Link href="/facturacion" style={{ color: '#2563eb', fontWeight: 600 }}>Facturación</Link>, con lo que se entregó.{' '}
           <Link href="/ventas/historial" style={{ color: '#2563eb', fontWeight: 600 }}>Historial de facturación</Link> es para corregir lo que ya salió.
         </p>
         <CargadasManager dias={dias} />

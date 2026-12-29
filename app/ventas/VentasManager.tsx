@@ -196,7 +196,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
   // persona decide: así la tarjeta sigue esperando y recién pasa a la sucursal siguiente
   // cuando el guardado terminó de verdad.
   const [confirmacion,setConfirmacion]=useState<null|{
-    idControl:string; cliente:string; yaPaso:boolean; total:number;
+    idControl:string; cliente:string; total:number;
     filas:{sucursal:string; detalle:string; importe:number; yaCargado:string; igual:boolean}[];
   }>(null);
   const resolverConfirmacion=useRef<null|((r:{ok:boolean;error?:string;cancelado?:boolean})=>void)>(null);
@@ -630,7 +630,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
         setResumenCarga(`OK — ${j.clientes} cliente(s) cargados\n${resumenCarga(todasLineas, ARTS_UNIDAD)}`
           + (yaFact.length ? `\n\n✓ Facturado y enviado al cliente en el momento:\n${yaFact.map((x) => `• ${x}`).join('\n')}` : '')
           + (errFact.length ? `\n\n⚠ No se pudo facturar:\n${errFact.map((e: any) => `• ${e.cliente}: ${e.error}`).join('\n')}` : '')
-          + `\n\nEl resto se factura cuando el reparto confirme la entrega. Lo que nadie confirme, a las 14.`);
+          + `\n\nLa factura espera tu OK en Facturación.`);
         setMsg(null);
         // Lo mismo que en la tarjeta por cliente: con `soloCargar` no se facturó nada, así
         // que vaciar la pantalla haría desaparecer ventas que están cargadas y vivas.
@@ -706,7 +706,6 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
     });
     setConfirmacion({
       idControl, cliente: nombreClienteVisible(cli)||delCliente[0].nombre_cliente,
-      yaPaso: fecha < hoyArg(),
       total: filasConf.reduce((a,f)=>a+f.importe,0),
       filas: filasConf,
     });
@@ -743,32 +742,8 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       // Se guarda TODO lo tipeado, no solo lo del cliente: si quedaran cantidades de otros
       // sin guardar y la pantalla se recarga con el acuse, se perderían.
       if(!await guardarTodo(todas,()=>{facturarCliente(idControl);})){setExp(false);return {ok:false,error:AVISO_SEGUNDA_TXT};}
-      // ── Por qué una venta de un día pasado SÍ se emite acá ──────────────────────
-      //
-      // `soloCargar` deja la venta en la cola y la factura sale cuando el reparto confirma
-      // el remito, o a las 14 si nadie la tocó. Eso es correcto para la venta de HOY: la
-      // mercadería todavía no salió y el repartidor puede corregirla en la puerta del
-      // cliente.
-      //
-      // Para un día pasado no hay nada que esperar. La entrega ya ocurrió, no viene ningún
-      // reparto a confirmarla, y "cargar y esperar" solo estaciona la venta hasta el
-      // barrido del otro día. El que apretó el botón está mirando una venta de ayer y
-      // quiere la factura: dejarlo sin emitir y sin decir nada es lo que pasó con La Reina
-      // del 11-dic-2026 — se guardó bien y no salió nada, sin error y sin explicación.
-      // ── Solo un día PASADO se emite acá. Hoy y el futuro, nunca ──────────────────
-      //
-      // Esto decía `fecha === hoy`, o sea "si no es de hoy, emitila". Una venta cargada
-      // para MAÑANA tampoco es de hoy, así que entraba por la misma puerta: el 13-dic-2026
-      // se emitieron en AFIP tres facturas de ventas con fecha 14/12 que todavía no se
-      // habían entregado, y encima salieron fechadas 13/12 porque `fechaDeFactura` no deja
-      // poner fechas futuras. Facturar una entrega que no pasó, con la fecha equivocada.
-      //
-      // La pregunta correcta no es "¿es de hoy?" sino "¿ya pasó?". Un día pasado no tiene
-      // nada que esperar —la entrega ocurrió, no viene ningún reparto— y ahí sí se emite.
-      // Hoy y mañana se precargan y salen cuando les toca: el reparto, el cierre de las 14,
-      // o la pasada de las 8 de los diferidos.
-      const yaPaso = fecha < hoyArg();
-      const r=await fetch('/api/ventas/cargar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,esperado:delCliente,soloCliente:String(idControl),soloCargar:!yaPaso})});
+      // Cargar nunca emite, tampoco un día pasado: la factura espera el OK en Facturación.
+      const r=await fetch('/api/ventas/cargar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,esperado:delCliente,soloCliente:String(idControl),soloCargar:true})});
       const j=await r.json();
       if(!r.ok)throw new Error(j.error);
       if(j.acuse) setAcuse(j.acuse);
@@ -784,7 +759,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
             ? `\n\nFacturado y enviado al cliente:\n${emitidas.map((e:any)=>`• ${e.cliente}: ${e.numero}`).join('\n')}`
             : alCargar.length
               ? `\n\nFacturado y enviado al cliente:\n${alCargar.map((x)=>`• ${x}`).join('\n')}`
-              : '\n\nQueda cargada, todavía SIN facturar. La factura sale cuando el reparto confirme la entrega, o a las 14 si nadie la toca.'));
+              : '\n\nQueda cargada, SIN facturar. La factura espera tu OK en Facturación.'));
       // ── No se borra nada: se vuelve a leer la planilla ───────────────────────────
       //
       // Antes se limpiaba del estado local lo de ESE cliente, dando por hecho que ya no
@@ -1051,13 +1026,11 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
           <div onClick={(e)=>e.stopPropagation()}
             style={{background:'white',borderRadius:'12px',maxWidth:'520px',width:'100%',maxHeight:'88vh',overflowY:'auto',padding:'18px 20px',boxShadow:'0 12px 40px rgba(0,0,0,.3)'}}>
             <p style={{margin:'0 0 2px',fontSize:'15px',fontWeight:800}}>
-              {confirmacion.yaPaso ? 'Facturar' : 'Precargar'} {confirmacion.cliente}
+              Precargar {confirmacion.cliente}
             </p>
             <p style={{margin:'0 0 12px',fontSize:'12px',color:'#6b7280'}}>
               {new Date(fecha+'T12:00:00').toLocaleDateString('es-AR',{weekday:'long',day:'2-digit',month:'2-digit'})}
-              {confirmacion.yaPaso
-                ? ' · ya pasó: sale la factura ahora'
-                : ' · queda cargada, sin facturar'}
+              {' · queda cargada, la factura espera tu OK en Facturación'}
             </p>
             {confirmacion.filas.map((f,i)=>(
               <div key={i} style={{borderTop:'1px solid #f3f4f6',padding:'8px 0'}}>
@@ -1084,7 +1057,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
               </button>
               <button type="button" onClick={()=>cerrarConfirmacion(true)}
                 style={{flex:1,background:'#166534',color:'white',border:'none',borderRadius:'8px',padding:'9px 16px',fontSize:'13px',fontWeight:800,cursor:'pointer'}}>
-                {confirmacion.yaPaso ? 'Facturar' : 'Precargar'} — ${Math.round(confirmacion.total).toLocaleString('es-AR')}
+                Precargar — ${Math.round(confirmacion.total).toLocaleString('es-AR')}
               </button>
             </div>
           </div>

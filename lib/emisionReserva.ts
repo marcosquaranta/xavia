@@ -74,6 +74,17 @@ export async function tomarTurno(ventas: string[]): Promise<Turno> {
   return repartirTurnos(filas, token, ventas, Date.now());
 }
 
+// Las ventas que se están facturando en este momento.
+export async function ventasEnEmision(): Promise<Set<string>> {
+  const filas = await readSheet<FilaTurno>(HOJA_TURNOS).catch(() => [] as FilaTurno[]);
+  const out = new Set<string>();
+  for (const f of filas) {
+    if (String(f.estado) === 'cerrado') continue;
+    if (Date.now() - Date.parse(String(f.fecha_hora)) <= MINUTOS_ABIERTO * 60000) for (const id of ids(f.ventas)) out.add(id);
+  }
+  return out;
+}
+
 // Si esto falla, el turno queda abierto y se vence solo.
 export async function cerrarTurno(token: string, emitidas: Record<string, string>): Promise<void> {
   await updateRow(HOJA_TURNOS, 'token', token, {
