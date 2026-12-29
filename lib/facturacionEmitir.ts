@@ -10,6 +10,7 @@ import { idsRepetidos, revisarIdentidad } from './identidadCliente';
 import type { ClienteVenta, PrecioVenta, VentaDia } from './types';
 import { getClientesXubio, matchClienteXubio, emitirFactura, ultimaFechaPorLetra, PRODUCTO_CODIGO, getComprobantes } from './xubio';
 import { facturaYaEmitida, mensajeDuplicado } from './facturaDuplicada';
+import { tomarTurno, cerrarTurno } from './emisionReserva';
 
 // lechuga_kg queda para no perder ventas por kg cargadas antes del split crespa/roble.
 import { PROD_KEYS, LABELS_LARGOS } from './articulos';
@@ -276,6 +277,8 @@ export interface FacturaConError {
   // Cuando el freno fue el control de duplicados. La pantalla lo muestra distinto — ámbar
   // y no rojo — porque no es un error: es una pregunta.
   duplicado?: { numero: string; fecha: string; total: number };
+  // Otro pedido está facturando estas mismas ventas en este momento. No es una falla.
+  enCurso?: boolean;
 }
 
 export interface ResultadoEmision {
@@ -376,7 +379,7 @@ export async function emitirPendientes(
   const fichaDe = new Map(clientes.map((c) => [c.id_control, c]));
   const soloDif = !!opciones.soloDiferidos;
   const conDif = soloDif || !!opciones.incluirDiferidos;
-  const pendientes = ventas.filter(v => {
+  const esPendiente = (v: VentaDia) => {
     if (v.exportado !== 'PENDIENTE') return false;
     if (idSet && !idSet.has(String(v.id_control))) return false;
     if (parSet && !parSet.has(`${String(v.id_control)}||${String(v.fecha || '').split(/[T ]/)[0]}`)) return false;
@@ -387,8 +390,61 @@ export async function emitirPendientes(
     // La corrida de la mañana no factura de rebote lo que quedó colgado por otra razón.
     if (!difiere && soloDif) return false;
     return true;
+  };
+  const candidatas = ventas.filter(esPendiente);
+  if (!candidatas.length) return { emitidas: [], errores: [] };
+
+  // ── El turno ─────────────────────────────────────────────────────────────────────
+  //
+  // Antes de emitir se reserva cada venta, y se factura solo lo que se ganó. Ver
+  // lib/emisionReserva.ts: tres confirmaciones casi juntas le hicieron tres facturas a La
+  // Reina. Si no se puede sacar el turno esto tira, y las ventas quedan PENDIENTE.
+  const turno = await tomarTurno(candidatas.map((v) => String(v.id_venta)));
+  const hechas: Record<string, string> = {};
+  try {
+    return await emitirConTurno();
+  } finally {
+    // Si mientras se facturaba un reenvío volvió a poner alguna en la cola, se le repone el
+    // número antes de soltar el turno: nadie más la va a mirar hasta el rescate de mañana.
+    if (Object.keys(hechas).length) {
+      try {
+        const devueltas = (await readSheet<VentaDia>('Ventas'))
+          .filter((v) => v.exportado === 'PENDIENTE' && hechas[String(v.id_venta)]);
+        if (devueltas.length) await batchUpdateRows('Ventas', 'id_venta', devueltas.map((v) => ({
+          keyValue: v.id_venta, fila: filaDe(v), updates: { exportado: hechas[String(v.id_venta)] },
+        })));
+      } catch (e) { console.error('[facturacionEmitir] no se pudo repasar la cola:', e); }
+    }
+    await cerrarTurno(turno.token, hechas);
+  }
+
+  async function emitirConTurno(): Promise<ResultadoEmision> {
+  // Se relee: entre la primera lectura y el turno, otro pedido pudo haber terminado de
+  // facturar alguna de estas ventas.
+  const ahora = (await readSheet<VentaDia>('Ventas')).filter(esPendiente);
+  // Con "Emitir igual" manda el click: lo emitido hace un rato no frena.
+  const forzar = !!opciones.permitirDuplicados?.length;
+  const yaSalieron = forzar ? [] : ahora.filter((v) => turno.yaEmitidas.has(String(v.id_venta)));
+  if (yaSalieron.length) {
+    // Ya tiene factura y alguien la volvió a poner en la cola: se le repone el número.
+    await batchUpdateRows('Ventas', 'id_venta', yaSalieron.map((v) => ({
+      keyValue: v.id_venta, fila: filaDe(v), updates: { exportado: turno.yaEmitidas.get(String(v.id_venta)) },
+    })));
+  }
+  const pendientes = ahora.filter((v) => {
+    const id = String(v.id_venta);
+    return turno.mias.has(id) || (forzar && turno.yaEmitidas.has(id) && !turno.enCurso.has(id));
   });
-  if (!pendientes.length) return { emitidas: [], errores: [] };
+  const ajenas = ahora.filter((v) => turno.enCurso.has(String(v.id_venta)));
+  const enCurso: FacturaConError[] = [...new Set(ajenas.map((v) => String(v.id_control)))].map((id) => {
+    const suya = ajenas.find((v) => String(v.id_control) === id)!;
+    return {
+      cliente: nombreClienteVisible(fichaDe.get(suya.id_control) as any) || String(suya.nombre_cliente || id),
+      fechaVenta: String(suya.fecha || '').split(/[T ]/)[0], items: [], total: 0, enCurso: true,
+      error: 'Otro pedido la está facturando en este momento. Mirá en un minuto si ya salió antes de insistir.',
+    };
+  });
+  if (!pendientes.length) return { emitidas: [], errores: enCurso };
 
   const clientesXubio = await getClientesXubio();
   const clientesMap = fichaDe;
@@ -453,7 +509,7 @@ export async function emitirPendientes(
   const permitidos = new Set(opciones.permitirDuplicados || []);
 
   const emitidas: ResultadoEmision['emitidas'] = [];
-  const errores: FacturaConError[] = [];
+  const errores: FacturaConError[] = [...enCurso];
   const paraRegistrar: { cliente: string; numero?: string; cae?: string; fechaVenta: string; mailEnviado?: string }[] = [];
 
   for (const { clave, idControl, sucursal, fecha, lineas } of ordenados) {
@@ -624,6 +680,7 @@ export async function emitirPendientes(
       // Ahora la marca se escribe apenas existe el número, que es el instante en que el
       // comprobante es un hecho. Lo que viene después —CAE, mail, remito— ya tiene su red
       // de seguridad en el cron de la noche; la doble facturación no tenía ninguna.
+      for (const l of lineas) hechas[String(l.id_venta)] = res.numeroDocumento || 'FACTURADO';
       await batchUpdateRows('Ventas', 'id_venta', lineas.map(l => ({
         keyValue: l.id_venta, fila: filaDe(l),
         updates: { exportado: res.numeroDocumento || 'FACTURADO' },
@@ -698,4 +755,5 @@ export async function emitirPendientes(
   // mail salía acá mismo, uno por cada carga de ventas.
   await registrarEmitidas(paraRegistrar);
   return { emitidas, errores };
+  }
 }

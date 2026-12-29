@@ -353,17 +353,20 @@ export async function POST(req: NextRequest) {
     const diferido = esperaLaManana(clientes.find((c) => String(c.id_control) === String(idControl)));
     const r = await emitirPendientes(null, { pares: [{ id_control: idControl, fecha }] });
     const emitida = r.emitidas[0];
+    // Las sucursales de un cliente se confirman una atrás de la otra: la factura de esta la
+    // puede estar haciendo la confirmación anterior. No es un error.
+    const enCurso = !emitida && r.errores.some((e) => e.enCurso);
     if (emitida?.numero) await marcarComprobante(entrega, String(emitida.numero));
 
     return NextResponse.json({
       ok: true,
-      estado: emitida ? 'facturada' : diferido ? 'diferida' : 'sin_facturar',
+      estado: emitida ? 'facturada' : diferido ? 'diferida' : enCurso ? 'en_curso' : 'sin_facturar',
       diferido,
       comprobante: emitida?.numero || '',
       // Un error de Xubio NO es un error de la confirmación: lo que dijo el repartidor ya
       // está guardado y la venta quedó en la cola. Se informa para que la pantalla lo
       // pueda decir sin asustar, y para que quede en los logs.
-      error: r.errores[0]?.error || '',
+      error: r.errores.find((e) => !e.enCurso)?.error || '',
       diferencias: diferenciasDe(lineas),
     });
   } catch (err: any) {

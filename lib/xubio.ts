@@ -610,6 +610,19 @@ export async function borrarCobranza(transaccionid: number): Promise<{ ok: boole
   return { ok: true };
 }
 
+// Borra un comprobante de venta. Quien llama tiene que haber comprobado que no tiene CAE
+// (ver api/facturacion/borrar-sin-cae): acá no se mira nada.
+export async function borrarComprobanteVenta(transaccionid: number): Promise<{ ok: boolean; error?: string }> {
+  const token = await getToken();
+  const res = await fetch(`${BASE}/comprobanteVentaBean/${transaccionid}`, {
+    method: 'DELETE',
+    headers: { 'Authorization': `Bearer ${token}` },
+    cache: 'no-store',
+  });
+  if (!res.ok) return { ok: false, error: `Xubio no lo borró: HTTP ${res.status} ${(await res.text().catch(() => '')).slice(0, 300)}` };
+  return { ok: true };
+}
+
 // Fecha del ÚLTIMO comprobante emitido en cada letra (A / B).
 //
 // Hace falta porque la numeración de un punto de venta es correlativa y AFIP no permite que

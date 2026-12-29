@@ -117,7 +117,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
   // la hay, no hay nada que explicar y un campo mas es una traba.
   const [motivo, setMotivo] = useState<MotivoEntrega | ''>('');
   const [envios, setEnvios] = useState<Record<string, Envio>>({});
-  const [exito, setExito] = useState<{ clave: string; cliente: string; comprobante: string; diferencias: number; rechazada?: boolean; diferido?: boolean; notaCredito?: string; facturaExtra?: string; notaPendiente?: boolean; aviso?: string } | null>(null);
+  const [exito, setExito] = useState<{ clave: string; cliente: string; comprobante: string; diferencias: number; rechazada?: boolean; diferido?: boolean; enCurso?: boolean; notaCredito?: string; facturaExtra?: string; notaPendiente?: boolean; aviso?: string } | null>(null);
 
   const cargar = useCallback(async (atras?: boolean) => {
     setCargando(true); setError('');
@@ -272,7 +272,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
     const j = await enviar(e.clave, payload);
     if (j) setExito({
       clave: e.clave, cliente: e.cliente, comprobante: j.comprobante || '', diferencias: difs,
-      rechazada: j.estado === 'rechazada', diferido: !!j.diferido,
+      rechazada: j.estado === 'rechazada', diferido: !!j.diferido, enCurso: j.estado === 'en_curso',
       notaCredito: j.nota_credito || '', facturaExtra: j.factura_extra || '',
       notaPendiente: !!j.nota_pendiente,
       // Si la diferencia no se pudo cerrar con un comprobante hay que decirlo acá y no
@@ -603,6 +603,8 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
                   ? `Se hizo la factura ${exito.comprobante}.`
                   : exito.diferido
                     ? 'A este cliente se le factura mañana a las 8, como está pedido. Está todo bien.'
+                    : exito.enCurso
+                      ? 'La factura ya se está haciendo junto con la otra sucursal. Está todo bien.'
                     : 'Administración la va a facturar.'}
             {exito.diferencias > 0 && !exito.notaCredito && !exito.facturaExtra && !exito.notaPendiente ? ' Avisamos de la diferencia.' : ''}
           </div>
