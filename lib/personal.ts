@@ -329,6 +329,7 @@ export function calcularResumenQuincena(
 
   const todosWorknos = new Set<string>([...porEmpleadoDia.keys(), ...empleados.map((e) => String(e.workno))]);
   const resultados: ResumenEmpleado[] = [];
+  const hoy = hoyArg();
   for (const workno of todosWorknos) {
     const emp = empleadosPorWorkno.get(workno);
     if (emp && emp.activo !== 'SI') continue;
@@ -357,7 +358,11 @@ export function calcularResumenQuincena(
       // Todavía no hay datos de este día (se está mirando la quincena antes de que termine,
       // o se liquida unos días antes para pagar): no es falta ni horas de menos. Se deja
       // anotado para poder mostrarlo distinto y para no contarlo al comparar horas.
-      if (!checks.length && ultimoDiaConDatos && fecha > ultimoDiaConDatos) {
+      //
+      // HOY tampoco se juzga: los fichajes entran una vez por día, a las 10 de la mañana, y
+      // el que no figura a esa hora no faltó. El 30-dic-2026 le sacaba el presentismo de todo
+      // el mes a Germán por el día en curso.
+      if (!checks.length && ((ultimoDiaConDatos && fecha > ultimoDiaConDatos) || fecha === hoy)) {
         if (diaProgramado) {
           dias.push({
             fecha, diaSemana, esDomingo, entrada: null, salida: null, horas: 0,
@@ -510,7 +515,7 @@ export function calcularResumenQuincena(
       sueldoFinal: Math.round((sueldoAPagar - adelantoTotal) * 100) / 100,
       diasSinDatos: dias.filter((d) => d.sinDatosAun).length,
       tardanzas,
-      diasIncompletos: dias.filter((d) => d.incompleto).length,
+      diasIncompletos: dias.filter((d) => d.incompleto && d.fecha !== hoy).length,
       faltas,
       fechasFalta: diasFalta,
       // Los días programados en los que no fichó NADIE. No son faltas de él y no se le
