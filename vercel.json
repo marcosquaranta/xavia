@@ -6,7 +6,7 @@
     },
     {
       "path": "/api/cron/cae-y-mail",
-      "schedule": "0 18 * * *"
+      "schedule": "0 19 * * *"
     },
     {
       "path": "/api/cron/cierre-entregas",
@@ -46,7 +46,7 @@
     },
     {
       "path": "/api/cron/cae-pendientes",
-      "schedule": "30 18 * * *"
+      "schedule": "30 19 * * *"
     },
     {
       "path": "/api/cron/control-xubio",

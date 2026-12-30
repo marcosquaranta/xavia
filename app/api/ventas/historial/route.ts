@@ -226,7 +226,7 @@ export async function GET() {
     // ── El CAE vive en otra hoja y por eso parecía no existir ────────────────────────
     //
     // Xubio no devuelve el CAE en el mismo momento en que emite: lo asigna después, y
-    // quien lo sale a buscar es el barrido de las 15 (cron/cae-y-mail), que lo escribe en
+    // quien lo sale a buscar es el barrido de las 16 (cron/cae-y-mail), que lo escribe en
     // FacturasEmitidas. La hoja de facturas por corrección se escribe en el instante de
     // emitir, así que su columna `cae` queda vacía para siempre aunque el comprobante SÍ
     // tenga CAE y ya se le haya mandado al cliente.

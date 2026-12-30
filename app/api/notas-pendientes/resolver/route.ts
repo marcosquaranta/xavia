@@ -71,7 +71,7 @@ export async function POST(req: NextRequest) {
       }).catch((e: any) => ({ ok: false, error: e?.message || 'error' } as any));
       if (f.ok) await actualizarVentas(payload?.ventas);
       const detalle = f.ok
-        ? `Factura ${f.numero} emitida por la diferencia. El CAE y el mail al cliente salen solos a las 15.`
+        ? `Factura ${f.numero} emitida por la diferencia. El CAE y el mail al cliente salen solos a las 16.`
         : `No se pudo emitir: ${f.error}. Antes de volver a hacerla, fijate en Xubio que no haya salido.`;
       await marcarResuelta(idPedido, { estado: f.ok ? 'aprobada' : 'error', resultado: detalle, motivo: f.ok ? '' : detalle });
       return f.ok ? NextResponse.json({ ok: true, estado: 'aprobada', detalle }) : NextResponse.json({ error: detalle }, { status: 400 });

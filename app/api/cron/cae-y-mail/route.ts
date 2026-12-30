@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isAdmin } from '@/lib/auth';
 import { readSheet, updateRow } from '@/lib/sheets';
+import { desdeElReporte, salioDespues, reenviosDe, CLAVE_ULTIMO_REPORTE } from '@/lib/ventanaReporte';
 import type { ClienteVenta, ConfigItem } from '@/lib/types';
 import { getComprobantes, solicitarCae, enviarComprobantePorMail, leerComprobante } from '@/lib/xubio';
 import { mailDelCliente, mailParaNotaCredito } from '@/lib/remitos';
@@ -17,11 +18,14 @@ import { appendRowObj, asegurarHoja } from '@/lib/sheets';
 export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 
-// ══ Las 3 de la tarde: sacar el CAE y mandarle la factura al cliente ════════════════
+// ══ Las 4 de la tarde: sacar el CAE y mandarle la factura al cliente ════════════════
 //
-// Corre a las 18 UTC, que son las 15 de Argentina todo el año (acá no hay horario de
-// verano). Pasó por las 8:15, por el mediodía y ahora por las 15, y el motivo del último
-// movimiento es el que importa:
+// Corre a las 19 UTC, que son las 16 de Argentina todo el año (acá no hay horario de
+// verano). Marcos, 30-dic-2026: "que me llegue solo un reporte por día, y al finalizar el
+// día, 16hs". Vercel lo dispara en algún momento de esa hora, no en punto. El reporte sale
+// solo de esta corrida: reenviar una factura a mano mandaba otro, a cualquier hora.
+//
+// Antes pasó por las 8:15, por el mediodía y por las 15. Por qué no va más temprano:
 //
 // El cierre de entregas de las 14 (api/cron/cierre-entregas) factura todo lo que el
 // reparto no confirmó. Corriendo al mediodía, este barrido pasaba DOS HORAS ANTES de esa
@@ -31,11 +35,11 @@ export const maxDuration = 300;
 // salir después de esa hora".
 //
 // Lo que cuesta: un cliente que se factura a la mañana (los diferidos de las 8) ahora
-// recibe su PDF a las 15 y no al mediodía. La factura se EMITE igual a la mañana —el
+// recibe su PDF a las 16 y no al mediodía. La factura se EMITE igual a la mañana —el
 // número y la fecha son los de las 8— y eso es lo que pedían los que piden factura
 // temprano. Lo que se mueve es cuándo les llega el mail.
 //
-// Y arrastró a `cae-pendientes`, que corre media hora después (15:30). Ese aviso dice qué
+// Y arrastró a `cae-pendientes`, que corre media hora después (16:30). Ese aviso dice qué
 // sigue sin CAE, así que tiene que correr DESPUÉS de esto o avisaría de comprobantes que
 // este barrido está por destrabar.
 //
@@ -105,7 +109,12 @@ export async function GET(req: NextRequest) {
   // falsa y se averigua con UNA llamada — pero no a costa de un cliente.
   const mailA = String(url.searchParams.get('mailA') || '').trim();
 
+  // El reporte es UNO por día y sale de la corrida automática. `reporte=1` lo pide a mano.
+  const mandaReporte = (!!cronSecret && authHeader === `Bearer ${cronSecret}` && !soloNumero)
+    || url.searchParams.get('reporte') === '1';
+
   try {
+    const inicio = new Date();
     const hoy = fechaArgentinaHoy();
     const desde = new Date(Date.parse(`${hoy}T12:00:00Z`) - dias * 86400000).toISOString().slice(0, 10);
 
@@ -358,21 +367,18 @@ export async function GET(req: NextRequest) {
     // aparte: si saliera de otro lado, podrían no coincidir.
     const fmtDia = (f: string) => { const [, m, d] = String(f || '').split('-'); return d ? `${d}/${m}` : (f || '—'); };
     const fmt$ = (n: number) => '$' + Math.round(Number(n) || 0).toLocaleString('es-AR');
-    // ── Nada de lo que salió se puede perder ───────────────────────────────
+    // ── Lo que salió desde el reporte anterior ───────────────────────────
     //
-    // Este resumen listaba SOLO lo del día. Entonces un comprobante emitido después de que
-    // corriera esta tarea —alguien factura a las seis de la tarde, o un cron sale tarde—
-    // no aparecía ni hoy (todavía no existía) ni mañana (ya no era de hoy). Nunca.
-    //
-    // Marcos, 14-dic-2026: "el reporte que sea diario, con todo lo enviado". Para que
-    // "todo" sea cierto, la ventana tiene que pisarse con la del día anterior. Son dos
-    // días, y lo de ayer va marcado como de ayer: ver un comprobante dos veces es
-    // infinitamente mejor que no verlo nunca.
-    const ayerAR = new Date(Date.parse(`${hoy}T12:00:00Z`) - 86400000).toISOString().slice(0, 10);
-    const esDeHoy = (f: any) => {
-      const d = String(f || '').slice(0, 10);
-      return !!d && d >= ayerAR;
-    };
+    // La ventana era "ayer y hoy" para no perder lo emitido después de la corrida, y por eso
+    // cada comprobante aparecía dos días seguidos. Ahora arranca donde terminó el reporte
+    // anterior, con hora: no se pierde nada y no se repite nada.
+    const desdeReporte = desdeElReporte(config, inicio);
+    const diaDesde = new Date(desdeReporte - 3 * 3600000).toISOString().slice(0, 10);
+    const esDeHoy = (f: any) => salioDespues(f, desdeReporte);
+    // Una fila por comprobante, y vale la última, que es la que tiene el envío.
+    const deLaVentana = new Map<string, FacturaEmitida>();
+    for (const e of emitidas) if (esDeHoy(e.fecha_emision)) deLaVentana.set(claveNum(e.numero) || String(e.id_emision), e);
+    const reenviadas = reenviosDe(emitidas, desdeReporte, claveNum);
     // El transaccionid por número, para poder linkear cada comprobante a su pantalla. Sale
     // de lo que Xubio ya devolvió en esta misma corrida: nuestras hojas no lo guardan todas
     // —FacturasEmitidas no tiene la columna— y pedirlo de nuevo sería otra vuelta a la API.
@@ -385,18 +391,14 @@ export async function GET(req: NextRequest) {
       comps.map((c: any) => [claveNum(c?.numeroDocumento), Math.round(Math.abs(Number(c?.importetotal) || 0))]),
     );
     const facturadoHoy = [
-      ...emitidas.filter((e) => esDeHoy(e.fecha_emision)).map((e) => ({
+      ...[...deLaVentana.values()].map((e) => ({
         numero: String(e.numero || ''), cliente: String(e.cliente || ''),
-        // `dia` es cuándo SALIÓ, que no es lo mismo que la fecha de la venta: la factura
-        // de Avalle del 11 salió el 14. Sirve para marcar lo que ya se avisó ayer.
-        dia: String(e.fecha_emision || '').slice(0, 10),
         fecha: String(e.fecha_venta || hoy), esNC: false,
         mail: String(e.mail_enviado || ''),
         importe: importePorNumero.get(claveNum(e.numero)) || 0,
       })),
       ...notas.filter((n) => esDeHoy((n as any).fecha_carga)).map((n) => ({
         numero: String(n.numero_nc || ''), cliente: String(n.cliente || ''),
-        dia: String((n as any).fecha_carga || '').slice(0, 10),
         fecha: String(n.fecha || hoy), esNC: true,
         mail: String((n as any).mail_enviado || ''),
         importe: importePorNumero.get(claveNum(n.numero_nc)) || Math.round(Number(n.importe) || 0),
@@ -408,21 +410,29 @@ export async function GET(req: NextRequest) {
     // Un comprobante hecho a mano en Xubio no está en ninguno — y son justamente los que
     // nadie va a ver, porque no dejan rastro de este lado. Como la lista es para saber qué
     // se mandó, la fuente tiene que ser Xubio, que es donde existen todos.
-    const yaListado = new Set(facturadoHoy.map((h) => claveNum(h.numero)));
+    // Contra TODO lo que la app conoce y no solo lo de esta ventana: si no, lo de ayer
+    // volvería a entrar por acá como si fuera de afuera.
+    const yaListado = new Set([...emitidas.map((e) => claveNum(e.numero)), ...notas.map((n) => claveNum(n.numero_nc))]);
     for (const c of comps as any[]) {
-      if (!esDeHoy(c?.fecha)) continue;
+      // Xubio da la fecha sin hora, así que uno del día del corte puede salir dos veces.
+      if (String(c?.fecha || '').slice(0, 10) < diaDesde) continue;
       const nro = String(c?.numeroDocumento || '');
       if (!nro || yaListado.has(claveNum(nro))) continue;
       yaListado.add(claveNum(nro));
       facturadoHoy.push({
         numero: nro, cliente: String(c?.cliente?.nombre || ''),
-        dia: String(c?.fecha || '').slice(0, 10), fecha: String(c?.fecha || hoy),
+        fecha: String(c?.fecha || hoy),
         esNC: Number(c?.tipo) === 3 || esNotaDeCredito.has(claveNum(nro)),
         // Vacío de verdad: la app no tiene registro de que se haya enviado. Decir "no se
         // le envió" sería afirmar algo que no sabemos — pudo mandarse desde Xubio a mano.
         mail: '', importe: Math.round(Math.abs(Number(c?.importetotal) || 0)),
       });
       fueraDeLaApp.push(nro);
+    }
+    // Lo que mandó esta misma corrida todavía no está en lo que se leyó al empezar.
+    for (const h of facturadoHoy) {
+      const mandado = hechos.find((x) => claveNum(x.numero) === claveNum(h.numero))?.mail;
+      if (mandado) h.mail = mandado;
     }
     facturadoHoy.sort((a, b) => Number(a.esNC) - Number(b.esNC) || a.numero.localeCompare(b.numero));
 
@@ -471,7 +481,8 @@ export async function GET(req: NextRequest) {
         return `estaba sin CAE o sin enviar${cuando} y lo destrabó este barrido`;
       }
       if (fueraDeLaApp.includes(h.numero)) return 'se emitió directo en Xubio, fuera de la app';
-      return h.esNC ? 'nota de crédito emitida hoy desde la app' : 'se emitió hoy desde la app';
+      if (reenviadas.has(claveNum(h.numero))) return 'ya estaba emitida: se le volvió a mandar';
+      return h.esNC ? 'nota de crédito emitida desde la app' : 'se emitió desde la app';
     };
 
     // Cada comprobante, linkeado a su detalle. Marcos, 10-dic-2026: "dejame hacer click en
@@ -485,7 +496,8 @@ export async function GET(req: NextRequest) {
     // los dos lados, se marca y no se lista dos veces.
     const destrabadoHoy = new Set(hechos.map((h) => claveNum(h.numero)));
 
-    if ((hechos.length || errores.length || facturadoHoy.length) && process.env.RESEND_API_KEY) {
+    let reporte: 'enviado' | 'fallo' | 'no' = 'no';
+    if (mandaReporte && (hechos.length || errores.length || facturadoHoy.length) && process.env.RESEND_API_KEY) {
       const para = destinatariosDe('email_cuentas_por_cobrar', config as any);
       // ── Las últimas 24 horas arriba ───────────────────────────────────────────────
       //
@@ -500,7 +512,7 @@ export async function GET(req: NextRequest) {
       const ayer = new Date(Date.parse(`${hoy}T12:00:00Z`) - 86400000).toISOString().slice(0, 10);
       const delDia = hechos.filter((h) => String(h.fecha || '') >= ayer);
       const viejos = hechos.filter((h) => String(h.fecha || '') < ayer);
-      await fetch('https://api.resend.com/emails', {
+      const res = await fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -515,9 +527,7 @@ export async function GET(req: NextRequest) {
           html: `<div style="font-family:system-ui,Arial,sans-serif;color:#111;max-width:620px">
             <h2 style="margin:0 0 2px;font-size:18px">CAE y envío de comprobantes — ${hoy}</h2>
             <p style="margin:0 0 12px;font-size:11.5px;color:#9ca3af">
-              Todo lo que salió a un cliente en los últimos dos días. Lo de ayer va marcado:
-              aparece de nuevo porque pudo haberse emitido después del reporte de ayer, y así
-              no se pierde nada. La fecha de cada línea es la del comprobante, no la del envío.
+              Todo lo que salió desde el reporte anterior.
             </p>
             ${errores.length ? `<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:8px;padding:12px 14px;margin-bottom:14px">
               <div style="font-size:14px;font-weight:800;color:#b91c1c;margin-bottom:6px">${errores.length} para mirar</div>
@@ -540,9 +550,6 @@ export async function GET(req: NextRequest) {
                       ? `<a href="${url}" style="color:#1d4ed8;font-weight:700;text-decoration:none;font-size:13px">${h.numero}</a>`
                       : `<strong style="font-size:13px">${h.numero}</strong>`}
                     <span style="color:#374151"> — ${h.cliente}</span>
-                    ${(h as any).dia && (h as any).dia < hoy
-                      ? `<span style="color:#9ca3af;font-size:11px"> · salió ayer</span>`
-                      : ''}
                     <strong style="float:right">${h.importe ? fmt$(h.importe) : '—'}</strong>
                   </td>
                 </tr>
@@ -589,10 +596,21 @@ export async function GET(req: NextRequest) {
             </p>` : ''}
           </div>`,
         }),
-      }).catch((e) => console.error('[cron/cae-y-mail] no se pudo avisar:', e));
+      }).catch((e) => { console.error('[cron/cae-y-mail] no se pudo avisar:', e); return null; });
+      reporte = res?.ok ? 'enviado' : 'fallo';
+      if (res && !res.ok) console.error('[cron/cae-y-mail] Resend rechazó el reporte:', res.status);
+      // Solo si salió: con un reporte fallido, el de mañana tiene que contar también lo de hoy.
+      if (reporte === 'enviado') {
+        const valor = inicio.toISOString();
+        try {
+          if (!(await updateRow('Configuracion', 'clave', CLAVE_ULTIMO_REPORTE, { valor }))) {
+            await appendRowObj('Configuracion', { clave: CLAVE_ULTIMO_REPORTE, valor, descripcion: 'Hasta cuándo contó el último reporte de comprobantes. Lo escribe la app.' });
+          }
+        } catch (e) { console.error('[cron/cae-y-mail] no se pudo anotar el reporte:', e); }
+      }
     }
 
-    return NextResponse.json({ ok: true, hoy, autorizadas: hechos.length, errores, hechos });
+    return NextResponse.json({ ok: true, hoy, autorizadas: hechos.length, errores, hechos, reporte });
   } catch (err: any) {
     console.error('[cron/cae-y-mail]', err);
     return NextResponse.json({ error: err?.message || 'server_error' }, { status: 500 });
