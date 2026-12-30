@@ -134,7 +134,11 @@ export function conCorrecciones<T extends { transaccionid?: any; cliente?: any; 
       { transaccionid: f.transaccionid, cliente: String(f.cliente || ''), cuenta: String(f.cuenta || ''), importe: Number(f.importe) || 0, fecha: String(f.fecha || '') },
       idx,
     );
-    return { ...f, cliente: e.cliente, cuenta: e.cuenta, importe: e.importe, fecha: e.fecha };
+    // La fecha, solo dentro del mismo mes. El saldo real de fin de mes se cargó con el cobro
+    // donde estaba: pasarlo a otro mes descuadra uno ya cerrado y le falta al siguiente (los
+    // $975.000 de Poly, corregidos del 3/12 al 30/11).
+    const mismoMes = String(e.fecha || '').slice(0, 7) === String(f.fecha || '').slice(0, 7);
+    return { ...f, cliente: e.cliente, cuenta: e.cuenta, importe: e.importe, fecha: mismoMes ? e.fecha : f.fecha };
   });
 }
 
