@@ -338,6 +338,15 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
                   <div style={{ fontSize: '12px', color: cambiado ? '#b45309' : '#9ca3af', marginTop: '2px', fontWeight: cambiado ? 600 : 400 }}>
                     {cambiado ? `se habían cargado ${l.pedido}` : 'tal como se cargó'}
                   </div>
+                  {/* Sacar el renglón entero de un toque: bajar 60 de a uno no se hace parado en un galpón. */}
+                  {(val > 0 || l.pedido > 0) && (
+                    <button type="button"
+                      aria-label={val > 0 ? `Sacar ${etiquetas[l.key] || l.key}` : `Volver a poner ${etiquetas[l.key] || l.key}`}
+                      onClick={() => setBorrador((b) => ({ ...b, [k]: val > 0 ? 0 : l.pedido }))}
+                      style={{ ...botonSacar, color: val > 0 ? '#b91c1c' : '#1d4ed8' }}>
+                      {val > 0 ? 'Sacar todo' : `Volver a ${l.pedido}`}
+                    </button>
+                  )}
                 </div>
                 <button type="button" aria-label={`Menos ${etiquetas[l.key] || l.key}`}
                   onClick={() => setBorrador((b) => ({ ...b, [k]: Math.max(0, (b[k] ?? l.pedido) - 1) }))}
@@ -384,6 +393,9 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
                         <div style={{ fontSize: '12px', color: '#1d4ed8', marginTop: '2px', fontWeight: 600 }}>
                           no estaba cargado · lo sumás vos
                         </div>
+                        <button type="button" aria-label={`Sacar ${etiquetas[k] || k}`}
+                          onClick={() => setSumados((xs) => xs.filter((x) => x !== k))}
+                          style={{ ...botonSacar, color: '#b91c1c' }}>Sacar todo</button>
                       </div>
                       <button type="button" aria-label={`Menos ${etiquetas[k] || k}`}
                         onClick={() => {
@@ -516,7 +528,7 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
           {detalle.yaFacturada && (
             <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '12px', padding: '11px 13px', fontSize: '12.5px', color: '#1e3a8a', lineHeight: 1.5 }}>
               A este cliente ya se le hizo la factura {detalle.comprobante}. Corregí igual lo que dejaste:
-              la factura no se toca, y si el número cambia sale sola la nota de crédito por la diferencia.
+              la factura no se toca, y la diferencia le queda a administración para aprobar.
             </div>
           )}
         </div>
@@ -771,4 +783,9 @@ export default function RepartoManager({ nombre, esAdmin }: { nombre: string; es
 const botonPaso: React.CSSProperties = {
   width: '46px', height: '46px', borderRadius: '10px', border: '1px solid #d1d5db',
   background: 'white', fontSize: '22px', color: '#374151', lineHeight: 1, flexShrink: 0,
+};
+
+const botonSacar: React.CSSProperties = {
+  background: 'none', border: 'none', padding: '9px 14px 9px 0', marginBottom: '-6px',
+  fontSize: '13.5px', fontWeight: 700, textDecoration: 'underline',
 };
