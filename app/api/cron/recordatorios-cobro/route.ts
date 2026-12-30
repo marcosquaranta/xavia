@@ -35,12 +35,15 @@ export async function GET(req: NextRequest) {
   // Simular es solo para el admin logueado: el cron nunca simula, manda.
   const params = new URL(req.url).searchParams;
   const soloSimular = admin && params.get('simular') === '1';
+  // La vista previa se puede pedir para otro día ("qué va a salir el lunes"). Solo simulando.
+  const dia = params.get('fecha') || '';
+  const hoy = soloSimular && /^\d{4}-\d{2}-\d{2}$/.test(dia) ? dia : undefined;
   // Envío puntual a un cliente, sin esperar al lunes. Solo para admin logueado: el cron
   // nunca manda a un cliente suelto, manda la corrida completa.
   const soloCliente = admin ? (params.get('cliente') || '') : '';
   // Insistir: re-reclamar facturas que ya se reclamaron. Solo con cliente puntual y admin —
   // el cron nunca insiste, si no repetiría todo a todos cada lunes.
   const reclamarDeNuevo = admin && !!soloCliente && params.get('insistir') === '1';
-  const r = await correrRecordatoriosCobro({ soloSimular, soloCliente, reclamarDeNuevo, usuario: admin ? 'admin' : 'cron' });
+  const r = await correrRecordatoriosCobro({ soloSimular, soloCliente, reclamarDeNuevo, hoy, usuario: admin ? 'admin' : 'cron' });
   return NextResponse.json(r, { status: r.ok ? 200 : 500 });
 }

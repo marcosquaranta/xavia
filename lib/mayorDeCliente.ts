@@ -101,11 +101,14 @@ export function mayorDeCliente({ cliente, comps, cobranzas, saldadas, ajustes, n
     const anulado = String(app?.estado) === 'anulado';
     // Un importe corregido a mano gana sobre el de Xubio, igual que en Cobranzas del mes.
     const corregido = ed && String(ed.importe ?? '').trim() !== '' ? Number(ed.importe) : NaN;
+    // Y lo mismo la cuenta y la fecha: el estado de cuenta seguía diciendo "entró en
+    // Brubank" de un pago ya pasado a Macro (La Gallega, 30-dic-2026).
+    const fecha = soloFecha(ed?.fecha) || soloFecha(cob?.fecha);
     return {
-      fecha: soloFecha(cob?.fecha),
+      fecha,
       importe: Number.isFinite(corregido) ? corregido : importeCobranza(cob),
       numero: String(cob?.numeroDocumento || cob?.numero || '').trim(),
-      cuenta: cuentaDeCobranza(cob),
+      cuenta: String(ed?.cuenta || '').trim() || cuentaDeCobranza(cob),
       transaccionid: tid,
       idCobro: String(app?.id_cobro || ''),
       anuladoLocal: anulado,
