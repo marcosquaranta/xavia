@@ -1,9 +1,18 @@
 import { readSheet, updateRow, readConfig } from './sheets';
 import { HOJA_BANDEJA, type ItemBandeja } from './bandejaCobranzas';
 import { HOJA_COBROS, registrarCobro, type CobroRegistrado } from './cobros';
-import { HOJA_COMPROBANTES, type ComprobanteCache, comprobantesDesdeCache } from './xubioCache';
+import { HOJA_COMPROBANTES, type ComprobanteCache, comprobantesDesdeCache, leerCobranzasCache } from './xubioCache';
 import { claveComprobante } from './comprobantes';
 import { imputacionExacta } from './imputacionExacta';
+import { imputacionConRetencion, retencionQueCierra } from './retencionDeducida';
+import { porcentajeRetencion } from './retenciones';
+import { correccionesConNotas } from './notasAplicadas';
+import { importeAReclamar } from './correccionesFactura';
+import { leerAjustes } from './ajusteFactura';
+import { leerNotas } from './notaCredito';
+import { leerEdiciones, imputacionesManuales } from './cobranzasEdit';
+import { leerExcluidos, mapaExcluidos } from './comprobantesExcluidos';
+import { IVA_FACTURA_A } from './estadisticasVentas';
 import { getCuentas, getCobranzas } from './xubio';
 import { nombreClienteVisible } from './clientes';
 import { numerosSaldados, leerSaldadas } from './facturasSaldadas';
@@ -67,6 +76,7 @@ const TEXTO_DEDUCCION: Record<string, string> = {
   todas: 'pagó exactamente todas sus facturas abiertas',
   mas_viejas: 'sus facturas más viejas suman exactamente ese importe',
   combinacion: 'hay una sola combinación de sus facturas abiertas que suma ese importe',
+  con_retencion: 'hay una sola combinación de sus facturas abiertas que da ese importe descontando la retención de Ganancias',
 };
 
 export interface Candidato {
@@ -85,6 +95,8 @@ export interface Candidato {
   programado?: boolean;
   importe: number;
   retencion: number;
+  // La retención no la dijo el aviso: es la que hace cerrar la cuenta (retencionDeducida.ts).
+  retencionCalculada?: boolean;
   comprobantes: string[];
   cuentaId: number;
   cuentaNombre: string;
@@ -199,12 +211,17 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
   const excluidos = remitentesExcluidos(excluidosRaw);
   const tope = Math.max(0, Number(topeRaw) || 0);
 
-  const [items, cobros, clientes, cacheComp, saldadasFilas] = await Promise.all([
+  const [items, cobros, clientes, cacheComp, saldadasFilas, cobranzas, ajustes, notas, ediciones, excluidasFilas] = await Promise.all([
     readSheet<ItemBandeja>(HOJA_BANDEJA).catch(() => [] as ItemBandeja[]),
     readSheet<CobroRegistrado>(HOJA_COBROS).catch(() => [] as CobroRegistrado[]),
     readSheet<ClienteVenta>('Clientes').catch(() => [] as ClienteVenta[]),
     readSheet<ComprobanteCache>(HOJA_COMPROBANTES).catch(() => [] as ComprobanteCache[]),
     leerSaldadas(),
+    leerCobranzasCache(sumarDias(hoy, -365), hoy).catch(() => [] as any[]),
+    leerAjustes(),
+    leerNotas(),
+    leerEdiciones(),
+    leerExcluidos(),
   ]);
 
   const pendientes = items
@@ -215,8 +232,17 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
   if (!pendientes.length) return out;
 
   // Las facturas del último año, por clave, con su cliente y su importe.
-  const comprobantes = comprobantesDesdeCache(cacheComp, sumarDias(hoy, -365), hoy);
-  const facturas = new Map<string, { cliente: string; importe: number; numero: string; fecha: string }>();
+  const sacadas = mapaExcluidos(excluidasFilas);
+  const comprobantes = comprobantesDesdeCache(cacheComp, sumarDias(hoy, -365), hoy)
+    .filter((c: any) => !sacadas.has(claveComprobante(c?.numeroDocumento)));
+  // Lo que hay que cobrar de cada una, con sus notas de crédito: el mismo cálculo que muestra
+  // la pantalla. Un cliente que ya descontó la NC no da nunca contra el importe original.
+  const deEstos = new Set(pendientes.map((i) => String(i.id_control || '')).filter(Boolean));
+  const correcciones = correccionesConNotas({
+    clientes: clientes.filter((c) => deEstos.has(String(c.id_control))), comps: comprobantes, cobranzas,
+    saldadas: saldadasFilas, ajustes, notas, ediciones, cobrosApp: cobros, hoy,
+  });
+  const facturas = new Map<string, { cliente: string; importe: number; aCobrar: number; numero: string; fecha: string }>();
   for (const c of comprobantes) {
     if (Number(c?.tipo) !== 1) continue;
     const k = claveComprobante(c?.numeroDocumento);
@@ -224,6 +250,7 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
       facturas.set(k, {
         cliente: String(c?.cliente?.nombre || ''),
         importe: num(c?.importetotal),
+        aCobrar: importeAReclamar(num(c?.importetotal), correcciones.get(k)),
         numero: String(c?.numeroDocumento || ''),
         fecha: String(c?.fecha || '').split(/[T ]/)[0],
       });
@@ -240,6 +267,8 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
       if (k) yaCobradas.add(k);
     }
   }
+  // Las relacionadas a mano con un cobro de Xubio también están pagas.
+  for (const k of imputacionesManuales(ediciones, claveComprobante).porFactura.keys()) yaCobradas.add(k);
 
   // Las cuentas de Xubio, para resolver la que declara el aviso. Una sola consulta.
   let cuentas: { id: number; nombre: string }[] = [];
@@ -282,7 +311,8 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
   for (const it of pendientes) {
     const cliente = String(it.cliente || '') || String(it.id_control || '');
     const importe = Math.round(num(it.importe));
-    const retencion = retencionDe(it);
+    let retencion = retencionDe(it);
+    let retencionCalculada = false;
     const rechazar = (motivo: string) => {
       out.rechazados.push({ idItem: String(it.id_item), cliente, importe, motivo });
       // El motivo va a la fila y no solo al mail de acuse: cuando alguien abre la bandeja y
@@ -338,6 +368,10 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
 
     let nums = String(it.comprobantes || '').split(',').map((x) => x.trim()).filter(Boolean);
     let deducidas: string | null = null;
+    const cli = clientes.find((c) => String(c.id_control) === String(it.id_control));
+    // Solo si el aviso no trae la retención: cuando la trae, manda lo que dice.
+    const pctRet = retencion > 0 ? 0 : porcentajeRetencion(cli);
+    const factorIva = String(cli?.tipo_factura || '').trim().toUpperCase() === 'A' ? IVA_FACTURA_A : 1;
 
     // ── El aviso no dice qué paga, pero las cuentas lo dicen ──────────────────────────
     //
@@ -350,24 +384,30 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
     // aritmética, no una interpretación. Si hay más de una, NO se elige — se dice cuáles
     // son, para que una persona resuelva en un clic en vez de armar la cuenta de cero.
     if (!nums.length) {
-      const cliDeducir = clientes.find((c) => String(c.id_control) === String(it.id_control));
-      const nomCli = norm(cliDeducir?.nombre_xubio || cliDeducir?.nombre_display);
+      const nomCli = norm(cli?.nombre_xubio || cli?.nombre_display);
       const abiertas = nomCli
         ? [...facturas.entries()]
-            .filter(([k, f]) => norm(f.cliente) === nomCli && !yaCobradas.has(k) && f.importe > 0)
-            .map(([, f]) => ({ numero: f.numero, fecha: f.fecha, importe: f.importe }))
+            .filter(([k, f]) => norm(f.cliente) === nomCli && !yaCobradas.has(k) && f.aCobrar > 0)
+            .map(([, f]) => ({ numero: f.numero, fecha: f.fecha, importe: f.aCobrar }))
         : [];
       const r = imputacionExacta(abiertas, importe + retencion);
       if (r.ok) {
         nums = r.imputacion.numeros;
         deducidas = r.imputacion.via;
       } else {
-        const opciones = (r as any).opciones as string[][] | undefined;
-        rechazar(
+        let opciones = (r as any).opciones as string[][] | undefined;
+        const conRet = opciones?.length ? [] : imputacionConRetencion(abiertas, num(it.importe), pctRet, factorIva);
+        if (conRet.length === 1) {
+          nums = conRet[0].numeros;
+          deducidas = 'con_retencion';
+        } else if (conRet.length) {
+          opciones = conRet.slice(0, 4).map((o) => o.numeros);
+        }
+        if (!nums.length) rechazar(
           `el aviso no nombra las facturas que paga y ${r.motivo}`
           + (opciones?.length ? ` — podría ser: ${opciones.map((o) => o.join(' + ')).join(' / ')}` : ''),
         );
-        continue;
+        if (!nums.length) continue;
       }
     }
 
@@ -376,9 +416,9 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
     // Cada factura nombrada tiene que existir, ser de ESTE cliente, estar abierta, y entre
     // todas tienen que sumar lo que la orden dice que pagó más lo retenido. Si eso da, no
     // hay nada que interpretar. Si no da, no se registra: no se "ajusta" ni se aproxima.
-    const cli = clientes.find((c) => String(c.id_control) === String(it.id_control));
     const nombreXubio = norm(cli?.nombre_xubio || cli?.nombre_display);
     let suma = 0;
+    let sumaACobrar = 0;
     let problema = '';
     for (const n of nums) {
       const k = claveComprobante(n);
@@ -387,9 +427,18 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
       if (nombreXubio && norm(f.cliente) !== nombreXubio) { problema = `la factura ${n} es de ${f.cliente}, no de ${cliente}`; break; }
       if (yaCobradas.has(k)) { problema = `la factura ${n} ya figura cobrada`; break; }
       suma += f.importe;
+      sumaACobrar += f.aCobrar;
     }
     if (problema) { rechazar(problema); continue; }
-    if (Math.abs(Math.round(suma) - (importe + retencion)) > TOLERANCIA) {
+    // Contra lo que hay que cobrar o contra lo emitido (el cliente que pagó antes de que
+    // saliera la nota de crédito); y si ninguna da, con la retención que el aviso no dijo.
+    const cierra = (s: number) => Math.abs(Math.round(s) - (importe + retencion)) <= TOLERANCIA;
+    if (cierra(sumaACobrar)) suma = sumaACobrar;
+    else if (!cierra(suma)) {
+      const ret = retencionQueCierra(sumaACobrar, num(it.importe), pctRet, factorIva);
+      if (ret !== null) { retencion = ret; retencionCalculada = true; suma = sumaACobrar; }
+    }
+    if (!cierra(suma)) {
       rechazar(`las facturas suman $${Math.round(suma).toLocaleString('es-AR')} y el aviso dice $${(importe + retencion).toLocaleString('es-AR')} (importe + retención)`);
       continue;
     }
@@ -432,7 +481,7 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
 
     out.candidatos.push({
       idItem: String(it.id_item), cliente, idControl: String(it.id_control),
-      fecha: fc.fecha, importe, retencion, programado,
+      fecha: fc.fecha, importe, retencion, retencionCalculada, programado,
       comprobantes: nums, cuentaId: cuenta.id, cuentaNombre: cuenta.nombre, cuentaDe,
       sumaFacturas: Math.round(suma),
       // Si las facturas no venían en el aviso sino que se dedujeron del importe, se dice
@@ -440,6 +489,8 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
       // paga" de "las cuentas solo cierran de una manera".
       deducidas,
     });
+    // Dos avisos de la misma tanda no pueden pagar la misma factura.
+    for (const n of nums) yaCobradas.add(claveComprobante(n));
   }
 
   if (!activo) return out;
@@ -459,6 +510,9 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
         : c.cuentaDe === 'defecto'
           ? ` · Cuenta ${c.cuentaNombre}: el aviso no la decía y no hay cobros anteriores de este cliente`
           : '';
+      const comoLaRetencion = c.retencionCalculada
+        ? ` · Retención de $${c.retencion.toLocaleString('es-AR')} calculada: el aviso no la decía y es la que hace cerrar el importe`
+        : '';
       const pedido = {
         idControl: c.idControl, fecha: c.fecha, importe: c.importe, cuentaId: c.cuentaId,
         comprobantes: c.comprobantes, retencion: c.retencion,
@@ -467,7 +521,7 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
         // explicarse sin reconstruir la cuenta.
         observacion: (c.deducidas
           ? `Registrado solo: el aviso no nombraba facturas, pero ${TEXTO_DEDUCCION[c.deducidas] || 'las cuentas cierran de una sola manera'} (${c.comprobantes.join(', ')})`
-          : `Registrado solo desde el aviso de pago (${c.comprobantes.join(', ')})`) + comoLaCuenta,
+          : `Registrado solo desde el aviso de pago (${c.comprobantes.join(', ')})`) + comoLaRetencion + comoLaCuenta,
         usuario: 'automático',
       };
       const r = await registrarCobro(pedido);
@@ -479,7 +533,7 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
           ? `registrado solo: el aviso no nombraba facturas y ${TEXTO_DEDUCCION[c.deducidas] || 'las cuentas cierran de una sola manera'} (${c.comprobantes.join(', ')})`
           : c.programado
             ? `registrado solo con la fecha programada del aviso (${c.fecha}): las facturas suman exactamente lo que dice`
-            : 'registrado solo: las facturas suman exactamente lo que dice el aviso') + comoLaCuenta,
+            : c.retencionCalculada ? 'registrado solo: las facturas cierran con lo que dice el aviso' : 'registrado solo: las facturas suman exactamente lo que dice el aviso') + comoLaRetencion + comoLaCuenta,
       });
       out.registrados.push({
         idItem: c.idItem, idCobro: r.idCobro || '', cliente: c.cliente, importe: c.importe,
