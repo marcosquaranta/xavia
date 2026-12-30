@@ -32,6 +32,8 @@ const fmtH = (n: number) => Math.round(n).toLocaleString('es-AR');
 export default function PersonalManager({ resumen, empleados, anio, mes, quincena, adelantosDetalle = {}, liquidaciones = {}, medios = [], hastaISO = '' }: Props) {
   const router = useRouter();
   const [abierto, setAbierto] = useState<{ workno: string; modo: 'dias' | 'tardanzas' | 'adelantos' } | null>(null);
+  // Los ya pagados se muestran en un renglón, y acá quedan los que se abrieron para mirar.
+  const [verPagado, setVerPagado] = useState<Record<string, boolean>>({});
   // La confirmación de lo último que se guardó, arriba de la lista. Va acá y no adentro
   // del panel porque el panel se cierra: el mensaje tiene que sobrevivirlo.
   const [aviso, setAviso] = useState<string | null>(null);
@@ -373,6 +375,29 @@ export default function PersonalManager({ resumen, empleados, anio, mes, quincen
               // cartelito perdido entre los botones del final (Marcos, 1-dic-2026).
               const pagos = liquidaciones[r.workno] || [];
               const pagado = pagos.reduce((a, l) => a + l.monto, 0);
+              // ── Ya cobró: un renglón ─────────────────────────────────────────────────
+              //
+              // Lo que queda por hacer es con los que faltan. Al pagado le alcanza con el
+              // nombre y cuánto se le pagó; el detalle sigue estando, con "Ver".
+              if (pagos.length > 0 && !verPagado[r.workno] && !editandoEsta) {
+                return (
+                  <tr key={r.workno} style={{ borderTop: '1px solid #f3f4f6', background: '#f0fdf4', boxShadow: 'inset 4px 0 0 #16a34a' }}>
+                    <td style={{ padding: '6px 8px', whiteSpace: 'nowrap' }}>
+                      <span style={{ fontWeight: 600 }}>{r.nombre}</span>
+                      <span style={{ marginLeft: '6px', fontSize: '10px', color: '#9ca3af' }}>#{r.workno}</span>
+                    </td>
+                    <td colSpan={7} style={{ textAlign: 'right', fontSize: '12px', fontWeight: 700, color: '#15803d' }}>
+                      ✓ Pagado {fmt$(pagado)} · {pagos.map((l) => String(l.fecha).slice(8, 10) + '/' + String(l.fecha).slice(5, 7)).join(' · ')}
+                    </td>
+                    <td style={{ textAlign: 'right' }}>
+                      <button type="button" onClick={() => setVerPagado((v) => ({ ...v, [r.workno]: true }))}
+                        style={{ fontSize: '11px', background: 'none', border: '1px solid #bbf7d0', color: '#166534', borderRadius: '4px', padding: '2px 9px', cursor: 'pointer' }}>
+                        Ver
+                      </button>
+                    </td>
+                  </tr>
+                );
+              }
               return (
                 <Fragment key={r.workno}>
                   <tr style={{
@@ -601,6 +626,12 @@ export default function PersonalManager({ resumen, empleados, anio, mes, quincen
                     </td>
                     <td style={{ textAlign: 'right' }}>
                       <div style={{ display: 'flex', gap: '3px', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+                      {pagos.length > 0 && !editandoEsta && (
+                        <button type="button" onClick={() => { setVerPagado((v) => ({ ...v, [r.workno]: false })); if (abierto?.workno === r.workno) setAbierto(null); }}
+                          style={{ fontSize: '11px', background: 'none', border: '1px solid #bbf7d0', color: '#166534', borderRadius: '4px', padding: '2px 7px', cursor: 'pointer' }}>
+                          Contraer
+                        </button>
+                      )}
                       <button onClick={() => toggle(r.workno, 'dias')} style={{ fontSize: '11px', background: 'none', border: '1px solid #e5e7eb', borderRadius: '4px', padding: '2px 7px', cursor: 'pointer' }}>
                         {abierto?.workno === r.workno && abierto.modo === 'dias' ? 'Ocultar' : 'Días'}
                       </button>
