@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation';
 
 const MESES_TXT = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 import type { Empleado } from '@/lib/types';
-import { horasTeoricasAuto, rangoQuincena, reciboWhatsApp, resumenSueldosWhatsApp, type ResumenEmpleado, type PeriodoPago, horasDeJornada } from '@/lib/personal';
+import { horasTeoricasAuto, rangoQuincena, reciboWhatsApp, resumenSueldosWhatsApp, type ResumenEmpleado, type PeriodoPago, horasDeJornada, motivosSinPresentismo } from '@/lib/personal';
 import { CATEGORIA_SUELDO, type LiquidacionDetalle } from '@/lib/adelantos';
 import { periodoLiquidable } from '@/lib/liquidacionPeriodo';
 import AdelantosEmpleado from '@/components/AdelantosEmpleado';
@@ -467,6 +467,9 @@ export default function PersonalManager({ resumen, empleados, anio, mes, quincen
                           ? <span style={{ color: '#9ca3af' }}>sin presentismo</span>
                           : r.presentismoAplicado > 0 ? `+ ${fmt$(r.presentismoAplicado)} present.` : 'presentismo perdido'}
                       </label>
+                      {motivosSinPresentismo(r).map((m) => (
+                        <span key={m} style={{ display: 'block', whiteSpace: 'normal', maxWidth: '230px', marginLeft: 'auto', fontSize: '10.5px', lineHeight: 1.4, color: '#7f1d1d' }}>{m}</span>
+                      ))}
                       {r.presentismoManual && (
                         <button type="button" onClick={() => guardarAjusteRapido(r, { presentismo_manual: '' })}
                           disabled={guardando === r.workno}

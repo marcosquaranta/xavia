@@ -252,9 +252,31 @@ export interface ResumenEmpleado {
   tardanzas: number;
   diasIncompletos: number;
   faltas: number; // días programados sin fichaje de él Y con fichajes de otros: eso sí es falta suya
+  fechasFalta?: string[]; // cuáles fueron, para poder hablarlo con él
   diasCerrados?: number;      // días programados en los que no fichó nadie (feriado, campo cerrado)
   horasNoDebidas?: number;    // las horas teóricas de esos días, que no se le descuentan
   horasTeoricasAuto: boolean; // true = se calculó sola del calendario (horas_lv configurado), false = número manual
+}
+
+// ── Por qué se perdió el presentismo ─────────────────────────────────────────────────
+//
+// Decía "presentismo perdido" y nada más: para saber por qué había que abrir los días y
+// contar. Va con fecha y hora, que es lo que se puede chequear hablando con la persona.
+// Solo lo que lo hizo perder: una sola tardanza no lo saca, así que no se lista.
+export function motivosSinPresentismo(r: ResumenEmpleado): string[] {
+  if (r.presentismoConfigurado <= 0 || r.presentismoAplicado > 0) return [];
+  const dia = (f: string) => {
+    const [y, m, d] = f.split('-').map(Number);
+    return `${DOW_LABEL[new Date(y, m - 1, d).getDay()].toLowerCase()} ${d}/${m}`;
+  };
+  const lista = (xs: string[]) => xs.length > 6 ? [...xs.slice(0, 6), `y ${xs.length - 6} más`].join(', ') : xs.join(', ');
+  const out: string[] = [];
+  if (r.faltas > 0) out.push(`${r.faltas === 1 ? 'Faltó' : `${r.faltas} faltas:`} ${lista((r.fechasFalta || []).map(dia))}`);
+  if (r.tardanzas >= 2) {
+    out.push(`${r.tardanzas} llegadas tarde: ${lista(r.dias.filter((d) => d.esTardanza).map((d) => `${dia(d.fecha)} a las ${d.entrada} (${d.tardanzaMin} min)`))}`);
+  }
+  if (r.presentismoManual === 'NO') out.push('Sacado a mano');
+  return out;
 }
 
 // Umbral por debajo del cual un ingreso NO cuenta como tardanza aunque llegue después
@@ -490,6 +512,7 @@ export function calcularResumenQuincena(
       tardanzas,
       diasIncompletos: dias.filter((d) => d.incompleto).length,
       faltas,
+      fechasFalta: diasFalta,
       // Los días programados en los que no fichó NADIE. No son faltas de él y no se le
       // descuentan, pero tienen que poder verse: si son muchos, o el reloj dejó de
       // sincronizar o hubo feriados, y las dos cosas cambian cómo se lee el mes.
