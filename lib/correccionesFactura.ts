@@ -35,7 +35,8 @@ export interface CorreccionFactura {
   importeApp?: number;
   // Lo que se le acreditó al cliente con notas de crédito sobre ESTA factura.
   creditado: number;
-  notas: { numero: string; importe: number; fecha: string }[];
+  // Con `pago` no es una nota: es un pago a cuenta de esta factura (ver lib/pagosParciales.ts).
+  notas: { numero: string; importe: number; fecha: string; pago?: boolean }[];
   motivo: string;
   fecha: string;
 }
@@ -202,6 +203,13 @@ export function explicarCorreccion(importeXubio: number, c?: CorreccionFactura):
     return `Corregida en la app: el comprobante dice $${Math.round(importeXubio).toLocaleString('es-AR')}${nc}`
       + `${c.motivo ? ` — ${c.motivo}` : ''}. En Xubio sigue como está.`;
   }
+  const pagos = c.notas.filter((n) => n.pago);
+  if (pagos.length) {
+    const pagado = pagos.reduce((s, n) => s + n.importe, 0);
+    return `Pagó $${pagado.toLocaleString('es-AR')} a cuenta (${pagos.map((n) => n.numero).join(', ')})`
+      + `${c.creditado > pagado ? ` y se le acreditaron $${(c.creditado - pagado).toLocaleString('es-AR')} con notas de crédito` : ''}`
+      + `. El comprobante dice $${Math.round(importeXubio).toLocaleString('es-AR')}.`;
+  }
   if (c.creditado > 0) {
     const nums = c.notas.map((n) => n.numero).filter(Boolean).join(', ');
     return `Se le acreditaron $${c.creditado.toLocaleString('es-AR')} con ${c.notas.length === 1 ? 'la nota de crédito' : 'las notas de crédito'} `
@@ -216,17 +224,17 @@ export function explicarCorreccion(importeXubio: number, c?: CorreccionFactura):
 // claro cuando hay NC y como restan". Los renglones salen de acá para la pantalla y para el
 // mail del cliente: factura entera, cada nota restando con su número, y si queda algo que
 // no es de una nota, el ajuste. La suma da siempre `importe`.
-export interface RestaFactura { tipo: 'nota' | 'ajuste'; numero: string; fecha: string; importe: number }
+export interface RestaFactura { tipo: 'nota' | 'pago' | 'ajuste'; numero: string; fecha: string; importe: number }
 
 export function restasDeFactura(f: {
   importe: number; importeFactura?: number;
-  notasCredito?: { numero: string; importe: number; fecha: string }[];
+  notasCredito?: { numero: string; importe: number; fecha: string; pago?: boolean }[];
 }): { bruto: number; restas: RestaFactura[] } {
   const aPagar = Math.round(f.importe);
   const bruto = Math.round(f.importeFactura ?? f.importe);
   const restas: RestaFactura[] = (f.notasCredito || [])
     .filter((n) => n.importe > 0)
-    .map((n) => ({ tipo: 'nota' as const, numero: n.numero, fecha: n.fecha, importe: Math.round(n.importe) }));
+    .map((n) => ({ tipo: n.pago ? 'pago' as const : 'nota' as const, numero: n.numero, fecha: n.fecha, importe: Math.round(n.importe) }));
   const resto = bruto - restas.reduce((a, r) => a + r.importe, 0) - aPagar;
   // Menos de un par de pesos es redondeo de centavos, no un ajuste.
   if (Math.abs(resto) > 2) restas.push({ tipo: 'ajuste', numero: '', fecha: '', importe: resto });

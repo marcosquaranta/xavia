@@ -25,6 +25,7 @@ export async function POST(req: NextRequest) {
         importeFactura: Number(f?.importeFactura) || undefined,
         notasCredito: (Array.isArray(f?.notasCredito) ? f.notasCredito : []).map((n: any) => ({
           numero: String(n?.numero || '').replace(/[^A-Za-z0-9 -]/g, ''), fecha: /^\d{4}-\d{2}-\d{2}$/.test(String(n?.fecha)) ? n.fecha : '', importe: Number(n?.importe) || 0,
+          ...(n?.pago ? { pago: true } : {}),
         })),
       }))
       .filter((f: FacturaPendiente) => f.numero && /^\d{4}-\d{2}-\d{2}$/.test(f.fecha));

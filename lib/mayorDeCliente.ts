@@ -5,6 +5,7 @@
 // correr contra una copia de los datos sin tocar nada.
 
 import { claveComprobante } from './comprobantes';
+import { leerParciales } from './pagosParciales';
 import { nombreClienteComprobante } from './recordatoriosCobro';
 import { importeCobranza } from './xubio';
 import { cuentaDeCobranza } from './xubioCache';
@@ -115,6 +116,7 @@ export function mayorDeCliente({ cliente, comps, cobranzas, saldadas, ajustes, n
       oculto: String(ed?.oculta || '').toUpperCase() === 'SI',
       motivoOculto: String(ed?.nota || ''),
       comprobantes: [...(imputadas.get(tid) || []), ...(anulado ? [] : lista(app?.comprobantes))],
+      parciales: anulado ? [] : leerParciales(app?.parciales),
       cargadoEl: cargadoEl(tidNum, soloFecha(cob?.fecha)),
     };
   });
@@ -130,9 +132,10 @@ export function mayorDeCliente({ cliente, comps, cobranzas, saldadas, ajustes, n
     const cargado = soloFecha(c.fecha_registro) || fecha;
     const importe = (Number(c.importe) || 0) + (Number(c.retencion) || 0);
     const comprobantes = [...(imputadas.get(tid) || []), ...lista(c.comprobantes)];
+    const parciales = leerParciales(c.parciales);
     if (fecha <= hoy && cargado < hoy) {
       // Allá lo borraron y no pagaba ninguna factura: no queda nada que lo respalde.
-      if (!comprobantes.length) continue;
+      if (!comprobantes.length && !parciales.length) continue;
       // Allá lo borraron y lo volvieron a cargar partido (La Esperanza: $1.636.505 rehecho
       // como $1.377.935 + $258.570). Es la misma plata: las facturas pasan a esos cobros.
       const partes = sumanExacto(cobros.filter((x) => !x.idCobro && !x.oculto && !x.comprobantes?.length), importe);
@@ -146,6 +149,7 @@ export function mayorDeCliente({ cliente, comps, cobranzas, saldadas, ajustes, n
       idCobro: String(c.id_cobro || ''),
       transaccionid: tid,
       comprobantes,
+      parciales,
       cargadoEl: cargado,
       oculto: !!tid && String(edicionPorTid.get(tid)?.oculta || '').toUpperCase() === 'SI',
       motivoOculto: String(edicionPorTid.get(tid)?.nota || ''),

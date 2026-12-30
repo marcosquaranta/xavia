@@ -14,6 +14,7 @@
 import { claveComprobante } from './comprobantes';
 import { ajustesPorFactura, type AjusteFactura } from './ajusteFactura';
 import { correccionesPorFactura, notasDelMismoCliente, totalesDeNotasEnXubio, type CorreccionFactura } from './correccionesFactura';
+import { leerParciales } from './pagosParciales';
 import { mayorDeCliente } from './mayorDeCliente';
 import { nombreClienteComprobante } from './recordatoriosCobro';
 import type { NotaCreditoRegistrada } from './notaCredito';
@@ -55,6 +56,22 @@ export function correccionesConNotas({ clientes, comps, cobranzas, saldadas, aju
         notas: [...(previa?.notas || []), { numero: a.nota, importe: a.importe, fecha: a.fecha }],
         motivo: previa?.motivo || '',
         fecha: a.fecha,
+      });
+    }
+  }
+  // Lo que el cliente ya pagó a cuenta de una factura que sigue abierta.
+  for (const c of cobrosApp) {
+    if (String(c?.estado) === 'anulado') continue;
+    for (const p of leerParciales(c?.parciales)) {
+      const f = claveComprobante(p.factura);
+      const previa = out.get(f);
+      const fecha = String(c.fecha || '').split(/[T ]/)[0];
+      out.set(f, {
+        ...(previa?.importeApp !== undefined ? { importeApp: Math.max(0, previa.importeApp - p.importe) } : {}),
+        creditado: (previa?.creditado || 0) + p.importe,
+        notas: [...(previa?.notas || []), { numero: String(c.id_cobro || ''), importe: p.importe, fecha, pago: true }],
+        motivo: previa?.motivo || '',
+        fecha,
       });
     }
   }

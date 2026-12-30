@@ -48,6 +48,7 @@ export interface CobroCuenta {
   fecha: string;
   importe: number;
   comprobantes: string[];   // las facturas que paga, si alguien lo dijo
+  parciales?: { factura: string; importe: number }[]; // y las que paga solo en parte
   // Cargado antes de esta fecha. Un cheque diferido tiene fecha posterior a la carga, y lo
   // que decide si una marca de saldada ya lo contemplaba es cuándo se cargó.
   cargadoEl: string;
@@ -86,6 +87,15 @@ export function cuentaCorriente(
 
   const cobrosVivos = cobros.filter((c) => !c.oculto);
   const pagadas = new Set(cobros.flatMap(claves));
+  // Lo pagado a cuenta de cada factura, y cuánto de cada cobro se fue en eso.
+  const aCuenta = new Map<string, number>();
+  const enParciales = (c: CobroCuenta) => (c.parciales || [])
+    .filter((p) => porClave.has(claveComprobante(p.factura))).reduce((a, p) => a + num(p.importe), 0);
+  for (const c of cobrosVivos) for (const p of c.parciales || []) {
+    const k = claveComprobante(p.factura);
+    if (porClave.has(k)) aCuenta.set(k, (aCuenta.get(k) || 0) + num(p.importe));
+  }
+  const debe = (f: FacturaCuenta) => Math.max(0, num(f.importe) - (aCuenta.get(claveComprobante(f.numero)) || 0));
 
   // ── Notas: las que tienen factura y las sueltas ────────────────────────────────────
   const acreditado = new Map<string, number>();
@@ -121,7 +131,7 @@ export function cuentaCorriente(
   //   3. el resto, más abajo.
   const libre = new Map(vivas
     .filter((f) => !f.saldadaEl && !pagadas.has(claveComprobante(f.numero)))
-    .map((f) => [claveComprobante(f.numero), num(f.importe)]));
+    .map((f) => [claveComprobante(f.numero), debe(f)]));
   const aplicadas: NotaAplicada[] = [];
   const aplicar = (s: { n: NotaCuenta; resta: number }, f?: FacturaCuenta) => {
     const k = claveComprobante(f?.numero);
@@ -157,13 +167,13 @@ export function cuentaCorriente(
   }
 
   // ── Saldadas a mano: solo lo que ningún cobro ni nota explica ──────────────────────
-  const sinAsignar = cobrosVivos.filter((c) => !claves(c).length).map((c) => ({ c, resta: num(c.importe) }));
+  const sinAsignar = cobrosVivos.filter((c) => !claves(c).length).map((c) => ({ c, resta: num(c.importe) - enParciales(c) }));
   const saldada = new Map<string, number>();
   for (const f of recientes) {
     const k = claveComprobante(f.numero);
     if (!f.saldadaEl || pagadas.has(k)) continue;
     const marca = f.saldadaEl;
-    let falta = consumir(num(f.importe), sinAsignar.filter((s) => s.resta > 0 && s.c.cargadoEl <= marca));
+    let falta = consumir(debe(f), sinAsignar.filter((s) => s.resta > 0 && s.c.cargadoEl <= marca));
     falta = consumir(falta, sueltas.filter((s) => s.resta > 0 && s.n.fecha >= f.fecha && s.n.fecha <= marca));
     if (falta > 0) saldada.set(k, falta);
   }
@@ -186,8 +196,8 @@ export function cuentaCorriente(
       }
     }
     ks.forEach((k) => visto.add(k));
-    const cobrado = [...grupo].filter((c) => !c.oculto).reduce((a, c) => a + num(c.importe), 0);
-    const debido = [...ks].reduce((a, k) => a + num(porClave.get(k)!.importe), 0);
+    const cobrado = [...grupo].filter((c) => !c.oculto).reduce((a, c) => a + num(c.importe) - enParciales(c), 0);
+    const debido = [...ks].reduce((a, k) => a + debe(porClave.get(k)!), 0);
     grupos.push({ ks, cobros: [...grupo], dif: cobrado - debido });
   }
 
@@ -238,7 +248,7 @@ export function cuentaCorriente(
   for (const { ks, cobros: delGrupo, dif } of grupos) {
     if (!dif) continue;
     const grupo = new Set(delGrupo);
-    const debido = [...ks].reduce((a, k) => a + num(porClave.get(k)!.importe), 0);
+    const debido = [...ks].reduce((a, k) => a + debe(porClave.get(k)!), 0);
     const quienes = [...grupo].map((c) => c.etiqueta + (c.oculto ? ' (sacado de la cuenta)' : '')).join(' + ');
     const cuales = [...ks].map((k) => porClave.get(k)!.numero).join(', ');
     motivos.push({

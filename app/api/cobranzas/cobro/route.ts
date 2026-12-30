@@ -63,6 +63,7 @@ export async function POST(req: NextRequest) {
       observacion: String(body.observacion || ''),
       comprobantes: Array.isArray(body.comprobantes) ? body.comprobantes : [],
       retencion: Number(body.retencion) || 0,
+      parciales: String(body.parciales || ''),
       usuario: user.email,
       diferido: body.ahora !== true,
     });

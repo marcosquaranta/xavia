@@ -75,6 +75,7 @@ export interface CobroMayor {
   oculto?: boolean;
   // Las facturas que paga, y cuándo se cargó (ver lib/cuentaCorriente.ts).
   comprobantes?: string[];
+  parciales?: { factura: string; importe: number }[];
   cargadoEl?: string;
   // Lo tiene la app y no está en la foto de Xubio: por qué.
   soloApp?: string;
@@ -245,7 +246,7 @@ export function libroMayorCliente({
     aplicarDesde: haceDias(hasta, 300),
     cobros: cobrosEn.map((c) => ({
       id: String(c.idCobro || c.transaccionid || ''), fecha: soloFecha(c.fecha), importe: c.importe,
-      comprobantes: c.comprobantes || [], cargadoEl: c.cargadoEl || soloFecha(c.fecha), oculto: c.oculto,
+      comprobantes: c.comprobantes || [], parciales: c.parciales, cargadoEl: c.cargadoEl || soloFecha(c.fecha), oculto: c.oculto,
       etiqueta: `El cobro ${c.idCobro || c.numero || ''} del ${soloFecha(c.fecha).split('-').slice(1).reverse().join('/')} por $${num(c.importe).toLocaleString('es-AR')}`,
     })),
   });

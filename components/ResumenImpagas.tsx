@@ -433,7 +433,7 @@ export default function ResumenImpagas({
                       {restasDeFactura(x).restas.map((r, i) => (
                         <span key={i} title={x.correccion || ''} style={{ display: 'block', color: r.tipo === 'nota' ? '#6d28d9' : '#b45309' }}>
                           {r.importe < 0 ? '+' : '−'} {fmt(Math.abs(r.importe))}
-                          <span style={{ display: 'block', fontSize: '10px' }}>{r.tipo === 'nota' ? `NC ${r.numero}` : 'ajuste de la app'}</span>
+                          <span style={{ display: 'block', fontSize: '10px' }}>{r.tipo === 'nota' ? `NC ${r.numero}` : r.tipo === 'pago' ? `pago a cuenta ${r.numero}` : 'ajuste de la app'}</span>
                         </span>
                       ))}
                     </td>

@@ -622,7 +622,7 @@ export default function RegistrarCobro({ clientes, cobros, cuentasIniciales = []
                           {((f as any).notasCredito || []).length > 0 && (
                             <span title={(f as any).correccion || ''}
                               style={{ fontSize: '9.5px', background: '#eff6ff', color: '#1e40af', padding: '1px 6px', borderRadius: '8px', fontWeight: 700, whiteSpace: 'nowrap' }}>
-                              NC {((f as any).notasCredito || []).map((n: any) => n.numero).filter(Boolean).join(', ') || 'emitida'}
+                              {((f as any).notasCredito || []).map((n: any) => (n.pago ? 'pago a cuenta' : `NC ${n.numero || 'emitida'}`)).join(', ')}
                             </span>
                           )}
                           {(f as any).ajustada && !((f as any).notasCredito || []).length && (

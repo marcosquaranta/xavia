@@ -51,6 +51,7 @@ export async function GET(req: NextRequest) {
         cuentaId: Number(c.cuenta_id) || 0,
         observacion: String(c.observacion || ''),
         comprobantes: String(c.comprobantes || '').split(',').map((x) => x.trim()).filter(Boolean),
+        parciales: String(c.parciales || ''),
         retencion: Number(c.retencion) || 0,
         usuario: String(c.usuario || ''),
         // Su propia fila no cuenta como cobro previo. Sin esto el reintento se veía a sí

@@ -10,7 +10,7 @@ export const HOJA_COBROS = 'CobrosRegistrados';
 export const HEADERS_COBROS = [
   'id_cobro', 'fecha_registro', 'id_control', 'cliente', 'fecha', 'importe',
   'cuenta_id', 'transaccionid', 'numero_recibo', 'comprobantes', 'observacion', 'estado', 'usuario',
-  'retencion',
+  'retencion', 'parciales',
 ];
 
 export interface CobroRegistrado {
@@ -30,6 +30,8 @@ export interface CobroRegistrado {
   // que esto no viaja a Xubio como imputación: queda acá para saber qué se cobró y para no
   // ofrecer dos veces la misma factura. En Xubio se refleja en la observación del recibo.
   comprobantes: string;
+  // Las que paga solo en parte, "numero:importe". Ver lib/pagosParciales.ts.
+  parciales?: string;
   observacion: string;
   estado: 'registrado' | 'anulado' | string;
   usuario: string;
@@ -50,6 +52,7 @@ import { appendRowObj, asegurarHoja, asegurarColumna, asegurarColumnas, readShee
 import { crearCobranza, getClientesXubio, matchClienteXubio, getCircuitosContables, circuitoPorDefecto, getCobranzas, getCuentas, diagnosticoCircuitos, datosMonedaDeCobranzas, plantillaInstrumento, type DatosMoneda } from './xubio';
 import { fechaArgentinaHoy } from './ocupacion';
 import { MEDIOS_PAGO, type ClienteVenta } from './types';
+import { escribirParciales, leerParciales } from './pagosParciales';
 import { claveComprobante } from './comprobantes';
 import { leerSaldadas, numerosSaldados } from './facturasSaldadas';
 import { leerEdiciones, imputacionesManuales } from './cobranzasEdit';
@@ -145,6 +148,8 @@ export interface PedidoCobro {
   cuentaId: number;
   observacion?: string;
   comprobantes?: string[];
+  // Las que paga solo en parte: siguen abiertas por el resto.
+  parciales?: string;
   usuario: string;
   // Registrar en la app y mandar a Xubio en la tanda diaria. Ver lib/cobrosDiferidos.ts:
   // lo lento no es escribir en Xubio, son las lecturas que hacen falta antes.
@@ -213,7 +218,7 @@ async function registrarSoloEnLaApp(p: PedidoCobro, cli: ClienteVenta): Promise<
   const retencion = Math.round(Number(p.retencion) || 0);
 
   await asegurarHoja(HOJA_COBROS, HEADERS_COBROS);
-  await asegurarColumnas(HOJA_COBROS, ['comprobantes', 'retencion', 'error_xubio']);
+  await asegurarColumnas(HOJA_COBROS, ['comprobantes', 'retencion', 'error_xubio', 'parciales']);
   const previos = await readSheet<CobroRegistrado>(HOJA_COBROS).catch(() => []);
   const seq = previos.reduce((a, c) => Math.max(a, parseInt(String(c.id_cobro).replace(/\D/g, ''), 10) || 0), 0) + 1;
   const idCobro = `CO-${String(seq).padStart(5, '0')}`;
@@ -231,6 +236,7 @@ async function registrarSoloEnLaApp(p: PedidoCobro, cli: ClienteVenta): Promise<
     transaccionid: '',
     numero_recibo: '',
     comprobantes: comprobantes.join(', '),
+    parciales: escribirParciales(leerParciales(p.parciales)),
     retencion,
     observacion: String(p.observacion || '').trim(),
     estado: ESTADO_PENDIENTE,
@@ -254,6 +260,7 @@ export async function registrarCobro(p: PedidoCobro): Promise<ResultadoCobro> {
   const cuentaId = Number(p.cuentaId);
   const observacion = String(p.observacion || '').trim();
   const comprobantes = (p.comprobantes || []).map(x => String(x).trim()).filter(Boolean);
+  const parciales = leerParciales(p.parciales);
   const retencion = Math.round(Number(p.retencion) || 0);
 
   if (!idControl) return { ok: false, error: 'Falta el cliente.', status: 400 };
@@ -270,8 +277,14 @@ export async function registrarCobro(p: PedidoCobro): Promise<ResultadoCobro> {
   // Antes de Xubio: si alguna de las facturas ya está cobrada, no se registra NADA. Ni las
   // que sí estaban abiertas — un cobro partido en dos deja la mitad de la plata sin
   // explicación y es peor que no haberlo cargado. Ver facturasYaCobradas.
-  if (comprobantes.length && !p.yaSeControloDuplicado) {
-    const yaEstaban = await facturasYaCobradas(comprobantes, p.ignorarCobro).catch(() => [] as FacturaYaCobrada[]);
+  if (parciales.reduce((a, x) => a + x.importe, 0) > Math.round(importe + retencion)) {
+    return { ok: false, error: 'Lo que va a cuenta suma más que el cobro.', status: 400 };
+  }
+  if (parciales.some((x) => comprobantes.some((n) => claveComprobante(n) === claveComprobante(x.factura)))) {
+    return { ok: false, error: 'La misma factura no puede ir pagada entera y a cuenta.', status: 400 };
+  }
+  if ((comprobantes.length || parciales.length) && !p.yaSeControloDuplicado) {
+    const yaEstaban = await facturasYaCobradas([...comprobantes, ...parciales.map((x) => x.factura)], p.ignorarCobro).catch(() => [] as FacturaYaCobrada[]);
     if (yaEstaban.length) {
       return {
         ok: false, status: 409,
@@ -298,9 +311,11 @@ export async function registrarCobro(p: PedidoCobro): Promise<ResultadoCobro> {
   // cobro de cuatro facturas la observación se vuelve ilegible sin agregar información. Con
   // "0849" se reconoce el comprobante de un vistazo. El número completo queda igual en la
   // hoja de cobros de la app, que es donde se consulta si hace falta el dato exacto.
-  const observacionXubio = comprobantes.length
-    ? `${observacion ? observacion + ' — ' : ''}Cancela: ${comprobantes.map(cortoDeComprobante).join(', ')}`
-    : observacion;
+  const observacionXubio = [
+    observacion,
+    comprobantes.length ? `Cancela: ${comprobantes.map(cortoDeComprobante).join(', ')}` : '',
+    parciales.length ? `A cuenta: ${parciales.map((x) => `${cortoDeComprobante(x.factura)} $${x.importe.toLocaleString('es-AR')}`).join(', ')}` : '',
+  ].filter(Boolean).join(' — ');
 
   // Xubio exige el circuito contable y no asume uno por defecto. Si no se consigue se corta
   // acá: Xubio lo va a rechazar igual, y su error ("El campo CircuitoContable esta vacío o
@@ -367,6 +382,7 @@ export async function registrarCobro(p: PedidoCobro): Promise<ResultadoCobro> {
   await asegurarHoja(HOJA_COBROS, HEADERS_COBROS);
   await asegurarColumna(HOJA_COBROS, 'comprobantes'); // la hoja puede existir sin esta columna
   await asegurarColumna(HOJA_COBROS, 'retencion');
+  await asegurarColumna(HOJA_COBROS, 'parciales');
   const previos = await readSheet<CobroRegistrado>(HOJA_COBROS).catch(() => []);
   const seq = previos.reduce((a, c) => Math.max(a, parseInt(String(c.id_cobro).replace(/\D/g, ''), 10) || 0), 0) + 1;
   const idCobro = `CO-${String(seq).padStart(5, '0')}`;
@@ -381,6 +397,7 @@ export async function registrarCobro(p: PedidoCobro): Promise<ResultadoCobro> {
     transaccionid: r.transaccionid || '',
     numero_recibo: r.numeroRecibo || '',
     comprobantes: comprobantes.join(', '),
+    parciales: escribirParciales(parciales),
     retencion,
     observacion,
     estado: 'registrado',

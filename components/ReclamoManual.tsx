@@ -19,7 +19,7 @@ interface Factura {
   // lo que dice el comprobante. Ver lib/ajusteFactura.ts.
   importeFactura?: number;
   ajustada?: boolean;
-  notasCredito?: { numero: string; importe: number; fecha: string }[];
+  notasCredito?: { numero: string; importe: number; fecha: string; pago?: boolean }[];
 }
 
 // Una factura está abierta si NINGUNO de los cuatro caminos la da por saldada. Es el mismo
@@ -224,7 +224,7 @@ export default function ReclamoManual({ clientes, clienteInicial, sinSelector = 
                   {f.ajustada && f.importeFactura !== undefined && (
                     <span title="En el mail la factura va por su importe, con cada nota de crédito restando abajo."
                       style={{ fontSize: '9.5px', background: '#fffbeb', color: '#92400e', padding: '1px 6px', borderRadius: '8px', fontWeight: 700, whiteSpace: 'nowrap' }}>
-                      factura {fmt$(f.importeFactura)}{restasDeFactura(f).restas.map((r) => ` ${r.importe < 0 ? '+' : '−'} ${r.tipo === 'nota' ? `NC …${r.numero.slice(-4)}` : 'ajuste'} ${fmt$(Math.abs(r.importe))}`).join('')}
+                      factura {fmt$(f.importeFactura)}{restasDeFactura(f).restas.map((r) => ` ${r.importe < 0 ? '+' : '−'} ${r.tipo === 'nota' ? `NC …${r.numero.slice(-4)}` : r.tipo === 'pago' ? 'pago a cuenta' : 'ajuste'} ${fmt$(Math.abs(r.importe))}`).join('')}
                     </span>
                   )}
                   {f.reclamadaEl && (

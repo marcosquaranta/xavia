@@ -202,7 +202,7 @@ export interface FacturaPendiente {
   importe: number;            // lo que hay que pagar
   // Lo que dice el comprobante y las notas que lo bajaron, para mostrar la resta.
   importeFactura?: number;
-  notasCredito?: { numero: string; importe: number; fecha: string }[];
+  notasCredito?: { numero: string; importe: number; fecha: string; pago?: boolean }[];
 }
 
 export interface EnvioRecordatorio {
@@ -483,6 +483,7 @@ const TITULO_CANCELADAS = 'Ya canceladas con notas de crédito (no se deben, van
 
 const rotuloResta = (r: RestaFactura, totales: ReturnType<typeof totalesDeNotas>) => r.tipo === 'nota'
   ? `Nota de crédito ${r.numero}${r.fecha ? ` del ${fmtFecha(r.fecha)}` : ''}${parteDe(r.numero, totales)}`
+  : r.tipo === 'pago' ? `Pago a cuenta${r.fecha ? ` del ${fmtFecha(r.fecha)}` : ''}`
   : 'Ajuste acordado';
 const montoResta = (r: RestaFactura) => `${r.importe < 0 ? '+' : '−'} ${fmtMoneda(Math.abs(r.importe))}`;
 

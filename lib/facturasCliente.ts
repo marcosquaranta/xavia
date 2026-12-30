@@ -41,7 +41,7 @@ export interface FacturaCliente {
   correccion?: string;
   // Las notas de crédito que bajaron esta factura. Van enteras y no solo el total: cuando
   // alguien discute un importe, lo que necesita es el número del comprobante.
-  notasCredito?: { numero: string; importe: number; fecha: string }[];
+  notasCredito?: { numero: string; importe: number; fecha: string; pago?: boolean }[];
   // ── Por qué esta factura figura cerrada ──────────────────────────────────────────
   //
   // Los cuatro campos de arriba dicen QUE está cerrada; ninguno dice CÓMO. En la pantalla
