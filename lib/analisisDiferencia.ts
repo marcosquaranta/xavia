@@ -89,7 +89,7 @@ export interface EntradasExpediente {
   saldosCaja: SaldoMes[];
   gastos: Gasto[];
   cobranzas: Cobranza[];
-  cobranzasXubio: CobranzaCache[];
+  cobranzasXubio: Omit<CobranzaCache, 'actualizado'>[];
   desdeMes: string;
   hastaMes: string;
 }

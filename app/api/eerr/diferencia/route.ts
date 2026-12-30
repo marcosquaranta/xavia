@@ -6,7 +6,9 @@ import { calcularEERR } from '@/lib/eerr';
 import { leerPrevisiones, previsionDelMes } from '@/lib/previsiones';
 import { leerCobranzas, leerSaldos } from '@/lib/cuentas';
 import { HOJA_COBRANZAS_CACHE, type CobranzaCache } from '@/lib/xubioCache';
-import { leerEdiciones, conCorrecciones } from '@/lib/cobranzasEdit';
+import { leerEdiciones } from '@/lib/cobranzasEdit';
+import { cobrosParaSaldos } from '@/lib/cobrosDeLaApp';
+import { HOJA_COBROS, type CobroRegistrado } from '@/lib/cobros';
 import { leerSaldadas } from '@/lib/facturasSaldadas';
 import { leerArticulosExtra } from '@/lib/articulosVenta';
 import { fondosDelMes } from '@/lib/fondosDelMes';
@@ -33,15 +35,16 @@ export async function POST(req: NextRequest) {
     const a = Number(anio), m = Number(mes);
     if (!a || !m || m < 1 || m > 12) return NextResponse.json({ error: 'mes_invalido' }, { status: 400 });
 
-    const [articulos, stocks, gastos, ventas, precios, clientes, previsiones, cobranzas, saldosGuardados, cobranzasCrudas] =
+    const [articulos, stocks, gastos, ventas, precios, clientes, previsiones, cobranzas, saldosGuardados, cobranzasCrudas, cobrosApp] =
       await Promise.all([
         readSheet<Articulo>('Articulos'), readSheet<StockMes>('Stocks'), readSheet<Gasto>('Gastos'),
         readSheet<VentaDia>('Ventas'), readSheet<PrecioVenta>('Precios').catch(() => [] as PrecioVenta[]),
         readSheet<ClienteVenta>('Clientes').catch(() => [] as ClienteVenta[]),
         leerPrevisiones(), leerCobranzas(), leerSaldos(),
         readSheet<CobranzaCache>(HOJA_COBRANZAS_CACHE).catch(() => [] as CobranzaCache[]),
+        readSheet<CobroRegistrado>(HOJA_COBROS).catch(() => [] as CobroRegistrado[]),
       ]);
-    const cobranzasXubio = conCorrecciones(cobranzasCrudas, await leerEdiciones());
+    const cobranzasXubio = cobrosParaSaldos(cobranzasCrudas, await leerEdiciones(), cobrosApp);
     const saldadas = await leerSaldadas().catch(() => []);
     const articulosExtra = (await leerArticulosExtra().catch(() => []))
       .map((x) => ({ key: x.key, unidad: x.unidad, label: x.labelLargo || x.label }));

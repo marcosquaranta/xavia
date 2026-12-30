@@ -30,7 +30,8 @@ import { leerEdiciones, indiceEdiciones, aplicarEdicion, imputacionesManuales } 
 import BandejaCobranzas from '@/components/BandejaCobranzas';
 import { HOJA_BANDEJA, HOJA_ALIAS, type ItemBandeja, type AliasCobranza } from '@/lib/bandejaCobranzas';
 import { comprometidasDeBandeja, DIAS_GRACIA_COMPROMISO } from '@/lib/comprometidas';
-import { cobrosEsperando, esPendiente, resumenEspera } from '@/lib/cobrosDiferidos';
+import { cobrosEsperando, resumenEspera } from '@/lib/cobrosDiferidos';
+import { cobrosJuntos } from '@/lib/cobrosDeLaApp';
 import FacturasViejas from '@/components/FacturasViejas';
 import ResumenImpagas from '@/components/ResumenImpagas';
 import { leerSaldadas, numerosSaldados, type FacturaSaldada } from '@/lib/facturasSaldadas';
@@ -156,6 +157,9 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
   // para imputar eran diez consultas a Xubio de varios segundos cada una, justo cuando la
   // persona está esperando para decidir.
   const edicionesCobranzas = indiceEdiciones(edicionesRaw);
+  const cobrosDelMes = cobrosJuntos(cobranzasCache, cobros);
+  const soloEnXubio = cobrosDelMes.soloXubio
+    .filter((c) => String(edicionesCobranzas.get(String(c.transaccionid))?.oculta || '').toUpperCase() !== 'SI');
   const saldadasSet = numerosSaldados(saldadas);
   // Las imputaciones hechas a mano sobre los cobros de Xubio: qué factura paga cada uno.
   // Mandan sobre el reparto automático — ver lib/cobranzasEdit.ts.
@@ -789,41 +793,31 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
             <Link href="/cobranzas" style={{ fontSize: '12px', color: '#2563eb' }}>Ocultar</Link>
           </div>
           <p className="card-sub">
-            Todas las cobranzas que hay en Xubio, no solo las que se registraron desde la app, más las registradas
-            hoy que salen a Xubio esta noche.
+            Los cobros registrados en la app. Los de antes de diciembre de 2026 salen de Xubio.
           </p>
+          {soloEnXubio.length > 0 && (
+            <p style={{ margin: '8px 0 0', fontSize: '12.5px', color: '#b45309' }}>
+              Hay {soloEnXubio.length === 1 ? 'un cobro cargado directo' : `${soloEnXubio.length} cobros cargados directo`} en Xubio
+              que no {soloEnXubio.length === 1 ? 'está' : 'están'} en la app y no {soloEnXubio.length === 1 ? 'suma' : 'suman'}:{' '}
+              {soloEnXubio.map((c) => `${c.cliente} ${String(c.fecha).slice(0, 10).split('-').reverse().slice(0, 2).join('/')} $${Math.round(Number(c.importe) || 0).toLocaleString('es-AR')}`).join(' · ')}.
+              Si entraron, registralos acá.
+            </p>
+          )}
           <div style={{ marginTop: '10px' }}>
             <MovimientosCobranza
-              // Primero las que la app ya registró y Xubio todavía no tiene. Sin ellas, un cobro
-              // cargado hoy no aparecía hasta mañana y parecía que no se había guardado.
-              cobranzas={[...cobros.filter((c) => esPendiente(c)).map((c) => ({
-                fecha: String(c.fecha || '').slice(0, 10),
-                cliente: String(c.cliente || ''),
-                // Con la retención adentro, igual que va a quedar en Xubio.
-                importe: (Number(c.importe) || 0) + (Number(c.retencion) || 0),
-                cuenta: cuentasXubio.find((x) => Number(x.id) === Number(c.cuenta_id))?.nombre || '',
-                numero: '', pendiente: true, imputadoAlRegistrar: true,
-                comprobantes: String(c.comprobantes || '').split(',').map((x) => x.trim()).filter(Boolean),
-              })), ...cobranzasCache.map((c) => {
-                const fila = aplicarEdicion({
-                  transaccionid: String(c.transaccionid || ''),
-                  fecha: String(c.fecha || '').slice(0, 10),
-                  cliente: String(c.cliente || ''),
-                  importe: Number(c.importe) || 0,
-                  cuenta: String(c.cuenta || ''),
-                  numero: String(c.numero || ''),
-                }, edicionesCobranzas);
+              // Desde diciembre de 2026, los cobros de la app; antes, la foto de Xubio.
+              cobranzas={cobrosDelMes.filas.map((c) => {
+                const cli = c.idControl ? clientes.find((x) => String(x.id_control) === c.idControl) : undefined;
+                const fila = aplicarEdicion({ ...c, cliente: cli ? nombreClienteVisible(cli) : c.cliente }, edicionesCobranzas);
                 // La imputación a mano gana sobre la del registro: si alguien la corrigió
                 // después de cargar el cobro, fue porque la original estaba mal.
-                const delCobro = comprobantesDeCobros.get(String(c.transaccionid || '').trim()) || [];
+                const delCobro = c.comprobantes.length ? c.comprobantes : comprobantesDeCobros.get(c.transaccionid) || [];
                 return {
                   ...fila,
                   comprobantes: fila.comprobantes.length ? fila.comprobantes : delCobro,
-                  // De dónde salió, para poder decirlo en la fila: imputarlo al registrarlo no
-                  // es lo mismo que haberlo relacionado a mano después.
                   imputadoAlRegistrar: !fila.comprobantes.length && delCobro.length > 0,
                 };
-              })]}
+              })}
               clientesApp={clientes.map((c) => nombreClienteVisible(c)).filter(Boolean).sort()}
               // Con el id, para poder traer las facturas del cliente y decir cuál paga cada
               // cobro. El nombre solo no alcanza: el de Xubio y el de la app pueden diferir.

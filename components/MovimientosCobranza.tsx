@@ -5,11 +5,9 @@ import { useRouter } from 'next/navigation';
 // ── Las cobranzas del mes ────────────────────────────────────────────────────────────
 //
 // Hasta acá se podía ver qué falta cobrar, pero no lo que SÍ se cobró: para saber cuánto
-// entró en septiembre y por dónde había que abrir Xubio. Esto son las cobranzas tal como
-// están en Xubio —todas, no solo las que pasaron por la app— filtrables por medio de cobro
-// y por cliente.
-//
-// Sale de la caché local (ver lib/xubioCache.ts), así que no cuesta nada mostrarlo.
+// entró en septiembre y por dónde había que abrir Xubio. Son los cobros de la
+// app, filtrables por medio de cobro y por cliente; antes de diciembre de 2026, los de la
+// foto de Xubio. Ver lib/cobrosDeLaApp.ts.
 
 export interface CobranzaUI {
   fecha: string;
@@ -287,8 +285,7 @@ export default function MovimientosCobranza({
 
       {delMes.length === 0 ? (
         <p style={{ margin: 0, fontSize: '13px', color: '#9ca3af' }}>
-          No hay cobranzas de este mes en la copia local de Xubio. Si acabás de cargarlas, traé lo último con el
-          botón de arriba.
+          No hay cobros registrados en este mes.
         </p>
       ) : (
         <>

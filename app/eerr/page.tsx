@@ -11,7 +11,8 @@ import TablaEERR from './TablaEERR';
 import EnviarInforme from './EnviarInforme';
 import { leerCobranzas, leerSaldos, saldosDelMes, movimientosDeCuenta, type Cobranza, type SaldoCuenta } from '@/lib/cuentas';
 import { HOJA_COBRANZAS_CACHE, type CobranzaCache } from '@/lib/xubioCache';
-import { leerEdiciones, conCorrecciones } from '@/lib/cobranzasEdit';
+import { leerEdiciones } from '@/lib/cobranzasEdit';
+import { cobrosParaSaldos } from '@/lib/cobrosDeLaApp';
 import { HOJA_COBROS, type CobroRegistrado } from '@/lib/cobros';
 import CuentasEditor from './CuentasEditor';
 import { nombreClienteVisible } from '@/lib/clientes';
@@ -54,7 +55,7 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
   let ventas: VentaDia[] = [], precios: PrecioVenta[] = [], clientes: ClienteVenta[] = [];
   let previsiones: Awaited<ReturnType<typeof leerPrevisiones>> = [];
   let cobranzas: Cobranza[] = [], saldosGuardados: SaldoCuenta[] = [];
-  let cobranzasXubio: CobranzaCache[] = [];
+  let cobranzasXubio: any[] = [];
   let saldadas: FacturaSaldada[] = [];
   // Los cobros registrados desde la app: de ahí sale cuánto retuvieron los clientes.
   let cobrosApp: CobroRegistrado[] = [];
@@ -69,13 +70,13 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
       readSheet<VentaDia>('Ventas'), readSheet<PrecioVenta>('Precios').catch(() => []),
       readSheet<ClienteVenta>('Clientes').catch(() => []),
       leerPrevisiones(), leerCobranzas(), leerSaldos(),
-      // Las cobranzas que ya están en Xubio: de ahí sale cuánto entró en cada cuenta.
+      // La foto de Xubio: cuánto entró en cada cuenta en los meses de antes.
       readSheet<CobranzaCache>(HOJA_COBRANZAS_CACHE).catch(() => [] as CobranzaCache[]),
       readSheet<CobroRegistrado>(HOJA_COBROS).catch(() => [] as CobroRegistrado[]),
       readSheet<{ nombre?: string }>('Empleados').catch(() => [] as { nombre?: string }[]),
     ]);
-    // Con la cuenta y la fecha corregidas a mano: ver conCorrecciones.
-    cobranzasXubio = conCorrecciones(cobranzasXubio, await leerEdiciones());
+    // Desde diciembre de 2026 lo cobrado sale de la app, no de Xubio: ver cobrosDeLaApp.
+    cobranzasXubio = cobrosParaSaldos(cobranzasXubio, await leerEdiciones(), cobrosApp);
     // Las facturas dadas por saldadas a mano: no mueven el puente, pero se muestran.
     saldadas = await leerSaldadas();
   } catch (e: any) { err = e?.message || 'Error cargando datos'; }

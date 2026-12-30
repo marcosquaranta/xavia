@@ -297,7 +297,7 @@ export function pasosDelCierre(args: {
       + 'Cada gasto va con la fecha real en que salio la plata, no con la de hoy, y los consumos de tarjeta con la fecha en '
       + 'que se consumieron aunque sean de un mes anterior: el EERR no se cierra nunca, si cargas algo de agosto estando en '
       + 'septiembre, agosto se recalcula solo. '
-      + 'El total cobrado no se carga: sale solo de las cobranzas que la app tiene de Xubio.',
+      + 'El total cobrado no se carga: sale solo de los cobros registrados en la app.',
     subpasos: sub1,
   });
 
@@ -391,7 +391,7 @@ export function pasosDelCierre(args: {
           + ` + ${plata(s.entradas)} que entraron de otra cuenta - ${plata(s.salidas)} que salieron a otra). `
           + (falta
             ? 'Salio plata que no esta cargada: un gasto del resumen que falta, una transferencia a otra cuenta que no se cargo, o una comision/impuesto al cheque que el banco debito solo.'
-            : 'Entro plata que no esta cargada: un cobro que no esta en Xubio ni cargado a mano, una transferencia desde otra cuenta que falta, o un aporte de socios.'),
+            : 'Entro plata que no esta cargada: un cobro que no esta registrado en la app, una transferencia desde otra cuenta que falta, o un aporte de socios.'),
       };
     });
   const difsSinDescartar = subSaldos.filter((x) => x.estado === 'pendiente').length;

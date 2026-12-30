@@ -14,7 +14,8 @@ import {
 } from '../xubioCache';
 import { facturasPorCliente, diagnosticoReparto } from '../facturasCliente';
 import { leerSaldadas, numerosSaldados } from '../facturasSaldadas';
-import { leerEdiciones, imputacionesManuales, conCorrecciones } from '../cobranzasEdit';
+import { leerEdiciones, imputacionesManuales } from '../cobranzasEdit';
+import { cobrosParaSaldos } from '../cobrosDeLaApp';
 import { leerAjustes } from '../ajusteFactura';
 import { correccionesConNotas } from '../notasAplicadas';
 import { leerNotas } from '../notaCredito';
@@ -540,7 +541,7 @@ export const HERRAMIENTAS: Herramienta[] = [
       const anio = Number(a?.anio) || def.anio, mes = Number(a?.mes) || def.mes;
       const [gastos, cobranzas, saldosGuardados, cacheCob] = await Promise.all([
         p.gastos(), leerCobranzas(), leerSaldos(),
-        Promise.all([p.hoja<CobranzaCache>(HOJA_COBRANZAS_CACHE), leerEdiciones()]).then(([c, e]) => conCorrecciones(c, e)),
+        Promise.all([p.hoja<CobranzaCache>(HOJA_COBRANZAS_CACHE), leerEdiciones(), p.hoja<CobroRegistrado>(HOJA_COBROS)]).then(([c, e, a]) => cobrosParaSaldos(c, e, a)),
       ]);
       const saldos = saldosDelMes(gastos, cobranzas as Cobranza[], saldosGuardados as SaldoCuenta[], anio, mes, cacheCob);
       const pedida = String(a?.cuenta || '').trim();
@@ -823,7 +824,7 @@ export const HERRAMIENTAS: Herramienta[] = [
       const [articulos, stocks, gastos, ventas, precios, clientes, previsiones, cobranzas, saldosGuardados, cacheCob] = await Promise.all([
         p.articulos(), p.stocks(), p.gastos(), p.ventas(), p.precios(), p.clientes(),
         leerPrevisiones(), leerCobranzas(), leerSaldos(),
-        Promise.all([p.hoja<CobranzaCache>(HOJA_COBRANZAS_CACHE), leerEdiciones()]).then(([c, e]) => conCorrecciones(c, e)),
+        Promise.all([p.hoja<CobranzaCache>(HOJA_COBRANZAS_CACHE), leerEdiciones(), p.hoja<CobroRegistrado>(HOJA_COBROS)]).then(([c, e, a]) => cobrosParaSaldos(c, e, a)),
       ]);
       const g = previsionDelMes(previsiones, anio, mes);
       const e = calcularEERR({

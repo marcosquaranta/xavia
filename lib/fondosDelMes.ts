@@ -39,7 +39,8 @@ export interface EntradasFondosDelMes {
   gastos: Gasto[];
   cobranzas: Cobranza[];
   saldosGuardados: SaldoCuenta[];
-  cobranzasXubio: CobranzaCache[];
+  // Los cobros, ya juntados por cobrosParaSaldos (lib/cobrosDeLaApp.ts).
+  cobranzasXubio: Pick<CobranzaCache, 'fecha' | 'cuenta' | 'importe'>[];
   saldadas: FacturaSaldada[];
 }
 
