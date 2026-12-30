@@ -191,7 +191,7 @@ export interface DiaTrabajado {
   horasEsperadas: number | null; // según horas_lv/horas_sabado del empleado; null = sin horario configurado (no se puede comparar, salvo domingo)
   incompleto: boolean;
   tardanzaMin: number; // minutos de atraso reales (aunque no llegue al umbral de tardanza)
-  esTardanza: boolean; // ya con el umbral de 15 min aplicado
+  esTardanza: boolean; // ya con el margen de tolerancia aplicado
   horasDeMas: number; // por encima de lo esperado ese día (o de 8hs si no hay horario configurado); solo cuenta si supera 1 hora, redondeado a entero
   horasDeMenos: number; // por debajo de lo esperado ese día; redondeado a entero
   // Día posterior al último con fichajes cargados: todavía no hay información, no es una
@@ -283,8 +283,8 @@ export function motivosSinPresentismo(r: ResumenEmpleado): string[] {
 // del horario esperado — un fichaje pasadas las 11 de la mañana casi seguro es un día
 // raro (franco, medio día, fin de semana) y no una llegada tarde real.
 const LIMITE_ENTRADA_RARA_MIN = 11 * 60;
-// Margen de tolerancia: hasta 15 minutos tarde no cuenta como tardanza.
-const TOLERANCIA_TARDANZA_MIN = 15;
+// Margen de tolerancia: hasta 20 minutos tarde no cuenta como tardanza (eran 15 hasta el 30-dic-2026).
+const TOLERANCIA_TARDANZA_MIN = 20;
 const HORAS_TURNO = 8;
 const DOW_LABEL = ['dom', 'lun', 'mar', 'mié', 'jue', 'vie', 'sáb'];
 
