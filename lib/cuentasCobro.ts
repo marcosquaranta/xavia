@@ -79,6 +79,16 @@ const ETIQUETAS: Record<string, string> = {
   'caja jp': 'Caja JP',
 };
 
+// ── La cuenta fija de un cliente ─────────────────────────────────────────────────────
+//
+// `cuenta_cobro` en la ficha: "los cobros de La Gallega y de La Reina entran siempre en
+// Macro" (Marcos, 30-dic-2026). Gana sobre lo que diga el aviso y sobre la última usada.
+// Vacío = se decide como siempre.
+export function cuentaFija<T extends CuentaOpcion>(cuentas: T[], valor: any): T | undefined {
+  const k = clave(valor);
+  return k ? cuentasElegibles(cuentas).find((c) => clave(c.nombre).includes(k)) : undefined;
+}
+
 // Qué cuenta sugiere el texto de un aviso. "Transferencia a Banco Macro" tiene que quedar
 // en Macro, no en Brubank. Si el texto no dice nada —o nombra dos— gana la primera de la
 // lista, que es la que recibe casi todo.

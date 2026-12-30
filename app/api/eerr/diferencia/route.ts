@@ -6,6 +6,7 @@ import { calcularEERR } from '@/lib/eerr';
 import { leerPrevisiones, previsionDelMes } from '@/lib/previsiones';
 import { leerCobranzas, leerSaldos } from '@/lib/cuentas';
 import { HOJA_COBRANZAS_CACHE, type CobranzaCache } from '@/lib/xubioCache';
+import { leerEdiciones, conCorrecciones } from '@/lib/cobranzasEdit';
 import { leerSaldadas } from '@/lib/facturasSaldadas';
 import { leerArticulosExtra } from '@/lib/articulosVenta';
 import { fondosDelMes } from '@/lib/fondosDelMes';
@@ -32,7 +33,7 @@ export async function POST(req: NextRequest) {
     const a = Number(anio), m = Number(mes);
     if (!a || !m || m < 1 || m > 12) return NextResponse.json({ error: 'mes_invalido' }, { status: 400 });
 
-    const [articulos, stocks, gastos, ventas, precios, clientes, previsiones, cobranzas, saldosGuardados, cobranzasXubio] =
+    const [articulos, stocks, gastos, ventas, precios, clientes, previsiones, cobranzas, saldosGuardados, cobranzasCrudas] =
       await Promise.all([
         readSheet<Articulo>('Articulos'), readSheet<StockMes>('Stocks'), readSheet<Gasto>('Gastos'),
         readSheet<VentaDia>('Ventas'), readSheet<PrecioVenta>('Precios').catch(() => [] as PrecioVenta[]),
@@ -40,6 +41,7 @@ export async function POST(req: NextRequest) {
         leerPrevisiones(), leerCobranzas(), leerSaldos(),
         readSheet<CobranzaCache>(HOJA_COBRANZAS_CACHE).catch(() => [] as CobranzaCache[]),
       ]);
+    const cobranzasXubio = conCorrecciones(cobranzasCrudas, await leerEdiciones());
     const saldadas = await leerSaldadas().catch(() => []);
     const articulosExtra = (await leerArticulosExtra().catch(() => []))
       .map((x) => ({ key: x.key, unidad: x.unidad, label: x.labelLargo || x.label }));

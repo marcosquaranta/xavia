@@ -15,6 +15,7 @@ import { importeAReclamar, type CorreccionFactura, restasDeFactura, type RestaFa
 import { leerNotas } from './notaCredito';
 import { HOJA_BANDEJA, type ItemBandeja } from './bandejaCobranzas';
 import { comprometidasDeBandeja } from './comprometidas';
+import { leerExcluidos, mapaExcluidos } from './comprobantesExcluidos';
 
 // ── Recordatorios de cobro ────────────────────────────────────────────────────────────
 //
@@ -299,6 +300,10 @@ export function diasEntre(desde: string, hasta: string): number {
   return Math.round((d(hasta).getTime() - d(desde).getTime()) / 86400000);
 }
 
+// Menos que esto no se reclama: son centavos de redondeo entre una factura y su nota de
+// crédito. El 28-dic-2026 a La Gallega le llegó un "TOTAL A PAGAR: $1".
+export const MINIMO_RECLAMO = 100;
+
 export function calcularEnvios(
   hoy: string,
   clientes: ClienteRecordatorio[],
@@ -370,13 +375,14 @@ export function calcularEnvios(
     const aFactura = (c: any) => {
         const numero = String(c?.numeroDocumento || '').trim();
         const aj = opciones.ajustes?.get(claveComprobante(numero));
+        const aCobrar = importeAReclamar(Number(c?.importetotal) || 0, aj);
         return {
           numero,
           fecha: soloFecha(c?.fecha),
           // Lo que hay que cobrar, no lo que dice el comprobante: si la venta se corrigió
           // después de facturar, reclamar el importe de la factura es reclamarle al cliente
           // algo que los dos saben que no debe — y es el reclamo el que pierde autoridad.
-          importe: importeAReclamar(Number(c?.importetotal) || 0, aj),
+          importe: aCobrar < MINIMO_RECLAMO ? 0 : aCobrar,
           importeFactura: Number(c?.importetotal) || 0,
           notasCredito: aj?.notas || [],
         };
@@ -746,13 +752,18 @@ export async function correrRecordatoriosCobro(
     // y calcular el saldo de cada cliente. Va hasta MAX_DIAS_ATRAS porque el mail ahora
     // lista todo lo impago, no solo lo que entraba en una ventana de antigüedad.
     const desde = sumarDias(hoy, -MAX_DIAS_ATRAS);
-    const [comprobantes, saldadasFilas, cobrosApp, edicionesCobranzas, bandeja] = await Promise.all([
+    const [comprobantesXubio, saldadasFilas, cobrosApp, edicionesCobranzas, bandeja, excluidos] = await Promise.all([
       getComprobantes(desde, hoy),
       leerSaldadas(),
       readSheet<CobroRegistrado>(HOJA_COBROS).catch(() => []),
       leerEdiciones(),
       readSheet<ItemBandeja>(HOJA_BANDEJA).catch(() => [] as ItemBandeja[]),
+      leerExcluidos(),
     ]);
+    // Lo que alguien sacó de la cuenta a mano tampoco se le reclama al cliente. Las pantallas
+    // ya lo respetaban (comprobantesParaMirar) y este mail, que le pregunta a Xubio directo, no.
+    const sacados = mapaExcluidos(excluidos);
+    const comprobantes = comprobantesXubio.filter((c: any) => !sacados.has(claveComprobante(c?.numeroDocumento)));
     // Lo que no se reclama: lo dado por saldado a mano y lo ya imputado desde la app. Es
     // el caso que más quema la confianza en el recordatorio automático — reclamarle a un
     // cliente una factura que ya pagó— y ahora que el mail lista todo lo impago, es la

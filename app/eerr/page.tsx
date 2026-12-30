@@ -11,6 +11,7 @@ import TablaEERR from './TablaEERR';
 import EnviarInforme from './EnviarInforme';
 import { leerCobranzas, leerSaldos, saldosDelMes, movimientosDeCuenta, type Cobranza, type SaldoCuenta } from '@/lib/cuentas';
 import { HOJA_COBRANZAS_CACHE, type CobranzaCache } from '@/lib/xubioCache';
+import { leerEdiciones, conCorrecciones } from '@/lib/cobranzasEdit';
 import { HOJA_COBROS, type CobroRegistrado } from '@/lib/cobros';
 import CuentasEditor from './CuentasEditor';
 import { nombreClienteVisible } from '@/lib/clientes';
@@ -73,6 +74,8 @@ export default async function CierreMensualPage({ searchParams }: { searchParams
       readSheet<CobroRegistrado>(HOJA_COBROS).catch(() => [] as CobroRegistrado[]),
       readSheet<{ nombre?: string }>('Empleados').catch(() => [] as { nombre?: string }[]),
     ]);
+    // Con la cuenta y la fecha corregidas a mano: ver conCorrecciones.
+    cobranzasXubio = conCorrecciones(cobranzasXubio, await leerEdiciones());
     // Las facturas dadas por saldadas a mano: no mueven el puente, pero se muestran.
     saldadas = await leerSaldadas();
   } catch (e: any) { err = e?.message || 'Error cargando datos'; }

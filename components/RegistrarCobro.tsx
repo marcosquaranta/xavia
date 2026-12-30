@@ -126,9 +126,10 @@ export default function RegistrarCobro({ clientes, cobros, cuentasIniciales = []
   // de Xubio. Mismo criterio que la bandeja: el nombre guardado no es un id, así que hay
   // que mapearlo.
   function cuentaDeCostumbre(id: string): string {
-    const nombre = id ? (ultimaCuentaPorCliente[id] || '') : '';
-    if (!nombre) return '';
-    const c = cuentaSugerida(cuentas, nombre);
+    if (!id) return '';
+    // Un cliente nuevo paga a Brubank: sin nombre, cuentaSugerida devuelve la primera de
+    // CUENTAS_COBRO.
+    const c = cuentaSugerida(cuentas, ultimaCuentaPorCliente[id] || '');
     return c ? String(c.id) : '';
   }
 
@@ -424,7 +425,7 @@ export default function RegistrarCobro({ clientes, cobros, cuentasIniciales = []
                   manda la plata a otro lado en Xubio. */}
               {cliente && !cuentaTocada && cuentaDeCostumbre(cliente) === cuentaId && cuentaId && (
                 <span style={{ fontSize: '10px', color: '#059669', display: 'block', marginTop: '2px' }}>
-                  Es donde este cliente pagó la última vez
+                  Es la cuenta donde paga este cliente
                 </span>
               )}
             </div>

@@ -411,6 +411,15 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
     }
   }
 
+  // La cuenta fija de la ficha gana sobre la última usada.
+  const cuentaFijaPorCliente: Record<string, string> = {};
+  for (const c of clientes) {
+    const fija = String(c.cuenta_cobro || '').trim();
+    if (!fija) continue;
+    cuentaFijaPorCliente[String(c.id_control)] = fija;
+    ultimaCuentaPorCliente[String(c.id_control)] = fija;
+  }
+
   // ── Los dados de baja que todavía deben ─────────────────────────────────────────
   //
   // Un cliente inactivo se sacaba de esta lista. Parece razonable —ya no se le vende— pero
@@ -610,6 +619,7 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
               aliases={aliasAprendidos}
               facturasPorCliente={facturasCliente}
               ultimaCuentaPorCliente={ultimaCuentaPorCliente}
+              cuentaFijaPorCliente={cuentaFijaPorCliente}
               sugeridas={sugeridasPorItem}
             />
           </div>

@@ -301,6 +301,9 @@ export interface ClienteVenta {
   // que sacar la cuenta cada vez — y es una cuenta que se saca mal seguido (ver
   // retencionDesdeImporte en lib/retenciones.ts).
   retencion_ganancias_pct: number | string;
+  // En qué cuenta entran SIEMPRE los cobros de este cliente ('Macro', 'Brubank'…). Vacío = lo
+  // que diga el aviso o la última usada. Ver cuentaFija en lib/cuentasCobro.ts.
+  cuenta_cobro?: string;
 }
 
 // Pedido recurrente de un cliente para un día fijo de la semana (0=domingo..6=sábado,

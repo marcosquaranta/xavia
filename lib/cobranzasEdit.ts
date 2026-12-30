@@ -116,6 +116,28 @@ export function aplicarEdicion<T extends { transaccionid?: string | number; clie
   };
 }
 
+// ── La foto de Xubio con la cuenta, la fecha y el importe corregidos ─────────────────
+//
+// Los saldos de cuenta del cierre leían la foto cruda: un pago de La Gallega que entró en
+// Macro se corregía en Cobranzas y el cierre lo seguía sumando en Brubank (30-dic-2026).
+// Todo lo que calcule saldos tiene que pasar por acá.
+//
+// Las filas `oculta` NO se sacan: eso cambiaría meses ya cerrados y es otra decisión.
+export function conCorrecciones<T extends { transaccionid?: any; cliente?: any; cuenta?: any; importe?: any; fecha?: any }>(
+  filas: T[], ediciones: CobranzaEdit[],
+): T[] {
+  const idx = indiceEdiciones(ediciones);
+  if (!idx.size) return filas || [];
+  return (filas || []).map((f) => {
+    if (!idx.has(String(f.transaccionid ?? '').trim())) return f;
+    const e = aplicarEdicion(
+      { transaccionid: f.transaccionid, cliente: String(f.cliente || ''), cuenta: String(f.cuenta || ''), importe: Number(f.importe) || 0, fecha: String(f.fecha || '') },
+      idx,
+    );
+    return { ...f, cliente: e.cliente, cuenta: e.cuenta, importe: e.importe, fecha: e.fecha };
+  });
+}
+
 // Los comprobantes que esta cobranza paga, tal como se escribieron. Se separan acá y no en
 // cada lugar que los use: son la clave con la que se cruza contra las facturas de Xubio y
 // un split distinto en cada lado es la forma más fácil de que una imputación se pierda.

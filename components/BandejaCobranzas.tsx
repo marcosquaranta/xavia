@@ -2,7 +2,7 @@
 import { Fragment, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { sugerirCombinaciones, toleranciaDe } from '@/lib/conciliacionCobro';
-import { cuentasElegibles, cuentaSugerida, cantidadPreferidas, cuentasDeRetencion } from '@/lib/cuentasCobro';
+import { cuentasElegibles, cuentaFija, cuentaSugerida, cantidadPreferidas, cuentasDeRetencion } from '@/lib/cuentasCobro';
 import { retencionDesdeImporte, cuentaParaRetencion } from '@/lib/retenciones';
 import CobroEnPartes, { chequearPartes, type ParteUI } from '@/components/CobroEnPartes';
 import { parsearImporte } from '@/lib/parseResumen';
@@ -45,7 +45,7 @@ const fmtDia = (f: string) => { const [y, m, d] = String(f || '').split('-'); re
 // Una fila de la bandeja: un movimiento que entró y todavía no se imputó. Se resuelve
 // entera acá adentro —cliente, facturas, cuenta— sin salir a otra pantalla, porque el
 // trabajo real es ir una por una y cualquier salto extra se paga por cada movimiento.
-function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridasIniciales, ultimaCuentaPorCliente }: {
+function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridasIniciales, ultimaCuentaPorCliente, cuentaFijaPorCliente }: {
   item: ItemUI; clientes: ClienteOpt[]; cuentas: { id: number; nombre: string }[];
   onListo: (msg: string) => void;
   facturasPrecargadas?: Record<string, FacturaCliente[]>;
@@ -53,6 +53,8 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
   // Dónde entró la plata de este cliente la última vez, por id_control. Un cliente paga
   // casi siempre a la misma cuenta.
   ultimaCuentaPorCliente?: Record<string, string>;
+  // La de la ficha: gana sobre lo que diga el aviso.
+  cuentaFijaPorCliente?: Record<string, string>;
 }) {
   const router = useRouter();
   const [abierto, setAbierto] = useState(false);
@@ -67,6 +69,8 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
     return c ? String(c.id) : '';
   };
   const [cuentaId, setCuentaId] = useState(() => {
+    const fija = cuentaFija(cuentas, cuentaFijaPorCliente?.[item.id_control || '']);
+    if (fija) return String(fija.id);
     const sug = cuentaSugerida(cuentas, `${item.descripcion} ${item.cliente}`);
     if (sug) return String(sug.id);
     const costumbre = cuentaDeCostumbre(item.id_control || '');
@@ -1157,12 +1161,14 @@ interface AliasUI { alias: string; cliente: string; fecha: string }
 export default function BandejaCobranzas({
   items, clientes, cuentas, aliases = [], facturasPorCliente = {}, sugeridas = {}, cuentasFaltantes = [],
   ultimaCuentaPorCliente = {},
+  cuentaFijaPorCliente = {},
 }: {
   items: ItemUI[]; clientes: ClienteOpt[]; cuentas: { id: number; nombre: string }[];
   aliases?: AliasUI[];
   facturasPorCliente?: Record<string, FacturaCliente[]>;
   sugeridas?: Record<string, string[]>;
   ultimaCuentaPorCliente?: Record<string, string>;
+  cuentaFijaPorCliente?: Record<string, string>;
   // Las cuentas esperadas que Xubio no devolvió. Se avisa una vez arriba y no en cada fila:
   // que falte una es un problema de configuración de Xubio, no de este cobro.
   cuentasFaltantes?: string[];
@@ -1427,7 +1433,7 @@ export default function BandejaCobranzas({
           {items.map(i => (
             <Fila key={i.id_item} item={i} clientes={clientes} cuentas={cuentas}
               facturasPrecargadas={facturasPorCliente} sugeridasIniciales={sugeridas[i.id_item]}
-              ultimaCuentaPorCliente={ultimaCuentaPorCliente}
+              ultimaCuentaPorCliente={ultimaCuentaPorCliente} cuentaFijaPorCliente={cuentaFijaPorCliente}
               onListo={(m) => { setMsg(m); setErr(null); }} />
           ))}
         </>

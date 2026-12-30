@@ -300,6 +300,7 @@ function ClienteRow({ c, precios, cambios, onSaved, todos = [], extrasUnidad = [
     punto_entrega: String((c as any).punto_entrega || ''),
     recordatorio_cobro: (c as any).recordatorio_cobro === 'SI' ? 'SI' : 'NO',
     retencion_ganancias_pct: String((c as any).retencion_ganancias_pct || ''),
+    cuenta_cobro: String((c as any).cuenta_cobro || ''),
   });
 
   const sucursalesArr = fields.sucursales ? fields.sucursales.split('|').map(s => s.trim()).filter(Boolean) : [];
@@ -664,6 +665,13 @@ Esto NO se puede deshacer. ¿Confirmás?`;
                       ? `Tiene cargado ${fields.retencion_ganancias_pct}%, distinto del 2% general. Se respeta.`
                       : 'La alícuota la fija la ley (RG 830) y es 2% para todos. Acá solo se marca si este cliente es agente de retención. El monto siempre se puede editar al cargar el cobro.'}
                   </p>
+                </div>
+                <div>
+                  <label style={{ fontSize: '11px' }}>¿En qué cuenta paga?</label>
+                  <select value={fields.cuenta_cobro} onChange={e => setFields(f => ({ ...f, cuenta_cobro: e.target.value }))} disabled={saving}>
+                    <option value="">Lo que diga el aviso</option>
+                    {['Macro', 'Brubank', 'Caja MQ', 'Caja Marce', 'Caja FL', 'Caja JP'].map(x => <option key={x} value={x}>Siempre {x}</option>)}
+                  </select>
                 </div>
                 <div>
                   <label style={{ fontSize: '11px' }}>Recordatorio de cobranza</label>

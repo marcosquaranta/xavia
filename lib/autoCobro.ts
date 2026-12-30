@@ -17,7 +17,7 @@ import { getCuentas, getCobranzas } from './xubio';
 import { nombreClienteVisible } from './clientes';
 import { numerosSaldados, leerSaldadas } from './facturasSaldadas';
 import { sumarDias } from './recordatoriosCobro';
-import { cuentasElegibles, extraerCuentaDeclarada } from './cuentasCobro';
+import { cuentasElegibles, cuentaFija, extraerCuentaDeclarada } from './cuentasCobro';
 import { fechaArgentinaHoy } from './ocupacion';
 import type { ClienteVenta } from './types';
 import { enCorto, facturaMasNueva, fechaDelCobro } from './fechaDelAviso';
@@ -99,11 +99,13 @@ export interface Candidato {
   retencionCalculada?: boolean;
   comprobantes: string[];
   cuentaId: number;
+  // El banco que nombraba el aviso, cuando la ficha del cliente dice otro.
+  avisoDecia?: string;
   cuentaNombre: string;
   // De dónde salió la cuenta: lo dijo el aviso, se usó la última de ese cliente, o la de
   // siempre. Viaja hasta el recibo de Xubio: un cobro imputado a una cuenta que nadie
   // declaró tiene que poder decir por qué fue a esa.
-  cuentaDe: 'aviso' | 'historial' | 'defecto';
+  cuentaDe: 'ficha' | 'aviso' | 'historial' | 'defecto';
   // La suma de las facturas nombradas, que tiene que dar importe + retención.
   sumaFacturas: number;
 }
@@ -127,7 +129,7 @@ export interface ResultadoAuto {
     retencion: number; comprobantes: string[]; cuentaNombre: string; fecha: string;
     // Cómo se eligió esa cuenta, para poder decirlo en el aviso: es el único dato del
     // cobro automático que puede no venir del aviso.
-    cuentaDe?: 'aviso' | 'historial' | 'defecto';
+    cuentaDe?: 'ficha' | 'aviso' | 'historial' | 'defecto';
   // El aviso decía que el pago estaba programado y todavía no acreditado. Se registra igual
   // (ver el comentario del gate), con la fecha que el aviso programa. Va marcado porque es
   // lo único de este mail que conviene mirar: es plata contada antes de llegar.
@@ -301,6 +303,7 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
   // banco — que es lo normal, el cliente no tiene por qué saber dónde cobramos.
   //
   // El orden es el de la información que hay, de más a menos:
+  //   0. la cuenta fija de la ficha del cliente (`cuenta_cobro`), si tiene;
   //   1. lo que declara el aviso (no cambia: si lo dice y no resuelve, sigue frenando);
   //   2. la última cuenta por la que entró plata de ESE cliente — un dato propio, de un
   //      cobro que ya pasó, no una suposición sobre este;
@@ -496,7 +499,15 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
     const declaradaTexto = String((it as any).cuenta_destino || '').trim() || extraerCuentaDeclarada(String(it.descripcion || ''));
     const declarada = norm(declaradaTexto);
     let cuenta = declarada ? cuentas.find((c) => norm(c.nombre).includes(declarada) || declarada.includes(norm(c.nombre))) : undefined;
-    let cuentaDe: 'aviso' | 'historial' | 'defecto' = 'aviso';
+    let cuentaDe: 'ficha' | 'aviso' | 'historial' | 'defecto' = 'aviso';
+    const fijaTexto = String(cli?.cuenta_cobro || '').trim();
+    let avisoDecia = '';
+    if (fijaTexto) {
+      const fija = cuentaFija(cuentas, fijaTexto);
+      if (!fija) { rechazar(`la ficha dice que paga siempre en ${fijaTexto} y esa cuenta no está en Xubio`); continue; }
+      if (cuenta && Number(cuenta.id) !== Number(fija.id)) avisoDecia = cuenta.nombre;
+      cuenta = fija; cuentaDe = 'ficha';
+    }
     // Si el aviso NOMBRA un banco y no se puede resolver, sigue frenando: ahí no falta
     // información, hay información que no entendemos, y reemplazarla por la de siempre
     // sería pisar lo único que el cliente dijo al respecto.
@@ -512,7 +523,7 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
     out.candidatos.push({
       idItem: String(it.id_item), cliente, idControl: String(it.id_control),
       fecha: fc.fecha, importe, retencion, retencionCalculada, programado,
-      comprobantes: nums, cuentaId: cuenta.id, cuentaNombre: cuenta.nombre, cuentaDe,
+      comprobantes: nums, cuentaId: cuenta.id, cuentaNombre: cuenta.nombre, cuentaDe, avisoDecia,
       sumaFacturas: Math.round(suma),
       // Si las facturas no venían en el aviso sino que se dedujeron del importe, se dice
       // cómo: quien lea el cobro después tiene que poder distinguir "el cliente dijo qué
@@ -539,7 +550,9 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
         ? ` · Cuenta ${c.cuentaNombre}: el aviso no la decía, es la última por la que entró plata de este cliente`
         : c.cuentaDe === 'defecto'
           ? ` · Cuenta ${c.cuentaNombre}: el aviso no la decía y no hay cobros anteriores de este cliente`
-          : '';
+          : c.avisoDecia
+            ? ` · Cuenta ${c.cuentaNombre} por la ficha del cliente; el aviso decía ${c.avisoDecia}`
+            : '';
       const comoLaRetencion = c.retencionCalculada
         ? ` · Retención de $${c.retencion.toLocaleString('es-AR')} calculada: el aviso no la decía y es la que hace cerrar el importe`
         : '';
