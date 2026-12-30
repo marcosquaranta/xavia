@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { crearItemDesdeAviso, esMailDeLaApp, htmlATexto } from '@/lib/bandejaMail';
+import { crearItemDesdeAviso, esMailDeLaApp, noEsAvisoDePago, htmlATexto } from '@/lib/bandejaMail';
 import { itemDeAsunto, guardarRespuestaConsulta } from '@/lib/respuestaConsulta';
 import { destinatariosDe } from '@/lib/avisosConfig';
 import { evaluarBandeja } from '@/lib/autoCobro';
@@ -393,6 +393,14 @@ export async function POST(req: NextRequest) {
         resultado: { motivo: 'respuesta', respuesta: rsp, auto: autoRsp },
       });
       return NextResponse.json({ ok: true, respuesta: rsp, auto: autoRsp, acuse: acuseRsp });
+    }
+
+    // Una respuesta nuestra a un cliente, o una orden de compra: no hay pago que leer. Va
+    // después de la consulta de arriba, que reconoce su propia copia por la etiqueta.
+    const noEsPago = noEsAvisoDePago(String(data?.from || ''), String(data?.subject || ''));
+    if (noEsPago) {
+      console.log('[cobranzas/email] ignorado,', noEsPago, '→', String(data?.subject || ''));
+      return NextResponse.json({ ok: true, ignorado: noEsPago });
     }
 
     // El webhook trae SOLO metadatos —así lo diseñó Resend, para no mandar adjuntos

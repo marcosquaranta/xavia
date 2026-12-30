@@ -67,7 +67,8 @@ export interface ResultadoCuenta {
   abiertas: number;
   // Qué separa el saldo de las facturas abiertas. `monto` positivo = a favor del cliente.
   // La suma de los montos es exactamente (abiertas − saldo).
-  motivos: { monto: number; texto: string }[];
+  // `cargadoEl`: cuándo se cargó el último cobro del grupo, si la diferencia es de un cobro.
+  motivos: { monto: number; texto: string; cargadoEl?: string }[];
 }
 
 export function cuentaCorriente(
@@ -242,6 +243,7 @@ export function cuentaCorriente(
     const cuales = [...ks].map((k) => porClave.get(k)!.numero).join(', ');
     motivos.push({
       monto: dif,
+      cargadoEl: delGrupo.map((c) => c.cargadoEl).sort().pop() || '',
       texto: `${quienes} contra ${cuales}, que ${ks.size === 1 ? 'vale' : 'suman'} ${$(debido)}: `
         + (dif > 0 ? `se cobraron ${$(dif)} de más${grupo.size > 1 ? ' (¿un pago cargado dos veces?)' : ''}.` : `faltan ${$(dif)}.`),
     });

@@ -148,6 +148,8 @@ export interface LibroMayor {
   aplicadas: NotaAplicada[];
   // Por qué los dos números pueden no coincidir. Vacío cuando coinciden.
   diferencia: string[];
+  // Los cobros que no dan con sus facturas, con cuándo se cargaron: para avisar los nuevos.
+  cobrosQueNoCierran: { texto: string; cargadoEl: string }[];
   // Los movimientos sacados de la cuenta a mano. No entran en el saldo ni en los totales;
   // se devuelven para poder verlos y volver atrás.
   sacados: MovimientoMayor[];
@@ -411,5 +413,8 @@ export function libroMayorCliente({
     deudaAbierta,
     aplicadas: cuenta.aplicadas,
     diferencia,
+    cobrosQueNoCierran: cuenta.motivos
+      .filter((m) => m.cargadoEl && Math.abs(m.monto) >= CHICO)
+      .map((m) => ({ texto: m.texto, cargadoEl: m.cargadoEl! })),
   };
 }

@@ -23,6 +23,8 @@ import { nombreClienteVisible } from './clientes';
 import { HOJA_COMPROBANTES, type ComprobanteCache } from './xubioCache';
 import { claveComprobante } from './comprobantes';
 import { enCorto, facturaMasNueva, fechaDelCobro } from './fechaDelAviso';
+import { esDireccionNuestra } from './recordatoriosCobro';
+import { EMAILS_ALARMA_DEFAULT } from './protocoloTareas';
 import type { ClienteVenta } from './types';
 
 // Gmail no reenvía a una dirección nueva hasta que se confirma con un código que manda a
@@ -61,6 +63,25 @@ const REMITENTE_APP = 'ventas@xavia.com.ar';
 export function esMailDeLaApp(remitente: string, asunto: string): boolean {
   if (sinAcentos(remitente).includes(REMITENTE_APP)) return true;
   return sinAcentos(asunto).includes('backup de datos');
+}
+
+// ── Lo que escribimos nosotros y lo que no es un pago ────────────────────────────────
+//
+// 30-dic-2026: dos respuestas de Marcos a La Reina explicando facturas quedaron en la bandeja
+// como cobros por $267.962 y $490.620, y frenaban el reclamo de las facturas que nombraban.
+//
+// Un mail NUESTRO es un aviso solo si reenvía el de otro ("Fwd:") o trae el comprobante suelto,
+// que es como Marcos los manda. Una respuesta ("Re:") o un estado de cuenta son nuestros. "RV:"
+// no está en la lista a propósito: en Outlook es reenviar.
+//
+// La orden de COMPRA de La Gallega pide mercadería; la de PAGO es la que avisa plata.
+export function noEsAvisoDePago(remitente: string, asunto: string): 'respuesta_nuestra' | 'orden_de_compra' | null {
+  const a = sinAcentos(asunto).trim();
+  if (a.includes('orden de compra') && !/\bpagos?\b/.test(a)) return 'orden_de_compra';
+  const de = (String(remitente || '').match(/[^\s<>"]+@[^\s<>"]+/)?.[0] || '').toLowerCase();
+  const nuestro = !!de && (esDireccionNuestra(de) || EMAILS_ALARMA_DEFAULT.includes(de));
+  if (nuestro && (/^(re|rta|resp)\s*:/.test(a) || a.startsWith('estado de cuenta'))) return 'respuesta_nuestra';
+  return null;
 }
 
 // El código de confirmación de Gmail son 9 dígitos sueltos.
@@ -131,6 +152,11 @@ export async function crearItemDesdeAviso(args: {
   // y antes de llamar a la IA: no hay fila que descartar después ni tokens gastados en un
   // backup.
   if (esMailDeLaApp(String(args.remitente || ''), asunto)) {
+    return { ok: false, motivo: 'propio' };
+  }
+
+  // Solo lo que llega por correo: un texto pegado a mano lo eligió una persona.
+  if (args.origen === 'mail' && noEsAvisoDePago(String(args.remitente || ''), asunto)) {
     return { ok: false, motivo: 'propio' };
   }
 

@@ -8,6 +8,7 @@ import { leerSaldadas, numerosSaldados } from '@/lib/facturasSaldadas';
 import { leerEdiciones, imputacionesManuales } from '@/lib/cobranzasEdit';
 import { leerAjustes } from '@/lib/ajusteFactura';
 import { correccionesConNotas } from '@/lib/notasAplicadas';
+import { mayorDeCliente } from '@/lib/mayorDeCliente';
 import { estaImpaga } from '@/lib/conciliacionCobro';
 import { leerNotas } from '@/lib/notaCredito';
 import { claveComprobante } from '@/lib/comprobantes';
@@ -133,7 +134,20 @@ export async function GET(req: NextRequest) {
     const facturas = filas.reduce((a, f) => a + f.cantidad, 0);
     const viejos = filas.filter((f) => f.dias >= DIAS_ALERTA);
 
-    if (soloVer) return NextResponse.json({ hoy, dia, clientes: filas.length, total, facturas, filas });
+    // Los cobros cargados esta semana que no dan con sus facturas. Solo los de la semana: el
+    // que ya se miró y se dejó así no vuelve cada domingo. Los de La Reina estuvieron tres
+    // meses mal porque la diferencia solo se veía abriendo la cuenta de ese cliente.
+    const desdeSemana = new Date(Date.parse(`${hoy}T12:00:00Z`) - 7 * 86_400_000).toISOString().slice(0, 10);
+    const noCierran = clientes.flatMap((cliente) => mayorDeCliente({
+      cliente, comps, cobranzas, saldadas, ajustes: ajustesRaw, notas, ediciones: edicionesRaw,
+      cobrosApp: cobros, desde, hoy,
+    }).cobrosQueNoCierran
+      .filter((x) => x.cargadoEl > desdeSemana)
+      .map((x) => ({ cliente: nombreClienteVisible(cliente) || String(cliente.id_control), texto: x.texto })))
+      // Un cliente con dos fichas daría dos veces lo mismo.
+      .filter((x, i, l) => l.findIndex((y) => y.texto === x.texto) === i);
+
+    if (soloVer) return NextResponse.json({ hoy, dia, clientes: filas.length, total, facturas, noCierran, filas });
 
     if (!filas.length) return NextResponse.json({ ok: true, enviado: false, hoy, motivo: 'no hay nada por cobrar' });
     if (!process.env.RESEND_API_KEY) return NextResponse.json({ ok: false, error: 'RESEND_API_KEY no configurada' }, { status: 500 });
@@ -175,6 +189,12 @@ export async function GET(req: NextRequest) {
           </tr></thead>
           <tbody>${filasHtml}</tbody>
         </table>
+
+        ${noCierran.length ? `
+        <h3 style="margin:18px 0 6px;font-size:14px;color:#b45309">Cobros de esta semana que no cierran con sus facturas</h3>
+        <ul style="margin:0;padding-left:18px;font-size:12.5px">
+          ${noCierran.map((x) => `<li style="margin-bottom:4px"><strong>${x.cliente}</strong> — ${x.texto}</li>`).join('')}
+        </ul>` : ''}
 
         <p style="margin:14px 0 0">
           <a href="${URL_COBRANZAS}" style="background:#166534;color:white;text-decoration:none;padding:9px 16px;border-radius:6px;font-weight:700;display:inline-block">

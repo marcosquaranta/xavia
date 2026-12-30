@@ -8,6 +8,7 @@ import CobroEnPartes, { chequearPartes, type ParteUI } from '@/components/CobroE
 import { parsearImporte } from '@/lib/parseResumen';
 import { claveComprobante } from '@/lib/comprobantes';
 import AjustarFactura from '@/components/AjustarFactura';
+import { advertenciaDeCobro } from '@/lib/controlCobro';
 
 interface ItemUI {
   id_item: string;
@@ -396,8 +397,13 @@ function Fila({ item, clientes, cuentas, onListo, facturasPrecargadas, sugeridas
       const detalleFechas = chk
         ? `\n\nEntra en ${chk.lista.length} veces: ${chk.lista.map((x) => `${fmtDia(x.fecha)} ${fmt$(x.importe)}`).join(' · ')}.`
         : `\n\nCon fecha ${fmtDia(fechaCobro)}.`;
+      const ojo = advertenciaDeCobro({
+        importe: importeNum, retencion: retNum,
+        facturas: facturas.filter((f) => elegidas.includes(f.numero)).reduce((a, f) => a + f.importe, 0),
+        pctRetencion: clientes.find((c) => c.id_control === idControl)?.retencionPct || 0,
+      });
       // Lo que pasa de verdad: se registra ya y el comprobante en Xubio sale de noche.
-      if (!window.confirm(`Se va a registrar un cobro de ${fmt$(importeNum)} de ${nombre}.${detalleFechas}${avisoImporte}${avisoRet}\n\nLa factura queda cobrada ya. El comprobante en Xubio sale en la tanda de esta noche.\n\nEsto impacta en la contabilidad. ¿Confirmás?`)) return;
+      if (!window.confirm(`${ojo ? `${ojo}\n\n` : ''}Se va a registrar un cobro de ${fmt$(importeNum)} de ${nombre}.${detalleFechas}${avisoImporte}${avisoRet}\n\nLa factura queda cobrada ya. El comprobante en Xubio sale en la tanda de esta noche.\n\nEsto impacta en la contabilidad. ¿Confirmás?`)) return;
     } else {
       if (!window.confirm('Se va a descartar este movimiento: no se registra ningún cobro y no vuelve a aparecer en la bandeja. ¿Confirmás?')) return;
     }

@@ -5,6 +5,7 @@ import { sugerirCombinaciones, toleranciaDe, estaImpaga } from '@/lib/conciliaci
 import { cuentasElegibles, cuentaSugerida, cantidadPreferidas, cuentasDeRetencion } from '@/lib/cuentasCobro';
 import AjustarFactura from '@/components/AjustarFactura';
 import { retencionDesdeImporte, cuentaParaRetencion } from '@/lib/retenciones';
+import { diferenciaDeCobro, importeQueCancela, advertenciaDeCobro } from '@/lib/controlCobro';
 import CobroEnPartes, { chequearPartes, type ParteUI } from '@/components/CobroEnPartes';
 
 interface ClienteOpt {
@@ -207,15 +208,28 @@ export default function RegistrarCobro({ clientes, cobros, cuentasIniciales = []
     setRefrescando(false);
   }
 
-  // Tildar facturas completa el importe solo (la suma de las elegidas), salvo que ya lo
+  // Tildar facturas completa el importe solo (las elegidas menos la retención), salvo que ya lo
   // hayan escrito a mano: un cobro puede ser parcial o incluir algo que no está en la lista.
   function toggleFactura(numero: string) {
     const nuevas = elegidas.includes(numero) ? elegidas.filter((n) => n !== numero) : [...elegidas, numero];
     setElegidas(nuevas);
     if (!importeTocado) {
       const total = facturas.filter((f) => nuevas.includes(f.numero)).reduce((a, f) => a + f.importe, 0);
-      setImporte(total > 0 ? String(Math.round(total)) : '');
+      setImporte(total > 0 ? String(importeQueCancela(total, retencion)) : '');
     }
+  }
+
+  // El importe es lo que entró al banco. Si lo completó la app, al poner la retención tiene
+  // que bajar: dejarlo en el total sumaba la retención arriba (La Reina, CO-00048).
+  function cambiarRetencion(v: string) {
+    setRetencion(v);
+    if (!importeTocado && totalElegido > 0) setImporte(String(importeQueCancela(totalElegido, v)));
+  }
+
+  // Con el importe completado por la app, el % va sobre lo que va a entrar, no sobre el total.
+  function proponerRetencion() {
+    const neto = !importeTocado && totalElegido > 0 ? totalElegido / (1 + pctCliente / 100) : Number(importe) || 0;
+    cambiarRetencion(String(retencionDesdeImporte(neto, pctCliente)));
   }
 
   // La cuenta más usada queda elegida de entrada; se puede cambiar, pero el caso normal
@@ -239,8 +253,9 @@ export default function RegistrarCobro({ clientes, cobros, cuentasIniciales = []
   const sugerencias = useMemo(() => {
     const monto = Math.round(Number(importe) || 0);
     if (!importeTocado || !(monto > 0) || !facturas.length) return [];
-    return sugerirCombinaciones(facturas, monto);
-  }, [importe, importeTocado, facturas]);
+    // Las facturas se cancelan por lo que entró más lo retenido.
+    return sugerirCombinaciones(facturas, monto + Math.round(Number(retencion) || 0));
+  }, [importe, retencion, importeTocado, facturas]);
 
   function aplicarSugerencia(numeros: string[]) {
     setElegidas(numeros);
@@ -248,7 +263,7 @@ export default function RegistrarCobro({ clientes, cobros, cuentasIniciales = []
 
   const pctCliente = Number(clientes.find((c) => c.id_control === cliente)?.retencionPct) || 0;
   const totalElegido = facturas.filter((f) => elegidas.includes(f.numero)).reduce((a, f) => a + f.importe, 0);
-  const difImporte = Math.round(Number(importe) || 0) - Math.round(totalElegido);
+  const difImporte = diferenciaDeCobro(importe, retencion, totalElegido);
 
   async function correrDiagnostico() {
     setDiagLoading(true); setDiag(null);
@@ -284,7 +299,8 @@ export default function RegistrarCobro({ clientes, cobros, cuentasIniciales = []
     // Dice lo que de verdad pasa: el cobro queda registrado ya y el comprobante en Xubio
     // sale en la tanda de la noche. Decía "se va a registrar en Xubio" cuando el camino
     // diferido ya era el normal, y eso hacía buscar en Xubio un recibo que no estaba.
-    if (!confirm(`Se va a registrar un cobro de $${Number(importe).toLocaleString('es-AR')} de ${nombre}, en ${cuentaNom}, ${cuandoTxt}.${retTxt}\n\nLa factura queda cobrada ya. El comprobante en Xubio sale en la tanda de esta noche.\n\nEsto impacta en la contabilidad. ¿Confirmás?`)) return;
+    const ojo = advertenciaDeCobro({ importe, retencion, facturas: totalElegido, pctRetencion: pctCliente });
+    if (!confirm(`${ojo ? `${ojo}\n\n` : ''}Se va a registrar un cobro de $${Number(importe).toLocaleString('es-AR')} de ${nombre}, en ${cuentaNom}, ${cuandoTxt}.${retTxt}\n\nLa factura queda cobrada ya. El comprobante en Xubio sale en la tanda de esta noche.\n\nEsto impacta en la contabilidad. ¿Confirmás?`)) return;
 
     setLoading(true); setMsg(null);
     try {
@@ -415,11 +431,11 @@ export default function RegistrarCobro({ clientes, cobros, cuentasIniciales = []
             <div>
               <label style={labelStyle}>Retención sufrida (opcional)</label>
               <div style={{ display: 'flex', gap: '5px' }}>
-                <input type="number" value={retencion} onChange={(e) => setRetencion(e.target.value)} disabled={loading}
+                <input type="number" value={retencion} onChange={(e) => cambiarRetencion(e.target.value)} disabled={loading}
                   style={{ ...inputStyle, flex: 1 }} placeholder="0" min="0" />
                 {pctCliente > 0 && (
                   <button type="button" disabled={loading || !(Number(importe) > 0)}
-                    onClick={() => setRetencion(String(retencionDesdeImporte(Number(importe) || 0, pctCliente)))}
+                    onClick={proponerRetencion}
                     title={`${pctCliente}% del importe, según lo configurado para este cliente`}
                     style={{ fontSize: '11px', fontWeight: 700, padding: '0 8px', background: '#f3f4f6', border: '1px solid #e5e7eb', borderRadius: '5px', cursor: 'pointer', whiteSpace: 'nowrap' }}>
                     {pctCliente}%
@@ -506,7 +522,7 @@ export default function RegistrarCobro({ clientes, cobros, cuentasIniciales = []
                   {sugerencias.length > 0 && (
                     <div style={{ marginBottom: '8px', background: '#f5f8ff', border: '1px solid #dbe4fb', borderRadius: '6px', padding: '7px 9px' }}>
                       <p style={{ margin: '0 0 5px', fontSize: '11px', fontWeight: 700, color: '#1e3a8a' }}>
-                        Con {fmt$(Math.round(Number(importe) || 0))} podrían estar pagando:
+                        Con {fmt$(Math.round(Number(importe) || 0) + Math.round(Number(retencion) || 0))} podrían estar pagando:
                       </p>
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                         {sugerencias.map((sg, i) => (
@@ -701,7 +717,7 @@ export default function RegistrarCobro({ clientes, cobros, cuentasIniciales = []
                   })()}
                   {elegidas.length > 0 && difImporte !== 0 && (
                     <p style={{ margin: '5px 0 0', fontSize: '11px', color: '#b45309' }}>
-                      ⚠ El importe no coincide con lo tildado ({fmt$(totalElegido)}): {difImporte > 0 ? `hay ${fmt$(difImporte)} de más` : `faltan ${fmt$(-difImporte)}`}.
+                      ⚠ El importe{Number(retencion) > 0 ? ' más la retención' : ''} no coincide con lo tildado ({fmt$(totalElegido)}): {difImporte > 0 ? `hay ${fmt$(difImporte)} de más` : `faltan ${fmt$(-difImporte)}`}.
                       Si es un pago parcial o a cuenta está bien, es solo un aviso.
                     </p>
                   )}
