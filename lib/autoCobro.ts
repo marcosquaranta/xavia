@@ -257,6 +257,20 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
     }
   }
 
+  // Las notas de crédito, para reconocerlas cuando la orden de pago las nombra entre las facturas.
+  const notasPorClave = new Map<string, { cliente: string; idControl: string; importe: number }>();
+  for (const n of notas) {
+    const k = claveComprobante(n.numero_nc);
+    if (k && String(n.estado || 'emitida') !== 'anulada') {
+      notasPorClave.set(k, { cliente: String(n.cliente || ''), idControl: String(n.id_control || ''), importe: Math.abs(num(n.importe)) });
+    }
+  }
+  for (const c of comprobantes) {
+    if (Number(c?.tipo) !== 3) continue;
+    const k = claveComprobante(c?.numeroDocumento);
+    if (k) notasPorClave.set(k, { cliente: String(c?.cliente?.nombre || ''), idControl: '', importe: Math.abs(num(c?.importetotal)) });
+  }
+
   // Lo ya imputado desde la app y lo dado por saldado: una factura que ya está cobrada no
   // puede volver a entrar en un cobro automático.
   const yaCobradas = new Set<string>(numerosSaldados(saldadasFilas));
@@ -417,6 +431,21 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
     // todas tienen que sumar lo que la orden dice que pagó más lo retenido. Si eso da, no
     // hay nada que interpretar. Si no da, no se registra: no se "ajusta" ni se aproxima.
     const nombreXubio = norm(cli?.nombre_xubio || cli?.nombre_display);
+    // La orden de pago lista también las notas de crédito que descuenta. No son facturas que
+    // se cobren: se sacan de la lista y se restan.
+    let notasNombradas = 0;
+    nums = nums.filter((n) => {
+      const k = claveComprobante(n);
+      const f = facturas.get(k);
+      // Las numeraciones de facturas y notas son distintas: el mismo número puede ser las dos cosas.
+      const esFactura = !!f && norm(f.cliente) === nombreXubio && !yaCobradas.has(k);
+      const nota = esFactura ? undefined : notasPorClave.get(k);
+      const suya = nota && (nota.idControl === String(it.id_control) || (!!nombreXubio && norm(nota.cliente) === nombreXubio));
+      if (!suya) return true;
+      notasNombradas += nota.importe;
+      return false;
+    });
+    if (!nums.length) { rechazar('el aviso solo nombra notas de crédito, no dice qué facturas paga'); continue; }
     let suma = 0;
     let sumaACobrar = 0;
     let problema = '';
@@ -434,6 +463,7 @@ export async function evaluarBandeja(opciones: { soloItem?: string } = {}): Prom
     // saliera la nota de crédito); y si ninguna da, con la retención que el aviso no dijo.
     const cierra = (s: number) => Math.abs(Math.round(s) - (importe + retencion)) <= TOLERANCIA;
     if (cierra(sumaACobrar)) suma = sumaACobrar;
+    else if (notasNombradas > 0 && cierra(suma - notasNombradas)) suma -= notasNombradas;
     else if (!cierra(suma)) {
       const ret = retencionQueCierra(sumaACobrar, num(it.importe), pctRet, factorIva);
       if (ret !== null) { retencion = ret; retencionCalculada = true; suma = sumaACobrar; }

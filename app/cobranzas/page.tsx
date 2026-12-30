@@ -30,7 +30,7 @@ import { leerEdiciones, indiceEdiciones, aplicarEdicion, imputacionesManuales } 
 import BandejaCobranzas from '@/components/BandejaCobranzas';
 import { HOJA_BANDEJA, HOJA_ALIAS, type ItemBandeja, type AliasCobranza } from '@/lib/bandejaCobranzas';
 import { comprometidasDeBandeja, DIAS_GRACIA_COMPROMISO } from '@/lib/comprometidas';
-import { cobrosEsperando, resumenEspera } from '@/lib/cobrosDiferidos';
+import { cobrosEsperando, esPendiente, resumenEspera } from '@/lib/cobrosDiferidos';
 import FacturasViejas from '@/components/FacturasViejas';
 import ResumenImpagas from '@/components/ResumenImpagas';
 import { leerSaldadas, numerosSaldados, type FacturaSaldada } from '@/lib/facturasSaldadas';
@@ -240,6 +240,7 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
   let notasSueltas: Record<string, NotaSuelta[]> = {};
   let cuentasXubio: CuentaXubio[] = [];
   let errorCuentas: string | null = null;
+  let compsXubio: any[] = [];
   // Cuánto debe cada cliente y desde cuándo. Sale de las MISMAS facturas que ya se arman
   // acá abajo para la bandeja — no se consulta nada de más— y va a la tabla de
   // recordatorios: un cliente al que hace tres semanas no se le reclama y debe dos
@@ -248,6 +249,7 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
   let cortesPorCliente: Record<string, { numero: string; fecha: string; importe: number; restaba: number }> = {};
   try {
     const [comps, cobs] = await pedidoXubio;
+    compsXubio = comps;
     // Dónde se cortó el reparto de cada cliente. Es la explicación del caso más
     // desconcertante de esta pantalla —un cliente que aparece debiendo el año entero porque
     // su cobro no alcanzó a cubrir entera la factura más vieja— y hasta ahora el cálculo lo
@@ -304,6 +306,38 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
     // abrirse, que es como funcionaba antes.
     errorCuentas = e?.message || 'No se pudo conectar con Xubio.';
   }
+
+  // ── Qué facturas nombra cada aviso, con nombre y link ──────────────────────────────
+  //
+  // Decía "12 factura(s)" y nada más: no había forma de saber cuáles eran ni de abrirlas.
+  // Se agrupan por aviso, las notas de crédito se cuentan aparte (no son facturas) y la que
+  // ya está cobrada se dice, porque entonces lo que sobra es el aviso.
+  const avisosConFacturas = (() => {
+    const porClave = new Map<string, { tipo: number; id: number }>();
+    for (const c of compsXubio) {
+      const k = claveComprobante(c?.numeroDocumento);
+      if (k) porClave.set(`${Number(c?.tipo)}|${k}`, { tipo: Number(c?.tipo), id: Number(c?.transaccionid) || 0 });
+    }
+    const clavesNotas = new Set(notasParaDeuda.map((n) => claveComprobante(n.numero_nc)));
+    const cobradas = new Set<string>(saldadasSet);
+    for (const c of cobros) {
+      if (String(c.estado) === 'anulado') continue;
+      for (const n of String(c.comprobantes || '').split(',')) { const k = claveComprobante(n); if (k) cobradas.add(k); }
+    }
+    return itemsBandeja.map((i) => {
+      const nums = i.comprobantes.split(/[,;]+/).map((x) => x.trim()).filter(Boolean).map((numero) => {
+        const k = claveComprobante(numero);
+        const factura = porClave.get(`1|${k}`);
+        const nota = factura ? undefined : porClave.get(`3|${k}`);
+        return {
+          numero, corto: String(numero).split('-').pop()!.replace(/^0+/, ''),
+          esNota: !factura && (!!nota || clavesNotas.has(k)),
+          id: (factura || nota)?.id || 0, cobrada: !!factura && cobradas.has(k),
+        };
+      });
+      return { id_item: i.id_item, cliente: i.cliente, importe: i.importe, facturas: nums.filter((n) => !n.esNota), notas: nums.filter((n) => n.esNota) };
+    }).filter((a) => a.facturas.length);
+  })();
 
   // Qué queda elegido al abrir la fila. Lo que DICE el aviso gana sobre lo que se deduce
   // del importe: si la orden de pago nombra las facturas, eso no es una hipótesis.
@@ -540,10 +574,24 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
           )}
           {comprometidas.sinImputar.length > 0 && (
             <p style={{ margin: '8px 0 0', fontSize: '11.5px', color: '#1e3a8a', background: '#eff6ff', border: '1px solid #bfdbfe', borderRadius: '6px', padding: '7px 10px', lineHeight: 1.55 }}>
-              <strong>{comprometidas.sinImputar.length} factura(s)</strong> que estos avisos mencionan no se están reclamando,
-              porque el cliente ya avisó que las paga. Lo que falta no es el cobro: es <strong>decir a qué cuenta o caja entró la plata</strong>.
+              Los clientes avisaron que pagan estas facturas, así que no se les reclaman. Falta <strong>confirmar el cobro acá abajo</strong>:
+              {avisosConFacturas.map((a) => (
+                <span key={a.id_item} style={{ display: 'block', marginTop: '4px' }}>
+                  <a href={`#${a.id_item}`} style={{ color: '#1e3a8a', fontWeight: 700 }}>{a.cliente || 'Sin reconocer'} · ${Math.round(a.importe).toLocaleString('es-AR')}</a>
+                  {' '}— {a.facturas.length === 1 ? 'factura' : `${a.facturas.length} facturas`}:{' '}
+                  {a.facturas.map((f, i) => (
+                    <span key={f.numero}>
+                      {i > 0 && ', '}
+                      {f.id ? <Link href={`/facturacion/comprobante/${f.id}`} prefetch={false} style={{ color: '#2563eb' }}>{f.corto}</Link> : f.corto}
+                      {f.cobrada && ' (ya cobrada)'}
+                    </span>
+                  ))}
+                  {a.notas.length > 0 && <> · descuenta NC {a.notas.map((n) => n.corto).join(', ')}</>}
+                  {a.facturas.every((f) => f.cobrada) && <strong style={{ color: '#92400e' }}> · ya está todo cobrado: este aviso se puede descartar</strong>}
+                </span>
+              ))}
               {comprometidas.vencidas.length > 0 && (
-                <> · <span style={{ color: '#991b1b', fontWeight: 700 }}>
+                <><span style={{ color: '#991b1b', fontWeight: 700 }}>
                   {comprometidas.vencidas.length} ya pasaron {DIAS_GRACIA_COMPROMISO} días de la fecha prometida y volvieron al reclamo.
                 </span></>
               )}
@@ -731,11 +779,22 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
             <Link href="/cobranzas" style={{ fontSize: '12px', color: '#2563eb' }}>Ocultar</Link>
           </div>
           <p className="card-sub">
-            Todas las cobranzas que hay en Xubio, no solo las que se registraron desde la app.
+            Todas las cobranzas que hay en Xubio, no solo las que se registraron desde la app, más las registradas
+            hoy que salen a Xubio esta noche.
           </p>
           <div style={{ marginTop: '10px' }}>
             <MovimientosCobranza
-              cobranzas={cobranzasCache.map((c) => {
+              // Primero las que la app ya registró y Xubio todavía no tiene. Sin ellas, un cobro
+              // cargado hoy no aparecía hasta mañana y parecía que no se había guardado.
+              cobranzas={[...cobros.filter((c) => esPendiente(c)).map((c) => ({
+                fecha: String(c.fecha || '').slice(0, 10),
+                cliente: String(c.cliente || ''),
+                // Con la retención adentro, igual que va a quedar en Xubio.
+                importe: (Number(c.importe) || 0) + (Number(c.retencion) || 0),
+                cuenta: cuentasXubio.find((x) => Number(x.id) === Number(c.cuenta_id))?.nombre || '',
+                numero: '', pendiente: true, imputadoAlRegistrar: true,
+                comprobantes: String(c.comprobantes || '').split(',').map((x) => x.trim()).filter(Boolean),
+              })), ...cobranzasCache.map((c) => {
                 const fila = aplicarEdicion({
                   transaccionid: String(c.transaccionid || ''),
                   fecha: String(c.fecha || '').slice(0, 10),
@@ -754,7 +813,7 @@ export default async function CobranzasPage({ searchParams }: { searchParams: { 
                   // es lo mismo que haberlo relacionado a mano después.
                   imputadoAlRegistrar: !fila.comprobantes.length && delCobro.length > 0,
                 };
-              })}
+              })]}
               clientesApp={clientes.map((c) => nombreClienteVisible(c)).filter(Boolean).sort()}
               // Con el id, para poder traer las facturas del cliente y decir cuál paga cada
               // cobro. El nombre solo no alcanza: el de Xubio y el de la app pueden diferir.

@@ -30,6 +30,8 @@ export interface CobranzaUI {
   // o de haberse elegido al registrar el cobro desde la app (CobrosRegistrados).
   comprobantes?: string[];
   imputadoAlRegistrar?: boolean;
+  // Registrado en la app y todavía no en Xubio: sale en la tanda de la noche.
+  pendiente?: boolean;
 }
 
 // Un cliente con su id: hace falta para poder pedir sus facturas. El nombre solo no alcanza
@@ -350,7 +352,9 @@ export default function MovimientosCobranza({
                       )}
                     </td>
                     <td style={{ padding: '5px 8px', color: c.cuenta ? '#374151' : '#b45309' }}>{c.cuenta || 'sin dato'}</td>
-                    <td style={{ padding: '5px 8px', fontFamily: 'ui-monospace, monospace', fontSize: '11.5px', color: '#9ca3af' }}>{c.numero}</td>
+                    <td style={{ padding: '5px 8px', fontFamily: 'ui-monospace, monospace', fontSize: '11.5px', color: '#9ca3af' }}>
+                      {c.pendiente ? <span style={{ fontFamily: 'inherit', color: '#b45309' }}>sale a Xubio esta noche</span> : c.numero}
+                    </td>
                     <td style={{ padding: '5px 8px', textAlign: 'right', fontWeight: 700, fontVariantNumeric: 'tabular-nums' }}>
                       {fmt$(c.importe)}
                       {c.importeXubio !== undefined && Math.round(c.importeXubio) !== Math.round(c.importe) && (
@@ -368,7 +372,7 @@ export default function MovimientosCobranza({
                       )}
                     </td>
                   </tr>,
-                  editando === String(c.transaccionid) ? (
+                  c.transaccionid && editando === String(c.transaccionid) ? (
                     <tr key={`${c.numero}-${i}-e`}>
                       <td colSpan={6} style={{ padding: '0 8px 8px' }}>
                         <div style={{ background: '#fffbeb', border: '1px solid #fde68a', borderRadius: '6px', padding: '9px 11px' }}>
