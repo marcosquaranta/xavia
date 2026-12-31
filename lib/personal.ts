@@ -67,6 +67,17 @@ export function rangoMes(anio: number, mes: number, diaHastaOverride?: number): 
   };
 }
 
+// Horas de sábado que valen en ESE mes. El horario del empleado es uno solo para todos los
+// meses, así que sin una fecha de arranque sumarle los sábados a alguien le cambiaba también
+// el sueldo de los meses anteriores, ya pagados. `horas_sabado_desde` es año y mes (202701).
+export function horasSabadoDelMes(
+  emp: { horas_sabado?: number | string; horas_sabado_desde?: number | string } | undefined, anio: number, mes: number,
+): number {
+  const desde = Number(emp?.horas_sabado_desde) || 0;
+  if (desde && anio * 100 + mes < desde) return 0;
+  return Number(emp?.horas_sabado) || 0;
+}
+
 // Horas teóricas de la quincena calculadas solas a partir del calendario real (cuántos
 // lunes-a-viernes y cuántos sábados caen en ese rango puntual), en vez de un número fijo
 // tipeado a mano — así no hay que corregir a mano cuando una quincena tiene, por ejemplo,
@@ -334,7 +345,7 @@ export function calcularResumenQuincena(
     const emp = empleadosPorWorkno.get(workno);
     if (emp && emp.activo !== 'SI') continue;
     const porDia = porEmpleadoDia.get(workno) || new Map<string, string[]>();
-    const horasSabEmp = Number(emp?.horas_sabado) || 0;
+    const horasSabEmp = horasSabadoDelMes(emp, anio, mes);
     const horasLVEmp = Number(emp?.horas_lv) || 0;
     const esAuto = horasLVEmp > 0;
     const dias: DiaTrabajado[] = [];

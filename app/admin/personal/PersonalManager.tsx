@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation';
 
 const MESES_TXT = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
 import type { Empleado } from '@/lib/types';
-import { horasTeoricasAuto, rangoQuincena, reciboWhatsApp, resumenSueldosWhatsApp, type ResumenEmpleado, type PeriodoPago, horasDeJornada, motivosSinPresentismo } from '@/lib/personal';
+import { horasSabadoDelMes, horasTeoricasAuto, rangoQuincena, reciboWhatsApp, resumenSueldosWhatsApp, type ResumenEmpleado, type PeriodoPago, horasDeJornada, motivosSinPresentismo } from '@/lib/personal';
 import { CATEGORIA_SUELDO, type LiquidacionDetalle } from '@/lib/adelantos';
 import { periodoLiquidable } from '@/lib/liquidacionPeriodo';
 import AdelantosEmpleado from '@/components/AdelantosEmpleado';
@@ -347,7 +347,7 @@ export default function PersonalManager({ resumen, empleados, anio, mes, quincen
               const editandoEsta = editando === r.workno;
               const { diasDesde, diasHasta } = rangoQuincena(anio, mes, quincena);
               const horasTeoricasPreview = editandoEsta && (Number(form.horas_lv) || 0) > 0
-                ? horasTeoricasAuto(anio, mes, diasDesde, diasHasta, Number(form.horas_lv) || 0, Number(form.horas_sabado) || 0)
+                ? horasTeoricasAuto(anio, mes, diasDesde, diasHasta, Number(form.horas_lv) || 0, horasSabadoDelMes({ horas_sabado: form.horas_sabado, horas_sabado_desde: emp?.horas_sabado_desde }, anio, mes))
                 // Por dos cuando el período es el mes entero, igual que el servidor: el número
                 // guardado es por quincena (ver lib/personal.ts). Si la vista previa no lo
                 // escalara, mostraría la mitad de lo que se va a pagar.
@@ -421,7 +421,7 @@ export default function PersonalManager({ resumen, empleados, anio, mes, quincen
                           ⚠ {r.faltas} falta(s)
                         </span>
                       )}
-                      {emp && <p style={{ margin: '2px 0 0', fontSize: '10px', color: '#9ca3af' }}>Horario esperado: {emp.hora_entrada_esperada || '—'} a {emp.hora_salida_esperada || '—'}{emp.hora_entrada_esperada_sabado ? ' · sáb. desde ' + emp.hora_entrada_esperada_sabado : ''}</p>}
+                      {emp && <p style={{ margin: '2px 0 0', fontSize: '10px', color: '#9ca3af' }}>Horario esperado: {emp.hora_entrada_esperada || '—'} a {emp.hora_salida_esperada || '—'}{emp.hora_entrada_esperada_sabado ? ' · sáb. desde ' + emp.hora_entrada_esperada_sabado : ''}{Number(emp.horas_sabado_desde) > anio * 100 + mes ? ` · sábados ${emp.horas_sabado} hs desde ${String(emp.horas_sabado_desde).slice(4)}/${String(emp.horas_sabado_desde).slice(0, 4)}` : ''}</p>}
                     </td>
                     {/* El valor hora, a la vista y no escondido en el desplegable: es el
                         número con el que se arma todo lo demás. */}

@@ -504,6 +504,7 @@ export interface Empleado {
   horas_sabado: number | string;  // horas por sábado (horario diferenciado) — 0/vacío = no trabaja sábados
   presentismo: number | string; // monto fijo — se pierde por falta o por 2+ tardanzas en la quincena
   hora_entrada_esperada: string; // "08:00" — lunes a viernes
+  horas_sabado_desde?: number | string; // 202701 = trabaja sábados desde enero 2027; antes de ese mes, 0. Vacío = siempre
   hora_entrada_esperada_sabado: string; // "09:00" — vacío = usa la de lunes a viernes
   hora_salida_esperada: string;  // "17:00"
   activo: 'SI' | 'NO';
