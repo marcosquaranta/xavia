@@ -45,6 +45,8 @@ import { articuloDeTexto, etiquetaDe } from '../articuloDeTexto';
 import { guardarLineasVenta, textoYaFacturado } from '../ventasCargar';
 import type { VentaDia, ClienteVenta, PrecioVenta } from '../types';
 import { fechaArgentinaHoy } from '../ocupacion';
+import { repetidaDeAlLado, textoRepetida } from '../ventaRepetida';
+import { KEYS_KG } from '../articulos';
 import type { Accion } from './acciones';
 
 const $ = (n: number) => '$' + Math.round(Number(n) || 0).toLocaleString('es-AR');
@@ -276,6 +278,9 @@ export const ACCIONES_VENTAS: Accion[] = [
               ? 'Es exactamente lo mismo que dice el texto: si era una segunda entrega, no la cargues así, que la reemplaza.'
               : 'Si confirmás, queda como dice el texto: reemplaza, no suma.'));
         }
+        const rep = repetidaDeAlLado({ id_control: r.destino.id_control, sucursal: r.destino.sucursal, ...r.cantidades },
+          fecha, ventas, [...catalogo.unidad.map((a) => a.key), ...KEYS_KG]);
+        if (rep) pisa.push(`${r.destino.nombre_display}: ¿es una entrega real? ${textoRepetida(rep)} Si es la misma, cancelá y pedime la carga sin ese cliente.`);
         // Lo que estaba cargado y NO viene en el texto se va a cero: la venta queda como
         // dice el mensaje. Hay que decirlo, es lo único que resta mercadería sin que nadie
         // lo haya pedido.

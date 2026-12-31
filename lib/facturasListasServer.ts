@@ -22,7 +22,7 @@ const HEADERS_CAMBIOS = [
   'sucursal', 'antes', 'despues', 'motivo', 'estado',
 ];
 export interface CambioPorFacturar {
-  id: string; fecha_hora: string; usuario: string; accion: 'editar' | 'borrar' | string;
+  id: string; fecha_hora: string; usuario: string; accion: 'editar' | 'borrar' | 'real' | string;
   id_venta: string; fecha: string; id_control: string; cliente: string; sucursal: string;
   antes: string; despues: string; motivo: string; estado: 'hecho' | 'recuperado' | string;
 }
@@ -30,6 +30,17 @@ export interface CambioPorFacturar {
 const leerJson = (s: any): Record<string, number> => {
   try { const o = JSON.parse(String(s || '{}')); return o && typeof o === 'object' ? o : {}; } catch { return {}; }
 };
+
+// Las que al cargarlas se dijo que son reales. Si después se borró, esa respuesta ya no vale.
+export function confirmadasReales(cambios: CambioPorFacturar[]): Set<string> {
+  const ultima = new Map<string, CambioPorFacturar>();
+  for (const c of cambios) {
+    if (c.accion !== 'real' && !(c.accion === 'borrar' && c.estado === 'hecho')) continue;
+    const u = ultima.get(String(c.id_venta));
+    if (!u || String(c.fecha_hora) >= String(u.fecha_hora)) ultima.set(String(c.id_venta), c);
+  }
+  return new Set([...ultima.values()].filter((c) => c.accion === 'real').map((c) => String(c.id_venta)));
+}
 
 export async function leerListas() {
   const [ventas, clientes, precios, entregas, claves, extras, cambios] = await Promise.all([
@@ -50,6 +61,7 @@ export async function leerListas() {
   const hoy = fechaArgentinaHoy();
   const listas = facturasListas({
     ventas, clientes, precios, entregas, claves, hoy, etiqueta, salenSolas: (c) => esperaLaManana(c),
+    reales: confirmadasReales(cambios),
   });
 
   // ── La venta tiene que decir lo que dijo el reparto ──
@@ -114,8 +126,8 @@ export async function emitirListas(items: VentaLista[], ventas: VentaDia[]) {
   return { emitidas, errores };
 }
 
-export async function anotarCambio(l: VentaLista, args: {
-  usuario: string; accion: 'editar' | 'borrar'; antes: Record<string, number>; despues: Record<string, number>; motivo: string;
+export async function anotarCambio(l: Pick<VentaLista, 'id_venta' | 'fecha' | 'id_control' | 'cliente' | 'sucursal'>, args: {
+  usuario: string; accion: 'editar' | 'borrar' | 'real'; antes: Record<string, number>; despues: Record<string, number>; motivo: string;
 }): Promise<void> {
   await asegurarHoja(HOJA_CAMBIOS, HEADERS_CAMBIOS);
   await appendRowObj(HOJA_CAMBIOS, {

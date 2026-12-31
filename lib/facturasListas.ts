@@ -16,6 +16,9 @@ import type { VentaDia, ClienteVenta, PrecioVenta } from './types';
 import { claveEntrega, soloDia, type Entrega } from './entregas';
 import { nombreClienteVisible } from './clientes';
 import { precioFinal } from './estadisticasVentas';
+import { firmaDe } from './ventaRepetida';
+
+export { firmaDe };
 
 // Hasta cuándo para atrás se ofrece una venta. Más vieja que esto no es algo que se pasó:
 // se mira en el historial.
@@ -24,7 +27,8 @@ export const DIAS_LISTAS = 30;
 // `repetida`: puede ser la misma mercadería cargada dos veces. Es lo único que se puede
 // descartar en bloque. `rara`: hay algo que mirar, pero la entrega existió.
 export type TipoMotivo = 'repetida' | 'rara';
-export interface Motivo { tipo: TipoMotivo; texto: string }
+// `otroDia`: la venta del día de al lado contra la que se comparó.
+export interface Motivo { tipo: TipoMotivo; texto: string; otroDia?: string }
 
 export interface RenglonLista {
   key: string; producto: string; cantidad: number; importe: number;
@@ -54,10 +58,6 @@ const comprobante = (v: any) => {
 };
 const destino = (v: any) => `${String(v.id_control)}||${String(v.sucursal || '')}`;
 
-export function firmaDe(v: any, claves: string[]): string {
-  return claves.filter((k) => num(v?.[k])).map((k) => `${k}:${num(v[k])}`).sort().join(',');
-}
-
 // Una cantidad "muy por encima de lo habitual": más del doble de lo máximo que se le vendió
 // de ese producto en ese lugar en los últimos 90 días, con historia suficiente.
 const VECES_ALTA = 2;
@@ -83,7 +83,7 @@ export function motivosDe(v: VentaDia, ventas: VentaDia[], claves: string[], eti
     const comparten = mias.some((k) => num((o as any)[k]));
     const nro = comprobante(o);
     if (nro) {
-      if (comparten) out.push({ tipo: 'repetida', texto: `${gap ? `La venta del ${ddmm(od)}` : 'Otra venta de ese mismo día'} a este lugar ya está facturada (${nro}).` });
+      if (comparten) out.push({ tipo: 'repetida', ...(gap ? { otroDia: String(o.id_venta) } : {}), texto: `${gap ? `La venta del ${ddmm(od)}` : 'Otra venta de ese mismo día'} a este lugar ya está facturada (${nro}).` });
       else if (!gap) out.push({ tipo: 'rara', texto: `Ese mismo día ya se le facturó otra cosa (${nro}).` });
       continue;
     }
@@ -91,7 +91,7 @@ export function motivosDe(v: VentaDia, ventas: VentaDia[], claves: string[], eti
     // quedaran marcadas, descartar las dudosas borraría la entrega entera.
     const primero = cuando(o) !== cuando(v) && cuando(o) && cuando(v) ? cuando(o) < cuando(v) : ventas.indexOf(o) < pos;
     if (comparten && primero) {
-      out.push({ tipo: 'repetida', texto: gap ? `A este lugar también hay una venta cargada el ${ddmm(od)}, sin facturar.` : 'Ese día está cargada dos veces.' });
+      out.push({ tipo: 'repetida', ...(gap ? { otroDia: String(o.id_venta) } : {}), texto: gap ? `A este lugar también hay una venta cargada el ${ddmm(od)}, sin facturar.` : 'Ese día está cargada dos veces.' });
     }
   }
 
@@ -115,6 +115,8 @@ export function facturasListas(args: {
   // Los que se facturan solos: no esperan OK.
   salenSolas: (c?: ClienteVenta) => boolean;
   dias?: number;
+  // Ids de ventas que al cargarlas se confirmó que son otra entrega, no una copia.
+  reales?: Set<string>;
 }): VentaLista[] {
   const { ventas, clientes, precios, entregas, claves, hoy, etiqueta, salenSolas } = args;
   const fichas = new Map(clientes.map((c) => [String(c.id_control), c]));
@@ -147,7 +149,8 @@ export function facturasListas(args: {
       if (antes > 0 && !keys.includes(k)) renglones.push({ key: k, producto: etiqueta(k), cantidad: 0, importe: 0, cargado: antes });
     }
 
-    const motivos = motivosDe(v, ventas, claves, etiqueta);
+    const motivos = motivosDe(v, ventas, claves, etiqueta)
+      .filter((m) => !(m.otroDia && (args.reales?.has(String(v.id_venta)) || args.reales?.has(m.otroDia))));
     if (!c) motivos.push({ tipo: 'rara', texto: 'No se encontró la ficha del cliente.' });
     for (const r of renglones) if (r.cantidad > 0 && r.importe <= 0) motivos.push({ tipo: 'rara', texto: `${r.producto} no tiene precio cargado.` });
 

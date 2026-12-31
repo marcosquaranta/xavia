@@ -2,6 +2,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import VentasPorCliente from './VentasPorCliente';
 import { choquesDeCarga } from '@/lib/cargaMezclada';
+import { repetidaDeAlLado, textoRepetida, type Repetida } from '@/lib/ventaRepetida';
 import Link from 'next/link';
 import type { ClienteVenta, PrecioVenta, VentaDia, PedidoFijo } from '@/lib/types';
 import { ventasCargadasSemana, precioFinal } from '@/lib/estadisticasVentas';
@@ -199,6 +200,16 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
     idControl:string; cliente:string; total:number;
     filas:{sucursal:string; detalle:string; importe:number; yaCargado:string; igual:boolean}[];
   }>(null);
+  // ── ¿Es la misma venta del día de al lado? ──────────────────────────────────────
+  //
+  // Al revisar antes de cargar se comparan las cantidades con las del día anterior y el
+  // siguiente (ver lib/ventaRepetida.ts). Con una igual no se puede cargar hasta decir si es
+  // real o eliminarla. `reales` son las ya contestadas, por destino.
+  const [repes,setRepes]=useState<Record<string,Repetida>>({});
+  const [reales,setReales]=useState<Set<string>>(new Set());
+  const [sinComparar,setSinComparar]=useState(false);
+  const [eliminando,setEliminando]=useState('');
+  const revisando=useRef(false);
   const resolverConfirmacion=useRef<null|((r:{ok:boolean;error?:string;cancelado?:boolean})=>void)>(null);
 
   // ── Por cliente o por articulo ────────────────────────────────────────────────────
@@ -623,6 +634,89 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
     ].filter((l:LineaCarga)=>[...KEYS_ENVIO,...KEYS_KG].some(k=>Number(l[k])>0));
   }
 
+  const claveDe=(l:any)=>`${l.id_control}__${l.sucursal}`;
+  async function buscarRepetidas(lineas:LineaCarga[]){
+    const encontradas:Record<string,Repetida>={}; let yaReales:string[]=[]; let fallo=false;
+    try{
+      const r=await fetch(`/api/ventas/repetidas?fecha=${fecha}`);
+      if(!r.ok) throw new Error();
+      const j=await r.json();
+      yaReales=j.reales||[];
+      for(const l of lineas){
+        const rep=repetidaDeAlLado(l as any,fecha,j.ventas||[],[...KEYS_ENVIO,...KEYS_KG]);
+        if(rep) encontradas[claveDe(l)]=rep;
+      }
+    }catch{ fallo=true; }
+    setRepes(encontradas); setReales(new Set(yaReales)); setSinComparar(fallo);
+  }
+  async function revisarTodo(){
+    if(exp||revisando.current) return;
+    revisando.current=true;
+    const dia=fecha;
+    try{
+      await buscarRepetidas(armarLineas());
+      if(fechaActual.current===dia) setPreCargar(armarLineas());
+    }finally{ revisando.current=false; }
+  }
+  // Lo que se contestó "es real" queda anotado para que Facturación no lo pregunte otra vez.
+  // Si no se puede anotar no se pierde nada: aparece ahí como dudosa.
+  async function anotarReales(lineas:any[]){
+    const destinos=lineas.map(claveDe).filter((k)=>repes[k]&&reales.has(k));
+    if(!destinos.length) return;
+    await fetch('/api/ventas/repetidas',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,destinos})}).catch(()=>null);
+  }
+  // Saca esa venta de la pantalla y, si el guardado automático ya la había escrito, la deja en
+  // cero en la planilla. La del otro día no se toca.
+  async function eliminarRepetida(idControl:string,sucursal:string){
+    const f=filas.find((x)=>String(x.id_control)===String(idControl)&&String(x.sucursal)===String(sucursal));
+    if(!f||eliminando) return;
+    const key=claveDe(f);
+    setEliminando(key);
+    try{
+      for(const t of Object.keys(tmrs.current)) if(t.startsWith(`${key}__`)) clearTimeout(tmrs.current[t]);
+      const vacia:any={id_control:f.id_control,nombre_cliente:f.nombre_cliente,sucursal:f.sucursal,...Object.fromEntries([...KEYS_ENVIO,...KEYS_KG].map((k)=>[k,0]))};
+      if(!await guardarTodo([vacia],()=>{})) throw new Error('No se pudo eliminar.');
+      ctdsKgLive.current={...ctdsKgLive.current,[key]:EQ_KG};
+      setCtds((p)=>({...p,[key]:EQ})); setCtdsKg((p)=>({...p,[key]:EQ_KG}));
+      setDelDia((p)=>p.filter((v)=>!(String(v.id_control)===String(f.id_control)&&String(v.sucursal||'')===String(f.sucursal||''))));
+      const quedan=(preCargar||[]).filter((l)=>claveDe(l)!==key);
+      if(preCargar) setPreCargar(quedan.length?quedan:null);
+      if(confirmacion){
+        const fs=confirmacion.filas.filter((x)=>x.sucursal!==String(f.sucursal||''));
+        if(fs.length) setConfirmacion({...confirmacion,filas:fs,total:fs.reduce((a,x)=>a+x.importe,0)});
+        else cerrarConfirmacion(false);
+      }
+      cargarVentasSemana();
+    }catch(err:any){ alert(err?.message||'No se pudo eliminar.'); }
+    setEliminando('');
+  }
+  function cartelRepetida(idControl:string,sucursal:string){
+    const key=`${idControl}__${sucursal}`; const rep=repes[key];
+    if(!rep) return null;
+    const esReal=reales.has(key);
+    const [,m,d]=fecha.split('-');
+    return (
+      <div style={{margin:'6px 0 2px',fontSize:'12.5px',background:esReal?'#f0fdf4':'#fef2f2',border:`1px solid ${esReal?'#bbf7d0':'#fca5a5'}`,borderRadius:'7px',padding:'8px 10px',color:esReal?'#166534':'#991b1b'}}>
+        {esReal ? <span>✓ Confirmada como otra entrega.</span> : <>
+          <b>¿Es una entrega real?</b> {textoRepetida(rep)}
+          <span style={{display:'flex',gap:'8px',marginTop:'8px',flexWrap:'wrap'}}>
+            <button type="button" disabled={!!eliminando} onClick={()=>setReales((p)=>new Set(p).add(key))}
+              style={{background:'white',color:'#166534',border:'1px solid #166534',borderRadius:'7px',padding:'8px 14px',fontSize:'12.5px',fontWeight:700,cursor:'pointer'}}>
+              Sí, es real
+            </button>
+            <button type="button" disabled={!!eliminando} onClick={()=>eliminarRepetida(idControl,sucursal)}
+              style={{background:'#b91c1c',color:'white',border:'none',borderRadius:'7px',padding:'8px 14px',fontSize:'12.5px',fontWeight:700,cursor:'pointer'}}>
+              {eliminando===key?'Eliminando…':`Eliminar la del ${d}/${m}`}
+            </button>
+          </span>
+        </>}
+      </div>
+    );
+  }
+  const avisoSinComparar = sinComparar && (
+    <p style={{margin:'0 0 8px',fontSize:'12px',color:'#92400e'}}>No se pudo comparar con las ventas del día anterior. Fijate que no estén repetidas.</p>
+  );
+
   async function cargarVentas(){
     setExp(true);setMsg(null);
     try{
@@ -642,6 +736,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       // quedó de antes, una cantidad que no llegó a guardarse— se emitía en AFIP algo que
       // nadie había visto. Mandando lo revisado, el servidor compara antes de emitir y no
       // factura nada si difiere.
+      await anotarReales(todasLineas);
       const r=await fetch('/api/ventas/cargar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,esperado:todasLineas,soloCargar:true})});
       const j=await r.json();if(!r.ok)throw new Error(j.error);
       // El acuse ocupa la pantalla: lo que informa es irreversible del lado de AFIP y un
@@ -698,13 +793,19 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
   // y `precioFinal` es la que pone el precio. Un resumen calculado aparte sería un segundo
   // número que puede no coincidir con el que se guarda, y entonces confirmar no confirma
   // nada.
-  function pedirConfirmacion(idControl:string):Promise<{ok:boolean;error?:string;cancelado?:boolean}>{
-    if(exp) return Promise.resolve({ok:false,error:'Esperá a que termine la carga anterior.'});
+  async function pedirConfirmacion(idControl:string):Promise<{ok:boolean;error?:string;cancelado?:boolean}>{
+    if(exp) return {ok:false,error:'Esperá a que termine la carga anterior.'};
     // Una sola confirmación abierta por vez. Abrir otra dejaría la promesa de la primera
     // sin resolver y su tarjeta esperando para siempre.
-    if(resolverConfirmacion.current) return Promise.resolve({ok:false,cancelado:true});
-    const delCliente = armarLineas().filter((l:any)=>String(l.id_control)===String(idControl));
-    if(!delCliente.length) return Promise.resolve({ok:false,error:'Ese cliente no tiene nada cargado.'});
+    if(resolverConfirmacion.current||revisando.current) return {ok:false,cancelado:true};
+    const suyas=()=>armarLineas().filter((l:any)=>String(l.id_control)===String(idControl));
+    if(!suyas().length) return {ok:false,error:'Ese cliente no tiene nada cargado.'};
+    const dia=fecha;
+    revisando.current=true;
+    try{ await buscarRepetidas(suyas()); }finally{ revisando.current=false; }
+    if(fechaActual.current!==dia) return {ok:false,cancelado:true};
+    const delCliente = suyas();
+    if(!delCliente.length) return {ok:false,cancelado:true};
     const cli = clientes.find((c)=>String(c.id_control)===String(idControl));
     const arts = [...ARTS_UNIDAD.map(a=>({key:a.key,label:a.label,u:''})),
       {key:'rucula_kg',label:'Rúcula',u:' kg'},{key:'lechuga_kg_crespa',label:'Crespa',u:' kg'},{key:'lechuga_kg_roble',label:'Roble',u:' kg'}];
@@ -773,6 +874,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       const aGuardar = todas.filter((l:any)=>String(l.id_control)===String(idControl)
         || [...KEYS_ENVIO,...KEYS_KG].some((k)=>Number(l[k])>0&&!prefijo.has(`${l.id_control}__${l.sucursal}__${k}`)));
       if(!await guardarTodo(aGuardar,()=>{facturarCliente(idControl);})){setExp(false);return {ok:false,error:AVISO_SEGUNDA_TXT};}
+      await anotarReales(delCliente);
       // Cargar nunca emite, tampoco un día pasado: la factura espera el OK en Facturación.
       const r=await fetch('/api/ventas/cargar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,esperado:delCliente,soloCliente:String(idControl),soloCargar:true})});
       const j=await r.json();
@@ -1063,6 +1165,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
               {new Date(fecha+'T12:00:00').toLocaleDateString('es-AR',{weekday:'long',day:'2-digit',month:'2-digit'})}
               {' · queda cargada, la factura espera tu OK en Facturación'}
             </p>
+            {avisoSinComparar}
             {confirmacion.filas.map((f,i)=>(
               <div key={i} style={{borderTop:'1px solid #f3f4f6',padding:'8px 0'}}>
                 <p style={{margin:0,fontSize:'12.5px',fontWeight:700}}>{f.sucursal}</p>
@@ -1076,6 +1179,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
                       : 'Al confirmar queda como dice arriba — reemplaza, no suma.'}
                   </p>
                 )}
+                {cartelRepetida(confirmacion.idControl,f.sucursal)}
               </div>
             ))}
             <div style={{borderTop:'2px solid #e5e7eb',marginTop:'4px',paddingTop:'8px',display:'flex',justifyContent:'space-between',fontSize:'13px',fontWeight:800}}>
@@ -1087,8 +1191,11 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
                 Cancelar
               </button>
               <button type="button" onClick={()=>cerrarConfirmacion(true)}
-                style={{flex:1,background:'#166534',color:'white',border:'none',borderRadius:'8px',padding:'9px 16px',fontSize:'13px',fontWeight:800,cursor:'pointer'}}>
-                Precargar — ${Math.round(confirmacion.total).toLocaleString('es-AR')}
+                disabled={!!eliminando||confirmacion.filas.some((f)=>{const k=`${confirmacion.idControl}__${f.sucursal}`;return !!repes[k]&&!reales.has(k);})}
+                style={{flex:1,background:confirmacion.filas.some((f)=>{const k=`${confirmacion.idControl}__${f.sucursal}`;return !!repes[k]&&!reales.has(k);})?'#9ca3af':'#166534',color:'white',border:'none',borderRadius:'8px',padding:'9px 16px',fontSize:'13px',fontWeight:800,cursor:'pointer'}}>
+                {confirmacion.filas.some((f)=>{const k=`${confirmacion.idControl}__${f.sucursal}`;return !!repes[k]&&!reales.has(k);})
+                  ? 'Contestá arriba si es real'
+                  : `Precargar — $${Math.round(confirmacion.total).toLocaleString('es-AR')}`}
               </button>
             </div>
           </div>
@@ -1243,7 +1350,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
           style={{background:'white',color:hayV?'#6b7280':'#d1d5db',border:'1px solid #e5e7eb',borderRadius:'8px',padding:'8px 12px',fontWeight:600,fontSize:'12px',cursor:hayV&&!exp?'pointer':'not-allowed',marginLeft:'auto',display:'flex',alignItems:'center',gap:'4px'}}>
           <span>⬇</span>Excel
         </button>
-        <button onClick={()=>{ if(hayV&&!exp) setPreCargar(armarLineas()); }} disabled={!hayV||exp}
+        <button onClick={()=>{ if(hayV&&!exp) revisarTodo(); }} disabled={!hayV||exp}
           style={{background:hayV&&!exp?'#1d4ed8':'#e5e7eb',color:hayV&&!exp?'white':'#9ca3af',border:'none',borderRadius:'8px',padding:'8px 18px',fontWeight:700,fontSize:'13px',cursor:hayV&&!exp?'pointer':'not-allowed',display:'flex',alignItems:'center',gap:'5px'}}>
           <span>📥</span>{exp?'Cargando…':'Cargar ventas'}
         </button>
@@ -1284,10 +1391,11 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
           // normal —rúcula en cajón y albahaca en paquete—; el mismo cultivo de las dos
           // formas, no. Ver lib/cargaMezclada.ts.
           const choques = choquesDeCarga(l as any);
-          return { nombre, sucursal: l.sucursal, tipo: String(cli?.tipo_factura||'?'), detalle, monto, sinPrecio, choques };
+          return { id_control: String(l.id_control), nombre, sucursal: l.sucursal, tipo: String(cli?.tipo_factura||'?'), detalle, monto, sinPrecio, choques };
         }).sort((a,b)=>b.monto-a.monto);
         const total = items.reduce((a,x)=>a+x.monto,0);
         const conProblema = items.filter((x)=>x.sinPrecio>0);
+        const sinContestar = items.filter((x)=>{const k=`${x.id_control}__${x.sucursal}`;return !!repes[k]&&!reales.has(k);}).length;
         const fmt=(n:number)=>'$'+Math.round(n).toLocaleString('es-AR');
         return (
           <div style={{background:'#fff',border:'2px solid #1d4ed8',borderRadius:'10px',padding:'16px',marginBottom:'12px'}}>
@@ -1328,6 +1436,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
               </div>
             )}
 
+            {avisoSinComparar}
             <div style={{maxHeight:'320px',overflowY:'auto',border:'1px solid #f3f4f6',borderRadius:'7px'}}>
               <table style={{width:'100%',borderCollapse:'collapse',fontSize:'12px'}}>
                 <tbody>
@@ -1342,6 +1451,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
                         <div style={{fontSize:'11px',color:'#6b7280',marginTop:'2px'}}>
                           {x.detalle.map((d)=>`${d.cant} ${d.label}${d.sinPrecio?' (sin precio)':''}`).join(' · ')}
                         </div>
+                        {cartelRepetida(x.id_control,String(x.sucursal))}
                       </td>
                       <td style={{padding:'6px 9px',textAlign:'right',fontWeight:700,whiteSpace:'nowrap',verticalAlign:'top',color:x.sinPrecio?'#b45309':'#111827'}}>
                         {fmt(x.monto)}
@@ -1353,9 +1463,9 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
             </div>
 
             <div style={{display:'flex',gap:'8px',marginTop:'12px'}}>
-              <button onClick={cargarVentas} disabled={exp}
-                style={{background:'#1d4ed8',color:'white',border:'none',borderRadius:'8px',padding:'10px 20px',fontWeight:700,fontSize:'13px',cursor:exp?'wait':'pointer',flex:1}}>
-                {exp?'Cargando…':`✓ Cargar ${items.length} cliente(s) por ${fmt(total)}`}
+              <button onClick={cargarVentas} disabled={exp||sinContestar>0||!!eliminando}
+                style={{background:sinContestar>0?'#9ca3af':'#1d4ed8',color:'white',border:'none',borderRadius:'8px',padding:'10px 20px',fontWeight:700,fontSize:'13px',cursor:exp?'wait':'pointer',flex:1}}>
+                {exp?'Cargando…':sinContestar>0?`Falta contestar ${sinContestar} repetida${sinContestar>1?'s':''}`:`✓ Cargar ${items.length} cliente(s) por ${fmt(total)}`}
               </button>
               <button onClick={()=>setPreCargar(null)} disabled={exp}
                 style={{background:'white',color:'#6b7280',border:'1px solid #e5e7eb',borderRadius:'8px',padding:'10px 16px',fontSize:'13px',cursor:'pointer'}}>
@@ -1872,7 +1982,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
                 paquetes y kg—. Dos botones que cargaran cosas distintas serían una trampa:
                 el segundo parecería no hacer nada, o duplicaría. */}
             <div style={{padding:'8px 12px',background:'#f0fdfa',borderTop:'1px solid #99f6e4',display:'flex',alignItems:'center',gap:'10px',flexWrap:'wrap'}}>
-              <button onClick={()=>{ if(hayV&&!exp) setPreCargar(armarLineas()); }} disabled={!hayV||exp}
+              <button onClick={()=>{ if(hayV&&!exp) revisarTodo(); }} disabled={!hayV||exp}
                 style={{background:hayV&&!exp?'#0f766e':'#e5e7eb',color:hayV&&!exp?'white':'#9ca3af',border:'none',borderRadius:'8px',padding:'7px 16px',fontWeight:700,fontSize:'12.5px',cursor:hayV&&!exp?'pointer':'not-allowed',display:'flex',alignItems:'center',gap:'5px'}}>
                 <span>📥</span>{exp?'Cargando…':'Cargar ventas'}
               </button>
