@@ -272,6 +272,11 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
   // marcan distinto para dejar en claro que es una sugerencia, no algo ya guardado.
   const [prefijo,setPrefijo]=useState<Set<string>>(new Set());
   const ctdsKgLive=useRef<CKG>({});
+  // De qué fecha son las cantidades que hay en pantalla ('' = todavía no se leyó).
+  const diaCargado=useRef('');
+  const turnoCarga=useRef(0);
+  const fechaActual=useRef(fecha); fechaActual.current=fecha;
+  const [errorCarga,setErrorCarga]=useState(false);
   // Referencias directas a los inputs KG del DOM — fuente de verdad para saveKg
   const kgInputRefs=useRef<Record<string,Record<KGK,HTMLInputElement|null>>>({});
   type EstKG = Record<string,Record<KGK,'idle'|'saving'|'saved'|'error'>>;
@@ -359,9 +364,25 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
   // de la misma lectura, asi que no pueden discrepar. Lo que SE facturo desaparece solo,
   // porque esta lectura solo trae las filas sin exportar — y lo que fallo al facturar se
   // queda a la vista, que antes tambien se borraba.
+  //
+  // ── Lo que hay en pantalla es de UN día, y se sabe de cuál ───────────────────────
+  //
+  // Al cambiar de fecha, si la lectura del día nuevo fallaba o llegaba después que otra, las
+  // cantidades del día anterior quedaban en pantalla con la fecha nueva puesta. El 30-dic-2026
+  // se cargó La Esperanza para el 31 y se guardaron con ella Mamina y Refinería del 30.
+  // Ahora se vacía antes de leer, una respuesta vieja se descarta, y sin saber de qué día es
+  // lo que se ve no se guarda nada (ver `delDiaCorrecto`).
   const cargarDelDia = useCallback((silencioso=false)=>{
-    if(!silencioso){setLoading(true);setMsg(null);}
-    return fetch(`/api/ventas/fecha?fecha=${fecha}`).then(r=>r.json()).then((data:VentaDia[])=>{
+    // La relectura de un guardado que terminó después de cambiar de fecha: ya no corresponde.
+    if(fechaActual.current!==fecha) return Promise.resolve();
+    const turno=++turnoCarga.current;
+    if(!silencioso){
+      setLoading(true);setMsg(null);
+      diaCargado.current='';ctdsKgLive.current={};
+      setDelDia([]);setCtds({});setCtdsKg({});setPrefijo(new Set());setErrorCarga(false);
+    }
+    return fetch(`/api/ventas/fecha?fecha=${fecha}`).then(r=>{if(!r.ok)throw new Error();return r.json();}).then((data:VentaDia[])=>{
+      if(turno!==turnoCarga.current) return;
       const c:Ctds={}; const ckg:CKG={};
       for(const v of data){
         const key=`${v.id_control}__${v.sucursal}`;
@@ -395,9 +416,12 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       // para poder decir, antes de precargar, qué de lo que se ve ya estaba cargado: `ctds`
       // mezcla lo guardado con lo recién tipeado y no distingue uno de otro.
       setDelDia(data);
+      diaCargado.current=fecha;
       setCtds(c); setCtdsKg(ckg); setEsts({}); setEstsKg({}); setPrefijo(nuevoPrefijo);
-    }).catch(()=>{}).finally(()=>{ if(!silencioso) setLoading(false); });
+    }).catch(()=>{ if(turno===turnoCarga.current&&!silencioso) setErrorCarga(true); })
+      .finally(()=>{ if(turno===turnoCarga.current) setLoading(false); });
   },[fecha,pedidosFijos]);
+  function delDiaCorrecto():boolean{ return diaCargado.current===fecha; }
   useEffect(()=>{ cargarDelDia(); },[cargarDelDia]);
 
   // Ventas del mismo día de la semana pasada (para la comparación por cliente) — se
@@ -447,7 +471,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
   }
   function onBlur(f:Fila,k:PK){const tk=`${f.id_control}__${f.sucursal}__${k}`;clearTimeout(tmrs.current[tk]);tmrs.current[tk]=setTimeout(()=>save(f,k),400);}
   async function save(f:Fila,k:PK){
-    if(q(f.id_control,f.sucursal,k)==='')return;
+    if(q(f.id_control,f.sucursal,k)===''||!delDiaCorrecto())return;
     se(f.id_control,f.sucursal,k,'saving');
     try{
       const r=await fetch('/api/ventas/guardar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,id_exportacion:null,segundaEntrega:[...segundasOk.current],lineas:[{id_control:f.id_control,nombre_cliente:f.nombre_cliente,sucursal:f.sucursal,...Object.fromEntries(KEYS_ENVIO.map(k=>[k,Number(q(f.id_control,f.sucursal,k))||0]))}]})});
@@ -489,6 +513,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
   // Devuelve true si guardó. Si contesta false ya dejó el aviso en pantalla con el botón
   // para reintentar: el que sigue no tiene que hacer nada más que cortar.
   async function guardarTodo(lineas:any[], reintentar:()=>void): Promise<boolean>{
+    if(!delDiaCorrecto()) throw new Error('No se guardó nada: la pantalla todavía no leyó las ventas de esta fecha. Recargá la página.');
     const r=await fetch('/api/ventas/guardar',{method:'POST',headers:{'Content-Type':'application/json'},
       body:JSON.stringify({fecha,id_exportacion:null,segundaEntrega:[...segundasOk.current],lineas})});
     if(r.ok) return true;
@@ -525,6 +550,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
     seKg(f.id_control,f.sucursal,k,'idle');
   }
   async function saveKg(f:Fila){
+    if(!delDiaCorrecto())return;
     // El input del DOM cuando está dibujado —es más fresco que el estado mientras se
     // tipea— y el estado cuando no. Ver cajonesDe: en la vista por cliente hay una sola
     // tarjeta abierta y los inputs de las demás no existen.
@@ -741,7 +767,12 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       if(!delCliente.length){setExp(false);return {ok:false,error:'Ese cliente no tiene nada cargado.'};}
       // Se guarda TODO lo tipeado, no solo lo del cliente: si quedaran cantidades de otros
       // sin guardar y la pantalla se recarga con el acuse, se perderían.
-      if(!await guardarTodo(todas,()=>{facturarCliente(idControl);})){setExp(false);return {ok:false,error:AVISO_SEGUNDA_TXT};}
+      //
+      // Menos los pedidos fijos de otros clientes que nadie tocó: son una sugerencia, y la
+      // confirmación que se aprobó no los nombra. Vuelven a aparecer al releer el día.
+      const aGuardar = todas.filter((l:any)=>String(l.id_control)===String(idControl)
+        || [...KEYS_ENVIO,...KEYS_KG].some((k)=>Number(l[k])>0&&!prefijo.has(`${l.id_control}__${l.sucursal}__${k}`)));
+      if(!await guardarTodo(aGuardar,()=>{facturarCliente(idControl);})){setExp(false);return {ok:false,error:AVISO_SEGUNDA_TXT};}
       // Cargar nunca emite, tampoco un día pasado: la factura espera el OK en Facturación.
       const r=await fetch('/api/ventas/cargar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({fecha,esperado:delCliente,soloCliente:String(idControl),soloCargar:true})});
       const j=await r.json();
@@ -1465,7 +1496,13 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
         </div>
       )}
 
-      {vista==='cliente' && !loading && (
+      {errorCarga && !loading && (
+        <div className="alert-box error" style={{marginBottom:'12px'}}>
+          No se pudieron leer las ventas del {fecha}. No cargues nada hasta que aparezcan.{' '}
+          <button onClick={()=>cargarDelDia()} style={{marginLeft:'6px',fontWeight:700,cursor:'pointer'}}>Reintentar</button>
+        </div>
+      )}
+      {vista==='cliente' && !loading && !errorCarga && (
         <VentasPorCliente
           filas={filas}
           // El catalogo sale de la misma lista que la grilla: si esta vista tuviera la
@@ -1506,7 +1543,7 @@ export default function VentasManager({clientes,precios,frecuencias,stats,pedido
       )}
 
       {/* Tabla */}
-      {vista==='cliente'?null:loading?<div style={{textAlign:'center',padding:'24px',color:'#9ca3af'}}>Cargando…</div>:(
+      {vista==='cliente'||errorCarga?null:loading?<div style={{textAlign:'center',padding:'24px',color:'#9ca3af'}}>Cargando…</div>:(
         <div style={{overflowX:'auto',marginBottom:'4px'}}>
           <table style={{width:'100%',borderCollapse:'collapse',fontSize:'13px'}}>
             <thead>
