@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isAdmin } from '@/lib/auth';
+import { delReloj } from '@/lib/cronAuth';
 import { readSheet } from '@/lib/sheets';
 import { leerListas, leerAutomatico, emitirListas } from '@/lib/facturasListasServer';
 import { destinatariosDe } from '@/lib/avisosConfig';
@@ -27,9 +28,9 @@ const plata = (n: number) => `$${Math.round(n).toLocaleString('es-AR')}`;
 const ddmm = (f: string) => { const [, m, d] = f.split('-'); return `${d}/${m}`; };
 
 export async function GET(req: NextRequest) {
-  const cronSecret = process.env.CRON_SECRET;
-  const esCron = !!cronSecret && req.headers.get('authorization') === `Bearer ${cronSecret}`;
-  if (!esCron && !(await isAdmin())) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+  const reloj = delReloj(req);
+  const admin = !reloj.es && await isAdmin();
+  if (!reloj.es && !admin) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   const turno = req.nextUrl.searchParams.get('turno') || '';
   const soloVer = req.nextUrl.searchParams.get('ver') === '1';
   const inicio = Date.now();
@@ -39,7 +40,10 @@ export async function GET(req: NextRequest) {
     const automatico = await leerAutomatico();
     const salieron: string[] = [];
     const fallaron: string[] = [];
-    if (automatico && !soloVer) {
+    // Emitir pide la clave de verdad, no solo que el pedido parezca venir del reloj.
+    if (automatico && !soloVer && !reloj.conClave && !admin) {
+      if (delTurno().some((l) => l.grupo !== 'dudosa')) fallaron.push('La facturación está en automático, pero falta cargar CRON_SECRET en Vercel. Sin esa clave no se emite sola: aprobalas a mano.');
+    } else if (automatico && !soloVer) {
       // De a una factura, mirando el reloj: lo que no entra queda en la lista, sin marcar.
       const grupos = new Map<string, VentaLista[]>();
       for (const l of delTurno()) if (l.grupo !== 'dudosa') {

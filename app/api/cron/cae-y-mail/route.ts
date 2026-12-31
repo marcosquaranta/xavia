@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { isAdmin } from '@/lib/auth';
 import { readSheet, updateRow } from '@/lib/sheets';
+import { delReloj } from '@/lib/cronAuth';
 import { desdeElReporte, salioDespues, reenviosDe, CLAVE_ULTIMO_REPORTE } from '@/lib/ventanaReporte';
 import type { ClienteVenta, ConfigItem } from '@/lib/types';
 import { getComprobantes, solicitarCae, enviarComprobantePorMail, leerComprobante } from '@/lib/xubio';
@@ -110,7 +111,7 @@ export async function GET(req: NextRequest) {
   const mailA = String(url.searchParams.get('mailA') || '').trim();
 
   // El reporte es UNO por día y sale de la corrida automática. `reporte=1` lo pide a mano.
-  const mandaReporte = (!!cronSecret && authHeader === `Bearer ${cronSecret}` && !soloNumero)
+  const mandaReporte = (delReloj(req).es && !soloNumero)
     || url.searchParams.get('reporte') === '1';
 
   try {
